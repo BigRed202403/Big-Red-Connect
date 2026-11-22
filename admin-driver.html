@@ -866,7 +866,7 @@ function computeEffectiveLocation(statusVal,statusLoc,workerLoc){
   const wlng=workerLoc&&typeof workerLoc.lng==="number"?workerLoc.lng:null;
   const wts=workerLoc&&workerLoc.ts?workerLoc.ts:null;
   const wms=safeParseMs(wts);
-  const workerFresh=wlat!=null&&wlng!=null&&wms>0&&(now-wms)<=LIVE_LOC_FRESH_MS;
+  const workerFresh=wlat!=null&&Math.abs(wlat)<=90&&wlng!=null&&Math.abs(wlng)<=180&&wms>0&&wms<=now&&(now-wms)<=LIVE_LOC_FRESH_MS;
 
   if(workerFresh){
     return {lat:wlat,lng:wlng,src:"LOCATION_WORKER",ts:wts};
@@ -883,7 +883,12 @@ async function refreshEffectiveLocationDisplay(statusData){
   logEffectiveOnce(eff.lat,eff.lng,eff.src,eff.ts||"");
   return eff;
 }
+function manualPickupIsImmediate(){
+  const time=$("manualTime").value.trim().toLowerCase();
+  return time===""||time==="asap"||time==="now";
+}
 async function getDriverEffectiveLocationForPricing(){
+  if(!manualPickupIsImmediate())return {lat:HQ_LAT,lng:HQ_LNG,src:"HQ",ts:null};
   let workerLoc=null;
   try{workerLoc=await loadLiveLocation();}catch(e){workerLoc=null;}
   return computeEffectiveLocation(currentStatusVal||"offline",null,workerLoc);
@@ -1637,6 +1642,7 @@ function manualEstimateInputKey(){
     dropoff:($("manualDropoff")?.value||"").trim(),
     stops:getManualStopsList(),
     airport:$("manualAirportToggle")?.value||"auto",
+    time:$("manualTime").value.trim(),
     tracking:trackingEnabled
   });
 }
@@ -2294,7 +2300,7 @@ function wireButtons(){
   $("manualUseLocPickup").addEventListener("click",()=>useBrowserLocationForInput("manualPickup"));
   $("manualUseLocDropoff").addEventListener("click",()=>useBrowserLocationForInput("manualDropoff"));
 
-  ["manualPickup","manualDropoff","manualAirportToggle"].forEach(id=>{
+  ["manualPickup","manualDropoff","manualAirportToggle","manualTime"].forEach(id=>{
     const el=$(id);
     if(el){
       el.addEventListener("input",()=>{syncManualLuggageVisibility();setManualEstimateDraft(null);});
