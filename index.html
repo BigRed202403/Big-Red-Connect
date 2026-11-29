@@ -28,9 +28,11 @@
 
   <script>
     function isIPhoneSafari() {
-      return /iPhone/i.test(navigator.userAgent) &&
-             !window.matchMedia("(display-mode: standalone)").matches &&
-             !navigator.standalone;
+      const isIOS =
+        /iPad|iPhone|iPod/i.test(navigator.userAgent) ||
+        (navigator.platform === "MacIntel" &&
+         navigator.maxTouchPoints > 1);
+      return isIOS && !isStandalonePWA();
     }
 
     function isStandalonePWA() {
@@ -132,16 +134,22 @@
     });
 
     function handleEnableAlerts() {
+      if (isIPhoneSafari()) {
+        const tip = document.getElementById("iosAlertTip");
+        if (tip) {
+          tip.style.display = "block";
+        }
+        setPushStatus(
+          "Add Big Red to your Home Screen to enable alerts."
+        );
+        return;
+      }
       window.OneSignalDeferred.push(async function (OneSignal) {
         try {
           const supported = OneSignal.Notifications.isPushSupported();
           if (!supported) {
             alert("This browser does not support notifications.");
             return;
-          }
-
-          if (isIPhoneSafari()) {
-            document.getElementById("iosAlertTip").style.display = "block";
           }
 
           const permission = OneSignal.Notifications.permission;
@@ -317,7 +325,7 @@
     </p>
 
     <p id="iosAlertTip" class="ios-alert-tip">
-      👉 <strong>iPhone users:</strong> Tap Share → "Add to Home Screen", then reopen and tap Enable Alerts again.
+      👉 <strong>iPhone &amp; iPad users:</strong> Tap Share → "Add to Home Screen". Open Big Red from your Home Screen, then tap Enable Big Red Alerts again.
     </p>
 
     <p id="pushStatus" class="push-status">
