@@ -4,7 +4,7 @@
   "start_date": "2026-11-12",
   "end_date": "2027-01-17",
   "post_count": 67,
-  "schema_note": "Original Nov 12–Dec 13 records preserved. Dec 14–Jan 17 captions appended exactly as supplied. Existing seasonal image mappings reused where available; unresolved holiday-specific images remain supported unapproved draft references requiring asset mapping. All appended posts remain unapproved and unscheduled.",
+  "schema_note": "Original Nov 12–Dec 13 records preserved. Dec 14–Jan 17 captions appended exactly as supplied. Verified existing seasonal Drive images mapped throughout, including supported holiday substitutions. All appended posts remain unapproved and unscheduled.",
   "posts": [
     {
       "id": "brc-2026-11-12",
@@ -917,15 +917,20 @@
       "canon_week": 5,
       "seasonal_theme": "Christmas",
       "image": {
-        "source": "canon",
-        "set": "Week 5",
-        "theme": "Christmas Eve",
+        "source": "google_drive",
+        "set": "Christmas & Winter 2026 — Social Ready",
+        "theme": "02 christmas lights plan ahead 4x5",
         "asset_id": null,
-        "requires_asset_mapping": true
+        "requires_asset_mapping": true,
+        "filename": "02_christmas_lights_plan_ahead_4x5.png",
+        "drive_file_id": "1JV7Oi-_ZIGwZW7O9S7zBB12yM-7Tl7xx",
+        "drive_url": "https://drive.google.com/file/d/1JV7Oi-_ZIGwZW7O9S7zBB12yM-7Tl7xx/view",
+        "drive_folder_id": "1p3ZPgyGl7RId21XdwEzwNLerjTf1HUP5"
       },
       "status": "draft",
       "approved": false,
-      "scheduled_at": null
+      "scheduled_at": null,
+      "requested_image_selection": "Christmas Eve"
     },
     {
       "id": "brc-2026-12-25",
@@ -936,15 +941,20 @@
       "canon_week": 5,
       "seasonal_theme": "Christmas",
       "image": {
-        "source": "canon",
-        "set": "Week 5",
-        "theme": "Christmas Day",
+        "source": "google_drive",
+        "set": "Christmas & Winter 2026 — Social Ready",
+        "theme": "09 Family Plans 4x5",
         "asset_id": null,
-        "requires_asset_mapping": true
+        "requires_asset_mapping": true,
+        "filename": "09_Family_Plans_4x5.png",
+        "drive_file_id": "13RxK7-yUOx4DA4QLVCsuwH9oCalFYble",
+        "drive_url": "https://drive.google.com/file/d/13RxK7-yUOx4DA4QLVCsuwH9oCalFYble/view",
+        "drive_folder_id": "1p3ZPgyGl7RId21XdwEzwNLerjTf1HUP5"
       },
       "status": "draft",
       "approved": false,
-      "scheduled_at": null
+      "scheduled_at": null,
+      "requested_image_selection": "Christmas Day"
     },
     {
       "id": "brc-2026-12-26",
@@ -1070,15 +1080,20 @@
       "canon_week": 6,
       "seasonal_theme": "New Year",
       "image": {
-        "source": "canon",
-        "set": "Week 6",
-        "theme": "New Year’s Eve",
+        "source": "google_drive",
+        "set": "Christmas & Winter 2026 — Social Ready",
+        "theme": "10 Winter Nights 4x5",
         "asset_id": null,
-        "requires_asset_mapping": true
+        "requires_asset_mapping": true,
+        "filename": "10_Winter_Nights_4x5.png",
+        "drive_file_id": "1atL31L_ZfVgKeoCTw6Xf04XvBLIeXrnp",
+        "drive_url": "https://drive.google.com/file/d/1atL31L_ZfVgKeoCTw6Xf04XvBLIeXrnp/view",
+        "drive_folder_id": "1p3ZPgyGl7RId21XdwEzwNLerjTf1HUP5"
       },
       "status": "draft",
       "approved": false,
-      "scheduled_at": null
+      "scheduled_at": null,
+      "requested_image_selection": "New Year’s Eve"
     },
     {
       "id": "brc-2027-01-01",
@@ -1089,15 +1104,20 @@
       "canon_week": 6,
       "seasonal_theme": "New Year",
       "image": {
-        "source": "canon",
-        "set": "Week 6",
-        "theme": "New Year’s Day",
+        "source": "google_drive",
+        "set": "Christmas & Winter 2026 — Social Ready",
+        "theme": "05 future self will thank you 4x5",
         "asset_id": null,
-        "requires_asset_mapping": true
+        "requires_asset_mapping": true,
+        "filename": "05_future_self_will_thank_you_4x5.png",
+        "drive_file_id": "1xumplaPsJdmYlm-T80Smm59cOnc662SS",
+        "drive_url": "https://drive.google.com/file/d/1xumplaPsJdmYlm-T80Smm59cOnc662SS/view",
+        "drive_folder_id": "1p3ZPgyGl7RId21XdwEzwNLerjTf1HUP5"
       },
       "status": "draft",
       "approved": false,
-      "scheduled_at": null
+      "scheduled_at": null,
+      "requested_image_selection": "New Year’s Day"
     },
     {
       "id": "brc-2027-01-02",
