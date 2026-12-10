@@ -1,0 +1,2 @@
+GitHub connector write-access test — December 10, 2026.
+Non-production test branch only.
