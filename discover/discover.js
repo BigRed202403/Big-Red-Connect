@@ -229,7 +229,7 @@
       { q: "Which city is home to Oklahoma State University?", a: ["Norman","Stillwater","Edmond","Lawton"], correct: 1 },
       { q: "Which river forms much of Oklahoma's southern border?", a: ["Arkansas River","Red River","Canadian River","Cimarron River"], correct: 1 },
       { q: "Which classic board game uses railroads and properties?", a: ["Clue","Monopoly","Risk","Sorry!"], correct: 1 },
-      { q: "Which car brand makes the Acadia?", a: ["GMC","Honda","Jeep","Nissan"], correct: 0 }
+      { q: "Which automaker produces the Silverado pickup?", a: ["GMC","Ford","Chevrolet","Toyota"], correct: 2 }
 ,
       { q: "Which interstate runs north-south through Oklahoma City, Moore, and Norman?", a: ["I-40", "I-35", "I-44", "I-240"], correct: 1 },
       { q: "Which interstate is the major east-west route through central Oklahoma City?", a: ["I-35", "I-40", "I-49", "I-70"], correct: 1 },
