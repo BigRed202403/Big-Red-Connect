@@ -737,12 +737,12 @@
     const nameRaw = prompt("Your first name (for Big Red)?", "");
     const riderName = (nameRaw || "").trim() || "Rider";
 
-    let partyRaw = prompt("How many passengers? (1–6)", "1");
-    let party = parseInt(partyRaw, 10);
-    if (isNaN(party) || party < 1) party = 1;
-    if (party > 6) party = 6;
+    let partyRaw = prompt("How many passengers? (1–4)", "1");
+    if (partyRaw === null) return;
+    const party = Number(partyRaw);
+    if (!Number.isInteger(party) || party < 1 || party > 4) { alert("Select 1–4 passengers."); return; }
 
-    let luggageRaw = prompt("How many pieces of luggage? (0+)", "0");
+    let luggageRaw = prompt("How many pieces of luggage? (0+) — accommodation requires confirmation", "0");
     let luggage = parseInt(luggageRaw, 10);
     if (isNaN(luggage) || luggage < 0) luggage = 0;
 

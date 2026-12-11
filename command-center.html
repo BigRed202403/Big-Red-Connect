@@ -141,7 +141,7 @@ body.rider-music-open{overflow:hidden}
           <button class="btn red save-status" id="saveStatusBtn" type="button">Save Status</button>
         </div>
         <div class="stat-strip">
-          <div class="stat"><b id="vehicleText">Black Acadia</b><span>Active vehicle</span></div>
+          <div class="stat"><b id="vehicleText">Big Red (Red Silverado 2500 HD)</b><span>Active vehicle</span></div>
           <div class="stat"><b id="gpsText">Not tracking</b><span>GPS</span></div>
           <div class="stat"><b id="dispatchText">—</b><span>Dispatch</span></div>
           <div class="stat"><b id="lastSyncText">—</b><span>Last sync</span></div>
@@ -487,7 +487,7 @@ OneSignalDeferred.push(async OneSignal=>{try{await OneSignal.init({appId:'9b8bcc
 async function enableNotifications(){window.OneSignalDeferred.push(async OneSignal=>{try{if(!OneSignal.Notifications.isPushSupported()){toast('Push is not supported on this device');return}await OneSignal.Notifications.requestPermission();toast(OneSignal.Notifications.permission?'Alerts enabled':'Alert permission not granted')}catch{toast('Unable to enable alerts')}})}
 
 function renderStatus(){const online=state.status==='online',away=state.status==='away';$('statusSelect').value=state.status;const read=$('statusReadout');read.innerHTML=`<i class="status-dot ${online?'good':away?'warn':'bad'}"></i>${online?'On the Road':away?'Limited':'Offline'}`;$('trackingBtn').textContent=state.tracking?'📡 GPS ON':'📡 GPS OFF';$('trackingBtn').classList.toggle('good',state.tracking);$('gpsText').textContent=state.tracking?'Tracking armed':'Not tracking'}
-async function loadStatus(){try{const data=await jsonFetch(`${API.status}/status?t=${Date.now()}`,{},'status');state.status=data.status||'offline';$('vehicleText').textContent=data.vehicle?.label||data.vehicle?.name||'Black Acadia';renderStatus();state.lastStatus=data;await loadLocation()}catch(e){toast('Status connection failed')}}
+async function loadStatus(){try{const data=await jsonFetch(`${API.status}/status?t=${Date.now()}`,{},'status');state.status=data.status||'offline';$('vehicleText').textContent=data.vehicle?.label||data.vehicle?.name||'Big Red (Red Silverado 2500 HD)';renderStatus();state.lastStatus=data;await loadLocation()}catch(e){toast('Status connection failed')}}
 async function autoOnlinePush(){
   return jsonFetch(API.push,{
     method:'POST',

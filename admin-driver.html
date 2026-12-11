@@ -289,7 +289,6 @@ body.mode-admin .driver-only{display:none;}
       <div class="row">
         <label for="globalVehicleSelect" style="font-size:.8rem;color:#ccc;">Active Vehicle</label>
         <select id="globalVehicleSelect" class="status-dropdown" style="min-width:220px;">
-          <option value="BLACK_ACADIA">Black GMC Acadia (SUV)</option>
           <option value="BIG_RED">Big Red (Red Silverado)</option>
         </select>
       </div>
@@ -340,7 +339,7 @@ body.mode-admin .driver-only{display:none;}
         <label class="smalllabel" for="manualPassengers" style="margin:0;">Passengers</label>
         <select id="manualPassengers" style="min-width:140px;">
           <option value="1" selected>1</option><option value="2">2</option><option value="3">3</option>
-          <option value="4">4</option><option value="5">5</option><option value="6">6</option>
+          <option value="4">4</option>
         </select>
         <label class="smalllabel" for="manualAirportToggle" style="margin:0;">Airport ride?</label>
         <select id="manualAirportToggle" style="min-width:160px;">
@@ -366,7 +365,7 @@ body.mode-admin .driver-only{display:none;}
         <button class="btn btn-secondary" id="manualUseLocDropoff" type="button">📍 Use My Location</button>
       </div>
       <div class="row" id="manualLuggageRow" style="display:none;">
-        <label class="smalllabel" for="manualLuggageCount" style="margin:0;">Luggage</label>
+        <label class="smalllabel" for="manualLuggageCount" style="margin:0;">Luggage (confirm fit)</label>
         <select id="manualLuggageCount" style="min-width:160px;">
           <option value="0" selected>0</option><option value="1">1</option><option value="2">2</option>
           <option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6+</option>
@@ -539,7 +538,7 @@ body.mode-admin .driver-only{display:none;}
       <div><label>Rider Phone</label><input id="editRiderPhone" type="text" placeholder="4055551234"></div>
       <div>
         <label>Passengers</label>
-        <select id="editPartySize"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option></select>
+        <select id="editPartySize"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select>
       </div>
       <div>
         <label>Luggage Count</label>
@@ -1208,7 +1207,7 @@ async function loadStatus(){
     $("statusStamp").textContent=when;
     $("statusSelect").value=statusVal;
     const globalVeh=$("globalVehicleSelect");
-    if(globalVeh)globalVeh.value=data.vehicle&&data.vehicle.code?data.vehicle.code:"BLACK_ACADIA";
+    if(globalVeh)globalVeh.value=data.vehicle?.code==="BIG_RED"?data.vehicle.code:"BIG_RED";
     await refreshEffectiveLocationDisplay(data);
     handleGpsForStatus(statusVal);
   }catch(e){log("Status error: "+e.message);}
@@ -1825,7 +1824,8 @@ async function createManualRide(){
   const time=($("manualTime").value||"").trim();
   const notesRaw=($("manualNotes").value||"").trim();
   const gateCode=($("manualGateCode").value||"").trim();
-  const partySize=Number($("manualPassengers")?.value||"1");
+  const partySize=Number($("manualPassengers")?.value);
+  if(!Number.isInteger(partySize)||partySize<1||partySize>4){showToast("Maximum 4 passengers");return;}
   const luggageCount=Number($("manualLuggageCount")?.value||"0");
   const stopsText=getManualStopsList();
 
@@ -2138,7 +2138,8 @@ async function saveEditModal(){
   const rider_phone=normalizePhoneDigits(($("editRiderPhone").value||"").trim());
   const pickupAddr=($("editPickup").value||"").trim();
   const dropoffAddr=($("editDropoff").value||"").trim();
-  const partySize=Number($("editPartySize").value||"1");
+  const partySize=Number($("editPartySize").value);
+  if(!Number.isInteger(partySize)||partySize<1||partySize>4){showToast("Select 1–4 passengers");return;}
   const luggageCount=Number($("editLuggageCount").value||"0");
   const scheduledForRaw=($("editScheduledFor").value||"").trim();
   const notes=($("editNotes").value||"").trim();

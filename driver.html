@@ -373,20 +373,14 @@ function renderColumn(id, arr) {
 
       <!-- VEHICLE SELECTOR -->
       <div class="vehicle-select-row">
-        <img src="${b.vehicle?.image || '/Black Acadia Thumbnail.PNG'}"
+        <img src="${b.vehicle?.image || '/Big Red Thumbnail.PNG'}"
              class="vehicle-thumb"
              id="vehImg-${rideId}">
         <select class="vehicle-dropdown" data-id="${rideId}" id="vehSel-${rideId}">
-          <option value="BLACK_ACADIA"
-                  data-label="Black GMC Acadia (SUV)"
-                  data-img="/Black Acadia Thumbnail.PNG"
-                  ${b.vehicle?.code === "BLACK_ACADIA" || !b.vehicle ? "selected" : ""}>
-            Black GMC Acadia (SUV)
-          </option>
           <option value="BIG_RED"
                   data-label="Big Red (Red Silverado)"
                   data-img="/Big Red Thumbnail.PNG"
-                  ${b.vehicle?.code === "BIG_RED" ? "selected" : ""}>
+                  selected>
             Big Red (Red Silverado)
           </option>
         </select>

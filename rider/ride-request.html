@@ -482,10 +482,8 @@ UPDATED:
         <option value="2">2</option>
         <option value="3">3</option>
         <option value="4">4</option>
-        <option value="5">5</option>
-        <option value="6">6</option>
       </select>
-      <div class="hint">Seatbelts for everyone. Max 6 depending on which vehicle is in service.</div>
+      <div class="hint">Big Red accommodates up to 4 passengers.</div>
     </div>
 
 
@@ -500,7 +498,7 @@ UPDATED:
         <option value="5">5</option>
         <option value="6">6+</option>
       </select>
-      <div class="hint">How many bags total? This helps make sure the right vehicle shows up.</div>
+      <div class="hint">How many bags total? Luggage accommodation requires individual confirmation.</div>
     </div>
 
 
@@ -2194,7 +2192,7 @@ UPDATED:
 
       const partySize = Number(ride?.rider?.partySize ?? ride?.passengers ?? 1);
       document.getElementById("passengers").value =
-        String(Math.max(1, Math.min(6, Number.isFinite(partySize) ? partySize : 1)));
+        Number.isInteger(partySize) && partySize >= 1 && partySize <= 4 ? String(partySize) : "";
 
 
       const luggageCount = Number(ride?.metadata?.luggageCount ?? 0);
@@ -2611,6 +2609,8 @@ UPDATED:
 
 
   async function calculateFare() {
+    const pax = Number(document.getElementById("passengers").value);
+    if (!Number.isInteger(pax) || pax < 1 || pax > 4) { alert("Select 1–4 passengers."); return; }
     initDefaultScheduleIfEmpty();
 
 
@@ -2991,6 +2991,8 @@ UPDATED:
     const phone = localStorage.getItem("riderPhone") || "";
     const riderId = ensureRiderId();
     const q = lastFare;
+    const pax = Number(document.getElementById("passengers").value);
+    if (!Number.isInteger(pax) || pax < 1 || pax > 4 || pax !== q.passengers) { alert("Select 1–4 passengers and recalculate your fare."); return; }
 
 
     const scheduledLocal =
