@@ -2,12 +2,15 @@
 // iOS-safe: network-first for HTML navigations (detected by Accept header),
 // cache-first for static assets.
 
-const CACHE_NAME = "bigredconnect-v4"; // <-- bump this every SW change
+const CACHE_NAME = "bigredconnect-v5"; // <-- bump this every SW change
 
 const OFFLINE_FILES = [
   "/index.html",
   "/control.html",
   "/style.css",
+  "/style.css?v=20261211-hero",
+  "/hero.js?v=20261211-hero",
+  "/assets/hero/day.webp",
   "/icon.PNG",
   "/Official%20Logo.png?v=e903406",
   "/Christmas%20Logo.jpg?v=e903406",
@@ -34,6 +37,9 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   const req = event.request;
+  const url = new URL(req.url);
+  // Never retain weather responses in the PWA asset cache.
+  if (url.origin === self.location.origin && url.pathname === "/api/hero-weather") return;
 
   // iOS PWA reliability: treat "page loads" as anything that accepts HTML
   const accept = req.headers.get("accept") || "";
@@ -73,7 +79,10 @@ self.addEventListener("fetch", (event) => {
       // Optional offline image fallback
       if (req.destination === "image") {
         const cache = await caches.open(CACHE_NAME);
-        return cache.match("/Official%20Logo.png?v=e903406");
+        if (url.origin === self.location.origin && url.pathname.startsWith("/assets/hero/")) {
+          return (await cache.match("/assets/hero/day.webp")) || new Response("", {status:504, statusText:"Offline"});
+        }
+        return (await cache.match("/Official%20Logo.png?v=e903406")) || new Response("", {status:504, statusText:"Offline"});
       }
       return new Response("", { status: 504, statusText: "Offline" });
     }

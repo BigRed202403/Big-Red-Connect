@@ -106,12 +106,16 @@ textarea {
 
 .homepage .hero {
   width: 100%;
-  height: clamp(210px, 36vw, 410px);
+  max-width: 728px;
+  margin-inline: auto;
+  height: auto;
+  aspect-ratio: 16 / 9;
   border-bottom: 2px solid var(--red);
   border-radius: 0 0 14px 14px;
-  background-image: var(--brc-brand-image, url("/Official%20Logo.png?v=e903406"));
+  background-image: linear-gradient(rgba(0,0,0,var(--brc-hero-shade,0)), rgba(0,0,0,var(--brc-hero-shade,0))),
+    var(--brc-hero-image, url("/assets/hero/day.webp"));
   background-position: center center;
-  background-size: contain;
+  background-size: cover;
   background-repeat: no-repeat;
   box-shadow: 0 5px 22px rgba(255, 0, 0, 0.16);
 }
@@ -698,11 +702,6 @@ footer a:hover {
     font-size: 1.7em;
   }
 
-  .homepage .hero {
-    height: clamp(205px, 58vw, 300px);
-    background-position: center center;
-  }
-
   .homepage .hero-content {
     padding: 18px 12px 0;
   }
@@ -797,10 +796,6 @@ footer a:hover {
    VERY SMALL MOBILE
 ============================== */
 @media (max-width: 390px) {
-  .homepage .hero {
-    height: 215px;
-  }
-
   .homepage .hero-title {
     font-size: 2.7rem;
   }
