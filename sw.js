@@ -2,7 +2,7 @@
 // iOS-safe: network-first for HTML navigations (detected by Accept header),
 // cache-first for static assets.
 
-const CACHE_NAME = "bigredconnect-v5"; // <-- bump this every SW change
+const CACHE_NAME = "bigredconnect-v6"; // <-- bump this every SW change
 
 const OFFLINE_FILES = [
   "/index.html",
@@ -15,7 +15,7 @@ const OFFLINE_FILES = [
   "/icon.PNG",
   "/Official%20Logo.png?v=e903406",
   "/Christmas%20Logo.jpg?v=e903406",
-  "/rider/login.html",
+  "/rider-login.html",
   "/rider/ride-request.html",
   "/rider/myride.html"
 ];
@@ -30,7 +30,7 @@ self.addEventListener("install", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      Promise.all(keys.filter((k) => k.startsWith("bigredconnect-") && k !== CACHE_NAME).map((k) => caches.delete(k)))
     )
   );
   self.clients.claim();
