@@ -101,6 +101,16 @@ body.rider-music-open{overflow:hidden}
 .offer-metrics .stat b{font-size:1rem}
 .offer-extra summary{cursor:pointer;padding:10px 0}
 @media(max-width:760px){.offer-evaluator{grid-column:1/-1}}
+
+.offer-evaluator [hidden]{display:none!important}
+.offer-matrix{width:100%;border-collapse:collapse;table-layout:fixed;font-variant-numeric:tabular-nums;font-size:clamp(.83rem,2vw,1.12rem)}
+.offer-matrix th,.offer-matrix td{padding:8px 3px;text-align:right;border-bottom:1px solid var(--line)}
+.offer-matrix th:first-child,.offer-matrix td:first-child{text-align:left}
+.offer-matrix th{font-size:.76em;color:var(--muted)}
+.offer-matrix td:nth-child(2){color:var(--warn)}
+.offer-matrix td:nth-child(3){color:#9bc8ff}
+.offer-matrix td:nth-child(4){color:var(--good)}
+.offer-matrix tbody tr:nth-child(even){background:#171717}
 </style>
 </head>
 <body class="mode-driver">
@@ -194,7 +204,16 @@ body.rider-music-open{overflow:hidden}
 
       <details class="offer-evaluator" id="rideOfferEvaluator">
         <summary>🧮 Ride Offer Evaluator</summary>
-        <div class="stack">
+        <div class="offer-grid" style="margin-bottom:10px" role="group" aria-label="Ride offer view">
+          <button class="btn red" type="button" id="offerMatrixBtn" aria-pressed="true">Fare Matrix</button>
+          <button class="btn ghost" type="button" id="offerCalculatorBtn" aria-pressed="false">Calculator</button>
+        </div>
+        <div id="offerMatrixView">
+          <div class="fine muted" style="margin-bottom:8px">Total pickup + ride time • Minimum upfront fares</div>
+          <table class="offer-matrix"><thead><tr><th scope="col">Minutes</th><th scope="col" id="offerMatrixFloor">$25 floor</th><th scope="col">$30 desired</th><th scope="col">$40 great</th></tr></thead><tbody id="offerMatrixRows"></tbody></table>
+          <p class="fine muted">Use while parked. Check mileage and destination as well. For times between rows, use the next longer time or the calculator.</p>
+        </div>
+        <div id="offerCalculatorView" class="stack" hidden>
           <div class="offer-grid">
             <label><span class="fine muted">Upfront fare ($)</span><input class="field" id="offerFare" type="number" inputmode="decimal" min="0" step="0.01" placeholder="7.69"></label>
             <label><span class="fine muted">Total pickup + ride minutes</span><input class="field" id="offerMinutes" type="number" inputmode="numeric" min="1" step="1" placeholder="19"></label>
@@ -885,7 +904,24 @@ window.addEventListener('load',async()=>{initCollapsibleSections();applyMode(loc
   const valid=n=>Number.isFinite(n)&&n>=0;
   const target=(rate,minutes)=>money(Math.ceil(rate*minutes*100/60-1e-9)/100);
   for(const id of keys){try{const saved=localStorage.getItem('bigRedOffer:'+id);if(saved!==null){if(id==='offerFloor'){if(['20','22','25','30'].includes(saved))get(id).value=saved;}else if(saved.trim()!==''&&Number.isFinite(Number(saved))&&(id==='offerMpg'?Number(saved)>0:Number(saved)>=0)){get(id).value=saved;}}}catch{}}
+  function showOfferView(matrix){
+    get('offerMatrixView').hidden=!matrix;
+    get('offerCalculatorView').hidden=matrix;
+    for(const [id,active] of [['offerMatrixBtn',matrix],['offerCalculatorBtn',!matrix]]){
+      get(id).setAttribute('aria-pressed',String(active));
+      get(id).classList.toggle('red',active);
+      get(id).classList.toggle('ghost',!active);
+    }
+  }
+  get('offerMatrixBtn').addEventListener('click',()=>showOfferView(true));
+  get('offerCalculatorBtn').addEventListener('click',()=>showOfferView(false));
+  function renderMatrix(){
+    const floor=read('offerFloor');
+    get('offerMatrixFloor').textContent='$'+floor+' floor';
+    get('offerMatrixRows').innerHTML=[5,10,15,20,25,30,35,40,45,50,55,60].map(m=>'<tr><th scope="row">'+m+'</th><td>'+target(floor,m)+'</td><td>'+target(30,m)+'</td><td>'+target(40,m)+'</td></tr>').join('');
+  }
   function render(){
+    renderMatrix();
     const fare=read('offerFare'),minutes=read('offerMinutes'),floor=read('offerFloor');
     const timeOk=Number.isFinite(minutes)&&minutes>0;
     const ok=valid(fare)&&timeOk;
