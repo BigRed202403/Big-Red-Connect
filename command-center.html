@@ -75,17 +75,6 @@ body.rider-music-open{overflow:hidden}
 .music-request-popup{width:min(540px,94vw);border:1px solid #7b1d1d;border-radius:22px;background:linear-gradient(180deg,#171111,#0b0b0b);box-shadow:0 26px 90px rgba(0,0,0,.72),0 0 0 1px rgba(255,255,255,.035) inset;overflow:hidden}
 .music-request-popup-head{display:flex;align-items:flex-start;gap:12px;padding:20px 20px 12px}.music-request-popup-icon{width:54px;height:54px;border-radius:15px;display:grid;place-items:center;background:#2a0909;border:1px solid #711b1b;font-size:1.6rem;flex:0 0 auto}.music-request-popup-kicker{font-size:.7rem;letter-spacing:.13em;text-transform:uppercase;color:#ff7979;font-weight:850;margin-bottom:3px}.music-request-popup-title{font-size:1.16rem;font-weight:900}.music-request-popup-close{margin-left:auto;width:40px;height:40px;border-radius:999px;border:1px solid #444;background:#151515;color:#fff;font-size:1.2rem}.music-request-popup-body{padding:0 20px 18px}.music-request-popup-request{font-size:1.12rem;font-weight:850;line-height:1.35;white-space:pre-wrap}.music-request-popup-detail{margin-top:7px;color:#cfcfcf;font-size:.92rem;white-space:pre-wrap}.music-request-popup-actions{display:flex;gap:9px;flex-wrap:wrap;padding:0 20px 20px}.music-request-popup-actions .btn{flex:1 1 145px;min-height:46px}
 
-/* Split-screen readability: larger labels inside the existing touch targets. */
-.chip{font-size:1rem}
-.btn{font-size:1.05rem}
-.btn.small{font-size:1rem}
-.audio-grid .btn{font-size:1rem;font-weight:800;line-height:1.22}
-.quick strong{font-size:1rem}
-.quick span{font-size:.82rem}
-.tab{font-size:.95rem}
-.ride-card select{font-size:1rem}
-.music-request-popup-actions .btn{font-size:1.05rem}
-
 /* Local ride offer evaluator */
 .offer-evaluator{background:linear-gradient(180deg,#121212,#0c0c0c);border:1px solid var(--line);border-radius:18px;padding:14px;min-width:0}
 .offer-evaluator>summary{cursor:pointer;min-height:44px;display:flex;align-items:center;gap:10px;font-weight:800;list-style:none}
@@ -120,7 +109,8 @@ body.rider-music-open{overflow:hidden}
     <div class="top-actions">
       <button class="chip" id="notificationBtn" type="button"><span>🔔</span><span class="label">Alerts</span></button>
       <button class="chip" id="modeToggleBtn" type="button" aria-pressed="false"><span>🚗</span><span class="label">Driver</span></button>
-      <a class="chip" id="socialPublisherLink" href="https://bigred-social-publisher-staging.bigredtransportation.workers.dev/" target="_blank" rel="noopener noreferrer" aria-label="Open protected Social Publisher staging review"><span>📣</span><span class="label">Social · staging</span></a>
+      <a class="chip" id="socialPublisherLink" href="/secure-admin/social/" aria-label="Open protected production Social Publisher"><span>📣</span><span class="label">Social</span></a>
+      <a class="chip admin-only" id="socialPublisherStagingLink" href="https://bigred-social-publisher-staging.bigredtransportation.workers.dev/" target="_blank" rel="noopener noreferrer" aria-label="Open protected Social Publisher staging workspace"><span>🧪</span><span class="label">Social · staging</span></a>
       <a class="chip fallback-link admin-only" href="/secure-admin/driver"><span>↩</span><span class="label">Fallback</span></a>
       <button class="chip" id="refreshBtn" type="button"><span>↻</span><span class="label">Refresh</span></button>
     </div>
@@ -139,6 +129,15 @@ body.rider-music-open{overflow:hidden}
           <select class="field" id="statusSelect"><option value="online">🟢 On the Road</option><option value="away">🟡 Limited Availability</option><option value="offline">🔴 Offline</option></select>
           <button class="btn ghost" id="trackingBtn" type="button">📡 GPS OFF</button>
           <button class="btn red save-status" id="saveStatusBtn" type="button">Save Status</button>
+        </div>
+        <div class="vehicle-control" style="margin:12px 0;">
+          <label for="activeVehicleSelect" style="display:block;font-size:1rem;font-weight:700;margin-bottom:6px;">Active vehicle</label>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;">
+            <select class="field" id="activeVehicleSelect" style="flex:1 1 190px;min-width:0;font-size:1rem!important;" aria-label="Active vehicle">
+              <option value="BIG_RED" selected>Big Red (Red Silverado)</option>
+            </select>
+            <button class="btn ghost" id="saveVehicleBtn" type="button" style="font-size:1rem!important;">Save Vehicle</button>
+          </div>
         </div>
         <div class="stat-strip">
           <div class="stat"><b id="vehicleText">Big Red (Red Silverado 2500 HD)</b><span>Active vehicle</span></div>
@@ -487,7 +486,48 @@ OneSignalDeferred.push(async OneSignal=>{try{await OneSignal.init({appId:'9b8bcc
 async function enableNotifications(){window.OneSignalDeferred.push(async OneSignal=>{try{if(!OneSignal.Notifications.isPushSupported()){toast('Push is not supported on this device');return}await OneSignal.Notifications.requestPermission();toast(OneSignal.Notifications.permission?'Alerts enabled':'Alert permission not granted')}catch{toast('Unable to enable alerts')}})}
 
 function renderStatus(){const online=state.status==='online',away=state.status==='away';$('statusSelect').value=state.status;const read=$('statusReadout');read.innerHTML=`<i class="status-dot ${online?'good':away?'warn':'bad'}"></i>${online?'On the Road':away?'Limited':'Offline'}`;$('trackingBtn').textContent=state.tracking?'📡 GPS ON':'📡 GPS OFF';$('trackingBtn').classList.toggle('good',state.tracking);$('gpsText').textContent=state.tracking?'Tracking armed':'Not tracking'}
-async function loadStatus(){try{const data=await jsonFetch(`${API.status}/status?t=${Date.now()}`,{},'status');state.status=data.status||'offline';$('vehicleText').textContent=data.vehicle?.label||data.vehicle?.name||'Big Red (Red Silverado 2500 HD)';renderStatus();state.lastStatus=data;await loadLocation()}catch(e){toast('Status connection failed')}}
+let vehicleSelectionDirty=false;
+let vehicleSavePending=false;
+let vehicleSelectionRevision=0;
+const activeVehicleCodes=['BIG_RED'];
+function syncActiveVehicle(data,revision=vehicleSelectionRevision){
+  if(revision!==vehicleSelectionRevision||vehicleSavePending||vehicleSelectionDirty)return;
+  const vehicle=data?.vehicle;
+  const code=activeVehicleCodes.includes(vehicle?.code)?vehicle.code:'BIG_RED';
+  $('activeVehicleSelect').value=code;
+  $('vehicleText').textContent=vehicle?.code===code?(vehicle.label||vehicle.name||'Big Red (Red Silverado 2500 HD)'):'Big Red (Red Silverado 2500 HD)';
+}
+async function saveActiveVehicle(){
+  if(vehicleSavePending)return;
+  const vehicleCode=$('activeVehicleSelect').value;
+  if(!activeVehicleCodes.includes(vehicleCode)){toast('Choose an active vehicle');return}
+  vehicleSavePending=true;
+  vehicleSelectionRevision++;
+  $('saveVehicleBtn').disabled=true;
+  $('activeVehicleSelect').disabled=true;
+  $('saveVehicleBtn').textContent='Saving…';
+  try{
+    const result=await jsonFetch(`${API.status}/status`,{
+      method:'PUT',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({vehicleCode})
+    },'status');
+    if(result?.ok!==true||result.status?.vehicle?.code!==vehicleCode)throw new Error('Vehicle save not confirmed');
+    vehicleSelectionDirty=false;
+    vehicleSavePending=false;
+    vehicleSelectionRevision++;
+    syncActiveVehicle(result.status);
+    toast('Active vehicle saved');
+  }catch{
+    toast('Vehicle save not confirmed — please retry');
+  }finally{
+    vehicleSavePending=false;
+    $('saveVehicleBtn').disabled=false;
+    $('activeVehicleSelect').disabled=false;
+    $('saveVehicleBtn').textContent='Save Vehicle';
+  }
+}
+async function loadStatus(){const vehicleRevision=vehicleSelectionRevision;try{const data=await jsonFetch(`${API.status}/status?t=${Date.now()}`,{},'status');state.status=data.status||'offline';syncActiveVehicle(data,vehicleRevision);renderStatus();state.lastStatus=data;await loadLocation()}catch(e){toast('Status connection failed')}}
 async function autoOnlinePush(){
   return jsonFetch(API.push,{
     method:'POST',
@@ -664,10 +704,7 @@ function submitRiderSpecific(){
 const AUDIO={en:{welcome:'Welcome%20Aboard%202.MOV',welcomeBack:'Welcome%20Back.mov',airportWelcome:'Airport%20Welcome%20Aboard.MOV',who:'Who%20Is%20Big%20Red%20Connect.mov',why:'Why%20Choose%20Red%3F.MOV',think:'Think%20Big%20Red.MOV',save:'Save%20To%20Home%20Screen.MOV',nextStop:'Next%20Stop.mov',continueJourney:'Continue%20Journey.mov',airportArrive:'Airport%20Arrival.MOV',arrival:'Destination%20Arrival%202.MOV'},es:{welcome:'%F0%9F%87%B2%F0%9F%87%BD%201.%20Bienvenida%20%E2%80%94%20Welcome%20Aboard.mov',welcomeBack:'%F0%9F%87%B2%F0%9F%87%BD%2011.%20Bienvenidos%20de%20Nuevo%20%E2%80%94%20Welcome%20Back.mov',airportWelcome:'%F0%9F%87%B2%F0%9F%87%BD%205.%20Bienvenida%20desde%20el%20Aeropuerto%20%E2%80%94%20Airport%20Welcome%20Aboard.mov',who:'%F0%9F%87%B2%F0%9F%87%BD%2010.%20%C2%BFQuie%CC%81n%20es%20Big%20Red%3F%20%E2%80%94%20Who%20Is%20Big%20Red.mov',why:'%F0%9F%87%B2%F0%9F%87%BD%209.%20%C2%BFPor%20que%CC%81%20elegir%20Big%20Red%3F%20%E2%80%94%20Why%20Choose%20Red.mov',think:'%F0%9F%87%B2%F0%9F%87%BD%208.%20Piensa%20en%20Big%20Red%20%E2%80%94%20Think%20Big%20Red.mov',save:'%F0%9F%87%B2%F0%9F%87%BD%207.%20Guardar%20en%20la%20Pantalla%20de%20Inicio%20%E2%80%94%20Save%20to%20Home%20Screen.mov',nextStop:'%F0%9F%87%B2%F0%9F%87%BD%202.%20Pro%CC%81xima%20Parada%20%E2%80%94%20Next%20Stop.mov',continueJourney:'%F0%9F%87%B2%F0%9F%87%BD%203.%20Continuamos%20el%20Viaje%20%E2%80%94%20Continue%20Journey.mov',airportArrive:'%F0%9F%87%B2%F0%9F%87%BD%206.%20Llegada%20al%20Aeropuerto%20%E2%80%94%20Airport%20Arrival.mov',arrival:'%F0%9F%87%B2%F0%9F%87%BD%204.%20Llegada%20al%20Destino%20%E2%80%94%20Destination%20Arrival.mov'}};
 const audioButtons=[['welcome','Welcome Aboard'],['welcomeBack','Welcome Back'],['airportWelcome','Airport Welcome'],['who','Who Is Big Red?'],['why','Why Choose Red?'],['save','Save to Home'],['think','Think Big Red'],['nextStop','Next Stop'],['continueJourney','Continue Journey'],['airportArrive','Airport Arrival'],['arrival','End Ride']];
 function renderAudio(){document.querySelectorAll('[data-lang]').forEach(b=>b.classList.toggle('active',b.dataset.lang===state.audioLang));$('audioGrid').innerHTML=audioButtons.map(([k,l])=>`<button class="btn ${k==='welcome'||k==='arrival'?'red':'ghost'}" data-audio="${k}">${l}</button>`).join('')+'<button class="btn ghost" data-audio="stop">⏹ Stop</button>'}
-const driverAudio=$('driverAudio');
-driverAudio.loop=false;
-driverAudio.addEventListener('ended',()=>{driverAudio.pause();driverAudio.removeAttribute('src');driverAudio.load()});
-function playDriverAudio(key){const p=$('driverAudio');p.pause();p.removeAttribute('src');p.load();if(key==='stop')return;p.loop=false;p.src=AUDIO[state.audioLang]?.[key]||AUDIO.en[key];p.currentTime=0;p.play().catch(()=>toast('Tap again to play audio'))}
+function playDriverAudio(key){const p=$('driverAudio');p.pause();if(key==='stop'){p.removeAttribute('src');p.load();return}p.src=AUDIO[state.audioLang]?.[key]||AUDIO.en[key];p.currentTime=0;p.play().catch(()=>toast('Tap again to play audio'))}
 
 const LIVE_IMAGES=['Official Logo.png','1A5072F2-8604-4CAB-BC84-E15D86D8CE73.png','3673A967-4A2D-4F9C-8602-0C820D31D168.png','8F06509B-317B-45C2-89CE-B2AD1E16D054.png','Big Red Live Text Only.png','2675CB44-5C25-48F5-8185-D9B42A5D9BA1.png','2A5BF138-5AEC-4F26-80BC-BDA3D913C156.png'];let liveImageIndex=0;
 function setLiveImage(i){liveImageIndex=(i+LIVE_IMAGES.length)%LIVE_IMAGES.length;$('liveImage').src=LIVE_IMAGES[liveImageIndex]}
@@ -873,6 +910,7 @@ function loadSlideFiles(fileList){
 
 async function checkHealth(){await Promise.allSettled([loadStatus(),loadBookings(),pollMusic(),loadTicker()])}
 function wire(){
+  $('saveVehicleBtn').onclick=saveActiveVehicle;$('activeVehicleSelect').onchange=()=>{vehicleSelectionDirty=true;vehicleSelectionRevision++;};
   $('notificationBtn').onclick=enableNotifications;$('modeToggleBtn').onclick=toggleMode;$('refreshBtn').onclick=()=>location.reload();$('saveStatusBtn').onclick=saveStatus;$('trackingBtn').onclick=toggleTracking;$('dispatchRefreshBtn').onclick=loadBookings;if($('healthRefreshBtn'))$('healthRefreshBtn').onclick=checkHealth;
   $('musicAlertToggle').onclick=setAlertPreference;$('musicOpenBtn').onclick=openMusicShortcut;$('musicPlayingBtn').onclick=()=>resolveMusic('PLAYING');$('musicDismissBtn').onclick=()=>resolveMusic('DISMISSED');$('musicClearBtn').onclick=()=>resolveMusic('CLEARED');
   $('musicRequestPopupClose').onclick=hideMusicRequestPopup;$('musicRequestPopupOpen').onclick=()=>{openMusicShortcut();hideMusicRequestPopup()};$('musicRequestPopupPlaying').onclick=()=>resolveMusic('PLAYING');$('musicRequestPopupDismiss').onclick=()=>resolveMusic('DISMISSED');$('musicRequestPopup').onclick=e=>{if(e.target===e.currentTarget)hideMusicRequestPopup()};
