@@ -85,6 +85,22 @@ body.rider-music-open{overflow:hidden}
 .tab{font-size:.95rem}
 .ride-card select{font-size:1rem}
 .music-request-popup-actions .btn{font-size:1.05rem}
+
+/* Local ride offer evaluator */
+.offer-evaluator{background:linear-gradient(180deg,#121212,#0c0c0c);border:1px solid var(--line);border-radius:18px;padding:14px;min-width:0}
+.offer-evaluator>summary{cursor:pointer;min-height:44px;display:flex;align-items:center;gap:10px;font-weight:800;list-style:none}
+.offer-evaluator>summary::-webkit-details-marker{display:none}
+.offer-evaluator>summary::after{content:'▸';margin-left:auto;color:var(--muted)}
+.offer-evaluator[open]>summary::after{content:'▾'}
+.offer-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.offer-grid label{min-width:0}
+.offer-evaluator label span{display:block;margin-bottom:4px}
+.offer-evaluator input,.offer-evaluator select{font-size:16px}
+.offer-result{font-size:1.65rem;font-weight:850;font-variant-numeric:tabular-nums}
+.offer-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.offer-metrics .stat b{font-size:1rem}
+.offer-extra summary{cursor:pointer;padding:10px 0}
+@media(max-width:760px){.offer-evaluator{grid-column:1/-1}}
 </style>
 </head>
 <body class="mode-driver">
@@ -175,6 +191,33 @@ body.rider-music-open{overflow:hidden}
           <p class="fine muted">Select all exported Keynote slide images at once. They are sorted automatically by the trailing slide number (for example .001 through .041), crossfade every 10 seconds, and loop continuously.</p>
         </div>
       </section>
+
+      <details class="offer-evaluator" id="rideOfferEvaluator">
+        <summary>🧮 Ride Offer Evaluator</summary>
+        <div class="stack">
+          <div class="offer-grid">
+            <label><span class="fine muted">Upfront fare ($)</span><input class="field" id="offerFare" type="number" inputmode="decimal" min="0" step="0.01" placeholder="7.69"></label>
+            <label><span class="fine muted">Total pickup + ride minutes</span><input class="field" id="offerMinutes" type="number" inputmode="numeric" min="1" step="1" placeholder="19"></label>
+          </div>
+          <label><span class="fine muted">Hourly floor</span><select class="field" id="offerFloor"><option value="20">$20/hr</option><option value="22">$22/hr</option><option value="25" selected>$25/hr</option><option value="30">$30/hr</option></select></label>
+          <div aria-live="polite"><div class="offer-result" id="offerRate">—</div><div id="offerDecision" class="muted">Enter fare and total time</div></div>
+          <div class="offer-metrics">
+            <div class="stat"><b id="offerMinimum">—</b><span>Minimum</span></div>
+            <div class="stat"><b id="offerDesired">—</b><span>$30/hr desired</span></div>
+            <div class="stat"><b id="offerGreat">—</b><span>$40/hr great</span></div>
+          </div>
+          <details class="offer-extra"><summary>Fuel &amp; mileage (optional)</summary>
+            <div class="offer-grid">
+              <label><span class="fine muted">Pickup + ride miles</span><input class="field" id="offerMiles" type="number" inputmode="decimal" min="0" step="0.1" placeholder="Miles"></label>
+              <label><span class="fine muted">Fuel price ($/gal)</span><input class="field" id="offerFuelPrice" type="number" inputmode="decimal" min="0" step="0.001" value="2.439"></label>
+              <label><span class="fine muted">MPG</span><input class="field" id="offerMpg" type="number" inputmode="decimal" min="0.1" step="0.1" value="12.2"></label>
+            </div>
+            <p class="fine" id="offerFuelResult">Enter mileage to estimate fuel cost.</p>
+          </details>
+          <button class="btn ghost" id="offerReset" type="button">Clear offer</button>
+          <div class="fine muted">Use while parked. Gross pace excludes downtime and return mileage. Check destination and mileage before accepting.</div>
+        </div>
+      </details>
 
       <section class="panel driver-only">
         <div class="panel-head"><div><div class="eyebrow">Rider side</div><h2>Music Request</h2></div></div>
@@ -831,6 +874,37 @@ function wire(){
   document.addEventListener('visibilitychange',()=>{if(!document.hidden){loadBookings();pollMusic();if(slidePreview.urls.length){showSlide(slidePreview.index,{immediate:true});startSlideShow()}}});window.addEventListener('pagehide',()=>{if(state.gpsTimer)clearInterval(state.gpsTimer)});
 }
 window.addEventListener('load',async()=>{initCollapsibleSections();applyMode(localStorage.getItem(MODE_KEY)||'driver');renderHealth();renderStatus();renderAlertToggle();renderAudio();renderRideGlance();wire();renderSlideStatus();applyPreviewToolsState();applyDispatchVisibility();initAutocomplete();loadStatus();loadBookings();pollMusic();await restoreSlideDeck();setInterval(pollMusic,10000);setInterval(()=>{if(!document.hidden&&state.scope==='active')loadBookings()},60000)});
+</script>
+
+<script>
+(function(){
+  const get=id=>document.getElementById(id);
+  const keys=['offerFloor','offerFuelPrice','offerMpg'];
+  const read=id=>{const v=get(id).value;return v.trim()===''?NaN:Number(v)};
+  const money=n=>'$'+n.toFixed(2);
+  const valid=n=>Number.isFinite(n)&&n>=0;
+  const target=(rate,minutes)=>money(Math.ceil(rate*minutes*100/60-1e-9)/100);
+  for(const id of keys){try{const saved=localStorage.getItem('bigRedOffer:'+id);if(saved!==null){if(id==='offerFloor'){if(['20','22','25','30'].includes(saved))get(id).value=saved;}else if(saved.trim()!==''&&Number.isFinite(Number(saved))&&(id==='offerMpg'?Number(saved)>0:Number(saved)>=0)){get(id).value=saved;}}}catch{}}
+  function render(){
+    const fare=read('offerFare'),minutes=read('offerMinutes'),floor=read('offerFloor');
+    const timeOk=Number.isFinite(minutes)&&minutes>0;
+    const ok=valid(fare)&&timeOk;
+    const rate=ok?fare*60/minutes:0;
+    get('offerRate').textContent=ok?money(rate)+'/hr':'—';
+    get('offerRate').style.color=ok?(rate<floor?'var(--bad)':rate<30?'var(--warn)':rate<40?'#9bc8ff':'var(--good)'):'';
+    get('offerDecision').textContent=!ok?'Enter fare and total time':rate<floor?'Below floor — generally decline':rate<30?'Acceptable':rate<40?'Desired':rate<50?'Really good':'Excellent';
+    for(const [id,r] of [['offerMinimum',floor],['offerDesired',30],['offerGreat',40]])get(id).textContent=timeOk?target(r,minutes):'—';
+    const miles=read('offerMiles'),price=read('offerFuelPrice'),mpg=read('offerMpg');
+    const fuelOk=valid(miles)&&valid(price)&&Number.isFinite(mpg)&&mpg>0;
+    const fuel=fuelOk?miles*price/mpg:0;
+    get('offerFuelResult').textContent=fuelOk?'Fuel: '+money(fuel)+(ok?' • After fuel: '+money(fare-fuel)+' • '+money((fare-fuel)*60/minutes)+'/hr':'')+(ok&&miles>0?' • '+money(fare/miles)+'/mi gross':'')+' (fuel only)':'Enter mileage, fuel price and valid MPG to estimate fuel cost.';
+  }
+  for(const id of ['offerFare','offerMinutes','offerMiles',...keys]){
+    get(id).addEventListener('input',()=>{if(keys.includes(id)&&get(id).value!==''){try{localStorage.setItem('bigRedOffer:'+id,get(id).value)}catch{}}render()});
+  }
+  get('offerReset').addEventListener('click',()=>{for(const id of ['offerFare','offerMinutes','offerMiles'])get(id).value='';render()});
+  render();
+})();
 </script>
 </body>
 </html>
