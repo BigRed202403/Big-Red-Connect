@@ -109,15 +109,9 @@ textarea {
   height: clamp(210px, 36vw, 410px);
   border-bottom: 2px solid var(--red);
   border-radius: 0 0 14px 14px;
-  background-image:
-    linear-gradient(
-      180deg,
-      rgba(0, 0, 0, 0.02) 55%,
-      rgba(0, 0, 0, 0.72) 100%
-    ),
-    url("Big Red Homepage Hero.PNG");
+  background-image: var(--brc-brand-image, url("/Official%20Logo.png?v=e903406"));
   background-position: center center;
-  background-size: cover;
+  background-size: contain;
   background-repeat: no-repeat;
   box-shadow: 0 5px 22px rgba(255, 0, 0, 0.16);
 }

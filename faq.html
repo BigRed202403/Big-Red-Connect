@@ -287,7 +287,7 @@
       const shimmer = document.createElement("div");
       shimmer.id = "shimmer";
       shimmer.innerHTML =
-        '<img class="logo" src="official_logo.jpeg" alt="Big Red Connect Logo">' +
+        '<img class="logo" src="' + (window.brcBrandLogo || '/Official%20Logo.png?v=e903406') + '" alt="Big Red Connect Logo">' +
         '<div class="msg">' +
         (window.SPLASH_MESSAGE || "Loading…") +
         "</div>";
@@ -309,13 +309,14 @@
       });
     })();
   </script>
+  <script src="/branding.js?v=e903406"></script>
 </head>
 
 <body class="faq-page">
 
   <!-- 🚗 Logo Header -->
   <header class="logo-header">
-    <img src="official_logo.jpeg" alt="Big Red Connect Logo" />
+    <img data-brc-brand src="/Official%20Logo.png?v=e903406" alt="Big Red Connect Logo" />
   </header>
 
   <main class="faq-shell">

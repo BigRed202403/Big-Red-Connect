@@ -2,14 +2,15 @@
 // iOS-safe: network-first for HTML navigations (detected by Accept header),
 // cache-first for static assets.
 
-const CACHE_NAME = "bigredconnect-v3"; // <-- bump this every SW change
+const CACHE_NAME = "bigredconnect-v4"; // <-- bump this every SW change
 
 const OFFLINE_FILES = [
   "/index.html",
   "/control.html",
   "/style.css",
-  "/icon.png",
-  "/Official Logo.png",
+  "/icon.PNG",
+  "/Official%20Logo.png?v=e903406",
+  "/Christmas%20Logo.jpg?v=e903406",
   "/rider/login.html",
   "/rider/ride-request.html",
   "/rider/myride.html"
@@ -72,7 +73,7 @@ self.addEventListener("fetch", (event) => {
       // Optional offline image fallback
       if (req.destination === "image") {
         const cache = await caches.open(CACHE_NAME);
-        return cache.match("/official_logo_Nov.png");
+        return cache.match("/Official%20Logo.png?v=e903406");
       }
       return new Response("", { status: 504, statusText: "Offline" });
     }
