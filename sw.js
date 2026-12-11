@@ -9,6 +9,7 @@ const OFFLINE_FILES = [
   "/control.html",
   "/style.css",
   "/style.css?v=20261211-hero",
+  "/branding.js?v=e903406",
   "/hero.js?v=20261211-hero",
   "/assets/hero/day.webp",
   "/icon.PNG",

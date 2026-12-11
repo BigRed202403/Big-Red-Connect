@@ -9,12 +9,7 @@
   "icons": [
     {
       "src": "/Official%20Logo.png?v=e903406",
-      "sizes": "192x192",
-      "type": "image/png"
-    },
-    {
-      "src": "/Official%20Logo.png?v=e903406",
-      "sizes": "512x512",
+      "sizes": "1254x1254",
       "type": "image/png"
     }
   ]
