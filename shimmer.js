@@ -17,7 +17,7 @@
   const w = document.createElement("div");
   w.id = "shimmer";
   w.innerHTML = `
-    <img class="logo" src="official_logo.jpeg" alt="Big Red Connect Logo">
+    <img class="logo" src="${window.brcBrandLogo || '/Official%20Logo.png?v=e903406'}" alt="Big Red Connect Logo">
     <div class="msg">${msg}</div>
   `;
 
