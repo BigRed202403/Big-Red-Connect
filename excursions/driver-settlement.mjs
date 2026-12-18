@@ -23,7 +23,7 @@ export function createDriverSettlementGateway({authenticate,authorize,resolveRec
   if(!body||!id(body.id)||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<0||!['verify_square','record_received'].includes(body.action)||Object.keys(body).some(k=>!['id','expectedRevision','action','confirmedReceived'].includes(k))||(body.action==='record_received'&&body.confirmedReceived!==true))return json({error:'invalid action'},400);
   try{
    if(await authorize({actor,id:body.id,env})!==true)return json({error:'not found'},404);
-   const receipt=await resolveReceipt({actor,id:body.id,action:body.action,expectedRevision:body.expectedRevision,env});
+   const receipt=await resolveReceipt({actor,id:body.id,action:body.action,expectedRevision:body.expectedRevision,confirmedReceived:body.confirmedReceived===true,env});
    if(!receipt||receipt.verified!==true||receipt.bookingId!==body.id||!['standard','excursion'].includes(receipt.rideKind)||!id(receipt.reference)||!Number.isSafeInteger(receipt.amountCents)||receipt.amountCents<=0||
      (body.action==='verify_square'?receipt.method!=='square':!['cash','cash_app','venmo'].includes(receipt.method)))return json({error:'receipt not verified'},409);
    const result=await settle({rideKind:receipt.rideKind,bookingId:body.id,expectedRevision:body.expectedRevision,reference:receipt.reference,method:receipt.method,amountCents:receipt.amountCents,confirmedBy:actor.id},env);
@@ -36,5 +36,11 @@ export function createDriverSettlementGateway({authenticate,authorize,resolveRec
 export async function settleThroughCoordinator(input,env){
  const response=await env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).fetch(new Request('https://coordinator.internal/'+(input.rideKind==='excursion'?'excursion-settlement':'standard-settlement'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(input)}));
  if(!response.ok)throw Error('Settlement requires review');
+ return response.json();
+}
+
+export async function resolveReceiptThroughCoordinator({actor,id,action,expectedRevision,confirmedReceived,env}){
+ const response=await env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).fetch(new Request('https://coordinator.internal/settlement-receipt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({bookingId:id,action,expectedRevision,actor:{id:actor.id,role:actor.role,csrfVerified:actor.csrfVerified===true,confirmedReceived:confirmedReceived===true}})}));
+ if(!response.ok)return null;
  return response.json();
 }
