@@ -1,0 +1,23 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {Miniflare} from 'miniflare';
+const source=await readFile(new URL('./reservation-lock.mjs',import.meta.url),'utf8');
+test('workerd SQLite Durable Object serializes competing holds and preserves active protection',async t=>{
+ const mf=new Miniflare({modules:true,script:source+'\nexport default {fetch(){return new Response("Not found",{status:404})}};',compatibilityDate:'2025-01-01',durableObjects:{LOCK:{className:'ReservationLock',useSQLite:true}}});
+ t.after(()=>mf.dispose());
+ const ns=await mf.getDurableObjectNamespace('LOCK');
+ const stub=ns.getByName('isolated-test');
+ const send=async c=>{const r=await stub.fetch('https://internal.invalid/',{method:'POST',body:JSON.stringify(c)});return {status:r.status,...await r.json()}};
+ const now=Date.now();
+ const base={action:'hold',startMs:now-1000,endMs:now+120000,expiresMs:now+60000,bufferMs:1000};
+ const results=await Promise.all([send({...base,id:'a'}),send({...base,id:'b'})]);
+ assert.deepEqual(results.map(x=>x.status).sort(),[200,409]);
+ const winner=results[0].ok?'a':'b';
+ assert.equal((await send({action:'confirm',id:winner})).ok,true);
+ assert.equal((await send({action:'start',id:winner})).ok,true);
+ assert.equal((await send({action:'reserve',id:'conflicting',startMs:now,endMs:now+30000})).ok,false);
+ assert.equal((await send({action:'reserve',id:'future',startMs:now+180000,endMs:now+240000})).ok,true);
+ assert.equal((await send({action:'extend',id:winner,endMs:now+200000})).ok,false);
+ assert.equal((await send({action:'finish',id:winner})).ok,true);
+});
