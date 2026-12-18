@@ -70,6 +70,16 @@ export class BookingCoordinator extends ReservationLock {
     return Response.json({ok:true,revision:result.revision},{headers:{'Cache-Control':'no-store'}});
    }catch{return Response.json({error:'settlement requires review'},{status:409})}
   }
+  // Private authenticated host supplies actor; never forward browser headers.
+  if(new URL(request.url).pathname==='/owned-rider-payment'){
+   if(request.method!=='POST')return new Response(null,{status:405});
+   try{
+    const {id,actor}=await request.json();
+    if(!this.readOwnedContext(id,actor))return Response.json({error:'not found'},{status:404,headers:{'Cache-Control':'no-store'}});
+    const view=readRiderPayment(this.sql,id);
+    return Response.json(view??{error:'not found'},{status:view?200:404,headers:{'Cache-Control':'no-store'}});
+   }catch{return Response.json({error:'payment view unavailable'},{status:503,headers:{'Cache-Control':'no-store'}})}
+  }
   if(request.method==='GET'&&new URL(request.url).pathname==='/rider-payment'){
    try{
     const view=readRiderPayment(this.sql,new URL(request.url).searchParams.get('id'));
