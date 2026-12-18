@@ -280,13 +280,12 @@ test('standard rides require no deposit and preserve fare without surcharge on c
   const id='standard-'+method;
   const result=cmd(id,'standard_reserve',0,{...window,fareCents:1000,paymentMethod:method},now);
   assert.equal(result.ok,true);assert.equal(result.booking.paidCents,0);assert.equal(result.booking.paymentStatus,'not_due');
-  assert.equal(cmd(id,'standard_start',1,{},pickup).ok,true);
-  const finished=cmd(id,'standard_finish',2,{},pickup+25*m);
+  assert.equal(cmd(id,'standard_start',1,{},window.startMs).ok,true);
+  const finished=cmd(id,'standard_finish',2,{},window.startMs+25*m);
   assert.equal(finished.booking.status,'completed');assert.equal(finished.booking.paymentStatus,'awaiting_payment');
   assert.deepEqual(finished.booking.finalFare,{fareCents:1000,surchargeCents:0,totalCents:1000});
   // Advance the window for the next independent ride.
   window.startMs+=60*m;window.endMs+=60*m;
-  break;
  }
 });
 test('standard ride payment obligation is separate from released dispatch slot',t=>{
