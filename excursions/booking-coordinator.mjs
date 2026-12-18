@@ -1,3 +1,4 @@
+import {readFinancialPage} from './financial-reconciliation.mjs';
 import {paymentQuote} from './payment-policy.mjs';
 import {ReservationPaymentAttempts} from './reservation-payment-attempt.mjs';
 import {PaymentIntents} from './payment-intents.mjs';
@@ -44,6 +45,13 @@ export class BookingCoordinator extends ReservationLock {
   // is enabled; this avoids a lost wakeup during concurrent booking updates.
  }
  async fetch(request){
+  // Private binding only; public Worker must authenticate Admin role first.
+  if(request.method==='GET'&&new URL(request.url).pathname==='/finance'){
+   try{
+    const p=new URL(request.url).searchParams;
+    return Response.json(readFinancialPage(this.sql,{after:p.get('after')??'',limit:Number(p.get('limit')??25)}),{headers:{'Cache-Control':'no-store'}});
+   }catch{return Response.json({error:'financial view unavailable'},{status:503})}
+  }
   if(request.method!=='POST')return new Response('Method not allowed',{status:405});
   let c;try{c=await request.json()}catch{return Response.json({ok:false,error:'invalid JSON'},{status:400})}
   try{
