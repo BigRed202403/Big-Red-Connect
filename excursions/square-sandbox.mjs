@@ -37,5 +37,19 @@ export function createSquareSandbox({accessToken,locationId,apiVersion,fetcher=f
   if(!nonempty(card?.id))throw Error('Card creation outcome unknown; reconcile before retry');
   return readCard(card.id,customerId);
  }
- return Object.freeze({readCard,readPayment,chargeSavedCard,createCard});
+ // Refund only a previously verified original payment. Trusted caller must
+ // persist an immutable refund obligation and key before submitting.
+ async function readRefund(refundId,{paymentId,amountCents}){
+  if(!nonempty(refundId)||!nonempty(paymentId)||amountCents!==6000)throw Error('Invalid reservation refund');
+  const {refund:r}=await call('/refunds/'+encodeURIComponent(refundId));
+  if(r?.id!==refundId||r.payment_id!==paymentId||r.location_id!==locationId||r.amount_money?.amount!==amountCents||r.amount_money?.currency!=='USD'||!['PENDING','COMPLETED','FAILED','REJECTED'].includes(r.status))throw Error('Refund not verified');
+  return {reference:r.id,paymentId,amountCents,status:r.status,verified:r.status==='COMPLETED'};
+ }
+ async function refundReservation({paymentId,amountCents,idempotencyKey,authorized}){
+  if(authorized!==true||!nonempty(paymentId)||amountCents!==6000||!nonempty(idempotencyKey)||idempotencyKey.length>45)throw Error('Invalid authorized reservation refund');
+  const {refund}=await call('/refunds','POST',{payment_id:paymentId,amount_money:{amount:amountCents,currency:'USD'},idempotency_key:idempotencyKey,reason:'Big Red Connect reservation refund'});
+  if(!nonempty(refund?.id))throw Error('Refund outcome unknown; reconcile before retry');
+  return readRefund(refund.id,{paymentId,amountCents});
+ }
+ return Object.freeze({readCard,readPayment,chargeSavedCard,createCard,readRefund,refundReservation});
 }
