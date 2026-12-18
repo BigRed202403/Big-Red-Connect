@@ -20,7 +20,7 @@ export class ReservationLock {
     const fail=error=>({ok:false,error});
     sql.exec("DELETE FROM reservations WHERE (state='hold' AND expires_ms<=?) OR (state='buffer' AND end_ms<=?)",now,now);
     const current=sql.exec("SELECT * FROM reservations WHERE id=?",c.id).toArray()[0];
-    const conflict=(start,end)=>sql.exec("SELECT id FROM reservations WHERE id<>? AND (state='active' OR (start_ms<? AND end_ms>?)) LIMIT 1",c.id,end,start).toArray().length>0;
+    const conflict=(start,end)=>sql.exec("SELECT id FROM reservations WHERE id<>? AND ((start_ms<? AND end_ms>?) OR (state='active' AND (end_ms<=? OR ?<=?))) LIMIT 1",c.id,end,start,now,start,now).toArray().length>0;
     if(c.action==="hold" || c.action==="reserve") {
       const {startMs,endMs,expiresMs,bufferMs=0}=c;
       if(!valid(startMs)||!valid(endMs)||endMs<=Math.max(startMs,now)||!valid(bufferMs)||bufferMs>=endMs-startMs) return fail("invalid window");
@@ -35,8 +35,8 @@ export class ReservationLock {
       if(current.state!=="hold"||conflict(current.start_ms,current.end_ms)) return fail("confirmation blocked");
       sql.exec("UPDATE reservations SET state='confirmed',expires_ms=NULL WHERE id=?",c.id);
     } else if(c.action==="start") {
-      if(current.state!=="confirmed") return fail("start blocked");
-      if(sql.exec("SELECT id FROM reservations WHERE id<>? AND state='active' LIMIT 1",c.id).toArray().length) return fail("another ride active");
+      if(current.state!=="confirmed" || now<current.start_ms) return fail("start blocked");
+      if(sql.exec("SELECT id FROM reservations WHERE id<>? AND (state='active' OR (state='buffer' AND end_ms>?)) LIMIT 1",c.id,now).toArray().length) return fail("another ride active or buffer in effect");
       sql.exec("UPDATE reservations SET state='active' WHERE id=?",c.id);
     } else if(c.action==="extend") {
       if(!["confirmed","active"].includes(current.state)||!valid(c.endMs)||c.endMs<=Math.max(current.end_ms,now)||conflict(current.start_ms,c.endMs)) return fail("extension blocked");
