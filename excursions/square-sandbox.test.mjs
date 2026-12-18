@@ -61,3 +61,26 @@ test('card creation rejects absent consent and mismatched provider ownership',as
  await assert.rejects(client.createCard(input),/Card not verified/);
  assert.equal(calls,2);
 });
+
+const refund={id:'refund-1',payment_id:'p',location_id:'loc',amount_money:{amount:6000,currency:'USD'},status:'COMPLETED'};
+const refundInput={paymentId:'p',amountCents:6000,idempotencyKey:'refund-stable',authorized:true};
+test('linked refund submits original payment and stable key and independently verifies completion',async()=>{
+ const calls=[];
+ const client=createSquareSandbox({...config,fetcher:async(url,o)=>{calls.push({url,method:o.method,body:o.body?JSON.parse(o.body):null});return Response.json({refund})}});
+ const result=await client.refundReservation(refundInput);
+ assert.deepEqual(result,{reference:'refund-1',paymentId:'p',amountCents:6000,status:'COMPLETED',verified:true});
+ assert.equal(calls.length,2);assert.equal(calls[0].body.payment_id,'p');assert.equal(calls[0].body.idempotency_key,'refund-stable');assert.equal(calls[1].method,'GET');
+});
+test('pending, failed or rejected refunds are never reported as completed',async()=>{
+ for(const status of ['PENDING','FAILED','REJECTED']){
+  const result=await adapter({refund:{...refund,status}}).readRefund('refund-1',refundInput);
+  assert.equal(result.verified,false);assert.equal(result.status,status);
+ }
+});
+test('refund verification rejects wrong original payment, amount, currency, location or identity',async()=>{
+ for(const patch of [{payment_id:'other'},{amount_money:{amount:5999,currency:'USD'}},{amount_money:{amount:6000,currency:'CAD'}},{location_id:'other'},{id:'other'}])await assert.rejects(adapter({refund:{...refund,...patch}}).readRefund('refund-1',refundInput),/Refund not verified/);
+});
+test('unauthorized or incorrect reservation refunds are rejected before provider calls',async()=>{
+ const client=createSquareSandbox({...config,fetcher:async()=>{throw Error('unexpected network call')}});
+ for(const patch of [{authorized:false},{amountCents:1},{idempotencyKey:''},{paymentId:''}])await assert.rejects(client.refundReservation({...refundInput,...patch}),/Invalid authorized reservation refund/);
+});
