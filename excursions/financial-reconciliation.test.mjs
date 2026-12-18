@@ -102,7 +102,13 @@ test('verified excursion deposit and balance are counted once across the lifecyc
  assert.equal(f.read().pageTotals.recordedOutstandingCents,6000);
  f.prepare(id,'balance',6000);f.verify(id,'balance',6000,'balance-ref');
  assert.equal(f.read().items[0].status,'review_required');
- assert.equal(f.cmd(id,'settle',5,{amountCents:6000,reference:'balance-ref',verified:true},pickup+121*m).ok,true);
+ const input={bookingId:id,reference:'balance-ref',method:'square',amountCents:6000,expectedRevision:5};
+ assert.throws(()=>f.c.settleExcursionBalance({...input,expectedRevision:4},pickup+121*m));
+ assert.throws(()=>f.c.settleExcursionBalance({...input,amountCents:5999},pickup+121*m));
+ assert.throws(()=>f.c.settleExcursionBalance({...input,reference:'unverified'},pickup+121*m));
+ assert.equal(f.c.settleExcursionBalance(input,pickup+121*m).ok,true);
+ assert.equal(f.c.settleExcursionBalance(input,pickup+122*m).revision,6);
+ assert.equal(f.db.prepare('SELECT count(*) AS n FROM excursion_balance_settlements').get().n,1);
  const view=f.read();assert.equal(view.items[0].status,'paid');assert.equal(view.pageTotals.recordedReceiptsCents,12000);assert.equal(view.pageTotals.unappliedVerifiedCents,0);assert.equal(view.pageTotals.recordedOutstandingCents,0);
 });
 test('missing financial evidence is marked for review rather than accepted as paid',t=>{
