@@ -1,3 +1,4 @@
+import {DRIVER_LOCK_KEY} from './bookings-adapter.mjs';
 // No charge initiation: Square action applies an already verified provider payment.
 // Alternate tender requires explicit operator confirmation and trusted receipt resolution.
 export function createDriverSettlementGateway({authenticate,authorize,resolveReceipt,settle}={}){
@@ -30,4 +31,10 @@ export function createDriverSettlementGateway({authenticate,authorize,resolveRec
    return json({ok:true,revision:result.revision},200);
   }catch{return json({error:'settlement requires review'},409)}
  };
+}
+
+export async function settleThroughCoordinator(input,env){
+ const response=await env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).fetch(new Request('https://coordinator.internal/standard-settlement',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(input)}));
+ if(!response.ok)throw Error('Settlement requires review');
+ return response.json();
 }
