@@ -90,6 +90,14 @@ export class BookingCoordinator extends ReservationLock {
     }else if(c.action==='start'){
      next=lifecycle.start(old,{driverPresentMs:input.driverPresentMs,nowMs:now});
      lock={action:'start',id:c.id};
+    }else if(c.action==='extend'){
+     const extra=input.additionalMinutes;
+     if(old.status!=='active'||!whole(extra)||extra===0||extra%15!==0||input.driverApproved!==true)return fail('extension unavailable');
+     const durationMinutes=old.durationMinutes+extra;
+     const endMs=old.window.endMs+extra*60000;
+     if(!whole(durationMinutes)||!whole(endMs)||endMs<=now)return fail('invalid extension');
+     next={...old,durationMinutes,window:{...old.window,endMs}};
+     lock={action:'extend',id:c.id,endMs};
     }else if(c.action==='finish'){
      next=lifecycle.finish(old,now);lock={action:'finish',id:c.id};
     }else if(c.action==='settle'){
