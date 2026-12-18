@@ -169,6 +169,9 @@ body.rider-music-open{overflow:hidden}
         </div>
       </section>
 
+      <!-- Finance is intentionally disabled until the protected Worker route is approved. -->
+      <section id="adminFinancePanel" class="panel admin-only" hidden style="display:none"></section>
+
       <section class="panel dispatch-panel" id="dispatchPanel">
         <div class="dispatch-head">
           <div><div class="eyebrow">Live queue</div><h2>Dispatch Board</h2></div>
@@ -469,9 +472,29 @@ function applyMode(mode,{refresh=false}={}){
   }
   applyDispatchVisibility();
   applySectionCollapseStates();
+  syncAdminFinanceMode();
   if(refresh) loadBookings();
 }
 function toggleMode(){applyMode(currentMode()==='driver'?'admin':'driver',{refresh:true})}
+const ADMIN_FINANCE_ENABLED=false;
+let financeHostPromise=null;
+function syncAdminFinanceMode(){
+  if(!ADMIN_FINANCE_ENABLED)return;
+  const container=$('adminFinancePanel');
+  if(!container)return;
+  if(!financeHostPromise&&currentMode()==='admin'){
+    financeHostPromise=import('/excursions/admin-finance-host.mjs').then(({createFinanceModeController})=>{
+      const css=document.createElement('link');css.rel='stylesheet';css.href='/excursions/admin-finance-panel.css';document.head.append(css);
+      return createFinanceModeController(container,{enabled:true});
+    }).catch(()=>{financeHostPromise=null;return null});
+  }
+  if(financeHostPromise)financeHostPromise.then(host=>{
+    if(!host)return;
+    host.setMode(currentMode());
+    container.style.display=currentMode()==='admin'?'':'none';
+  });
+}
+
 
 const healthNames={status:'Status',location:'GPS service',bookings:'Dispatch',music:'Music requests',ticker:'Ticker',discover:'Discover preview'};
 function toast(message){const el=$('toast');el.textContent=message;el.classList.add('show');setTimeout(()=>el.classList.remove('show'),2200)}
