@@ -1,3 +1,5 @@
+import {ReservationPaymentAttempts} from './reservation-payment-attempt.mjs';
+import {PaymentIntents} from './payment-intents.mjs';
 import {ReservationLock} from './reservation-lock.mjs';
 import * as lifecycle from './lifecycle.mjs';
 import {projectPending} from './booking-projection.mjs';
@@ -9,6 +11,9 @@ export class BookingCoordinator extends ReservationLock {
  constructor(ctx,env={}){
   super(ctx);
   this.env=env;
+  this.sql.exec('CREATE TABLE IF NOT EXISTS reservation_payment_dispositions (reference TEXT PRIMARY KEY, booking_id TEXT NOT NULL UNIQUE, attempt_id TEXT NOT NULL, disposition TEXT NOT NULL, amount_cents INTEGER NOT NULL)');
+  this.paymentAttempts=new ReservationPaymentAttempts(this.storage);
+  this.paymentIntents=new PaymentIntents(this.storage);
   this.projectionTask=null;
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_state (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, record TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_commands (command_id TEXT PRIMARY KEY, payload TEXT NOT NULL, result TEXT NOT NULL)');
@@ -48,6 +53,35 @@ export class BookingCoordinator extends ReservationLock {
    }
    return Response.json(result,{status:result.ok?200:409});
   }catch{return Response.json({ok:false,error:'transaction failed'},{status:503})}
+ }
+ // Internal only. Consume the authoritative verified ledger, not caller payment flags.
+ finalizeReservationPayment({bookingId,attemptId,paymentReference},now){
+  return this.storage.transactionSync(()=>{
+   const fail=()=>{throw Error('Verified reservation payment required')};
+   const attempt=this.paymentAttempts.get(bookingId);
+   const paid=this.paymentIntents.get(bookingId,'reservation');
+   if(!attempt||attempt.attempt_id!==attemptId||!['payment_verified','confirmed'].includes(attempt.state)||attempt.payment_ref!==paymentReference||paid?.state!=='verified'||paid.reference!==paymentReference||paid.intent.amountCents!==6000||paid.intent.cardId!==attempt.card_id||paid.intent.consentId!==attempt.consent_id)fail();
+   const previous=this.sql.exec('SELECT * FROM reservation_payment_dispositions WHERE booking_id=?',bookingId).toArray()[0];
+   if(previous){
+    if(previous.reference!==paymentReference||previous.attempt_id!==attemptId)fail();
+    return {confirmed:previous.disposition==='confirmed',refundPending:previous.disposition==='refund_pending'};
+   }
+   const row=this.sql.exec('SELECT * FROM booking_state WHERE id=?',bookingId).toArray()[0];
+   if(!row)fail();
+   const booking=JSON.parse(row.record);
+   const used=this.sql.exec('SELECT * FROM payment_references WHERE reference=?',paymentReference).toArray()[0];
+   if(used)fail();
+   let confirmed=false;
+   if(booking.status==='awaiting_payment'){
+    const result=this.commit({id:bookingId,commandId:'payment-finalize:'+attemptId,expectedRevision:row.revision,action:'confirm',input:{payment:{reference:paymentReference,amountCents:6000,verified:true,method:'square',cardAuthorization:true}}},now);
+    confirmed=result.ok===true;
+   }
+   // A paid but unconfirmed reservation requires a full refund, regardless of hold expiry.
+   // Reserve the payment reference so it cannot be applied to another booking.
+   if(!confirmed)this.sql.exec('INSERT INTO payment_references VALUES (?,?)',paymentReference,bookingId);
+   this.sql.exec('INSERT INTO reservation_payment_dispositions VALUES (?,?,?,?,?)',paymentReference,bookingId,attemptId,confirmed?'confirmed':'refund_pending',6000);
+   return {confirmed,refundPending:!confirmed};
+  });
  }
  execute(c,now){
   if(!c||!nonempty(c.id)||!nonempty(c.commandId)||!Number.isSafeInteger(c.expectedRevision)||c.expectedRevision<0)return {ok:false,error:'invalid command'};
