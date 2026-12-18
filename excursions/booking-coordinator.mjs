@@ -18,6 +18,7 @@ export class BookingCoordinator extends ReservationLock {
   this.paymentAttempts=new ReservationPaymentAttempts(this.storage);
   this.paymentIntents=new PaymentIntents(this.storage);
   this.projectionTask=null;
+  this.sql.exec('CREATE TABLE IF NOT EXISTS excursion_balance_settlements (booking_id TEXT PRIMARY KEY, reference TEXT NOT NULL UNIQUE, method TEXT NOT NULL, amount_cents INTEGER NOT NULL, settled_ms INTEGER NOT NULL, confirmed_by TEXT)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_state (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, record TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_commands (command_id TEXT PRIMARY KEY, payload TEXT NOT NULL, result TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_projection (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, record TEXT NOT NULL)');
@@ -46,12 +47,12 @@ export class BookingCoordinator extends ReservationLock {
  }
  async fetch(request){
   // Private binding only: authenticated gateway resolves the receipt and actor.
-  if(request.method==='POST'&&new URL(request.url).pathname==='/standard-settlement'){
+  if(request.method==='POST'&&['/standard-settlement','/excursion-settlement'].includes(new URL(request.url).pathname)){
    try{
     const c=await request.json();
     if(!whole(c.expectedRevision))throw Error('Revision required');
     if(this.env.BOOKING_PROJECTION_KV)await this.scheduleProjection();
-    const result=c.method==='square'?this.finalizeStandardSquare({bookingId:c.bookingId,paymentReference:c.reference,expectedRevision:c.expectedRevision},Date.now()):this.recordStandardTender(c,Date.now());
+    const result=new URL(request.url).pathname==='/excursion-settlement'?this.settleExcursionBalance(c,Date.now()):c.method==='square'?this.finalizeStandardSquare({bookingId:c.bookingId,paymentReference:c.reference,expectedRevision:c.expectedRevision},Date.now()):this.recordStandardTender(c,Date.now());
     if(this.env.BOOKING_PROJECTION_KV){try{await this.flushProjection()}catch{}}
     return Response.json({ok:true,revision:result.revision},{headers:{'Cache-Control':'no-store'}});
    }catch{return Response.json({error:'settlement requires review'},{status:409})}
@@ -118,6 +119,34 @@ export class BookingCoordinator extends ReservationLock {
    const paid=this.paymentIntents.get(bookingId,'balance');
    if(paid?.state!=='verified'||paid.reference!==paymentReference)throw Error('Verified standard ride payment required');
    return this.#settleStandard({bookingId,reference:paid.reference,method:'square',amountCents:paid.intent.amountCents,confirmedBy:null,expectedRevision},now);
+  });
+ }
+ // Apply a verified excursion balance exactly once, without initiating a charge.
+ settleExcursionBalance({bookingId,reference,method,amountCents,confirmedBy,expectedRevision},now){
+  if(!nonempty(bookingId)||!nonempty(reference)||!whole(amountCents)||amountCents===0||!whole(expectedRevision)||!whole(now))throw Error('Invalid settlement');
+  return this.storage.transactionSync(()=>{
+   const sql=this.sql,row=sql.exec('SELECT * FROM booking_state WHERE id=?',bookingId).toArray()[0],b=row?JSON.parse(row.record):null;
+   if(!b||b.kind==='standard'||b.paymentMethod!==method)throw Error('Invalid excursion payment method');
+   const intent=this.paymentIntents.get(bookingId,'balance');
+   if(method==='square'){
+    if(intent?.state!=='verified'||intent.reference!==reference||intent.intent.amountCents!==amountCents)throw Error('Verified balance required');
+   }else if(!['cash_app','venmo'].includes(method)||!nonempty(confirmedBy)||intent)throw Error('Alternate tender requires verified receipt and no Square balance attempt');
+   const previous=sql.exec('SELECT * FROM excursion_balance_settlements WHERE booking_id=?',bookingId).toArray()[0];
+   if(previous){
+    if(previous.reference!==reference||previous.method!==method||previous.amount_cents!==amountCents||b.status!=='completed'||b.finalPaymentReference!==reference)throw Error('Conflicting settlement');
+    return {ok:true,revision:row.revision,booking:b};
+   }
+   if(row.revision!==expectedRevision||b.status!=='awaiting_balance'||b.finalFare?.balanceCents!==amountCents)throw Error('Stale or invalid balance');
+   if(sql.exec('SELECT reference FROM payment_references WHERE reference=?',reference).toArray().length)throw Error('Payment reference already used');
+   const provider=sql.exec('SELECT booking_id,purpose FROM charge_intents WHERE reference=?',reference).toArray()[0];
+   if(provider&&(method!=='square'||provider.booking_id!==bookingId||provider.purpose!=='balance'))throw Error('Payment reference belongs to another intent');
+   const next={...lifecycle.settle(b,{amountCents,reference,verified:true}),settledMs:now};
+   const revision=row.revision+1,record=JSON.stringify(next);
+   sql.exec('INSERT INTO excursion_balance_settlements VALUES (?,?,?,?,?,?)',bookingId,reference,method,amountCents,now,method==='square'?null:confirmedBy);
+   sql.exec('INSERT INTO payment_references VALUES (?,?)',reference,bookingId);
+   sql.exec('UPDATE booking_state SET revision=?,record=? WHERE id=?',revision,record,bookingId);
+   sql.exec('INSERT INTO booking_projection VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record',bookingId,revision,record);
+   return {ok:true,revision,booking:next};
   });
  }
  // Internal authenticated tender confirmation. The caller must verify actual
