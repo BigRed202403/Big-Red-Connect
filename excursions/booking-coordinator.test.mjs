@@ -405,3 +405,24 @@ test('ownership write failure rolls back booking and command',t=>{
  assert.equal(db.prepare('SELECT count(*) AS n FROM booking_state').get().n,0);
  assert.equal(db.prepare('SELECT count(*) AS n FROM booking_commands').get().n,0);
 });
+
+test('generic coordinator HTTP route rejects caller-supplied financial verification and unknown paths',async t=>{
+ const {storage,db,cmd}=fixture(t),c=new BookingCoordinator({storage});
+ cmd('a','request',0,request);cmd('a','approve',1,approval);
+ const send=(path,action,input)=>c.fetch(new Request('https://internal.invalid'+path,{method:'POST',body:JSON.stringify({id:'a',commandId:'forged-'+action,expectedRevision:2,action,input})}));
+ for(const action of ['confirm','settle','standard_settle'])assert.equal((await send('/',action,{payment,verified:true,reference:'fake',amountCents:6000})).status,403);
+ for(const path of ['/unknown','/rider-payment','/finance','/driver-payment'])assert.equal((await send(path,'cancel',{reason:'driver'})).status,404);
+ assert.equal(db.prepare("SELECT revision FROM booking_state WHERE id='a'").get().revision,2);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM payment_references').get().n,0);
+});
+test('owned booking cannot be confirmed or settled by generic execute even with forged verified flag',t=>{
+ const {storage,db}=fixture(t),c=new BookingCoordinator({storage});
+ const actor={id:'real',role:'rider'};
+ assert.equal(c.executeForRider({id:'a',commandId:'new',expectedRevision:0,action:'request',input:request},actor,now).ok,true);
+ assert.equal(c.execute({id:'a',commandId:'approve',expectedRevision:1,action:'approve',input:approval},now).ok,true);
+ assert.equal(c.execute({id:'a',commandId:'fake',expectedRevision:2,action:'confirm',input:{payment}},now+m).ok,false);
+ assert.equal(c.execute({id:'a',commandId:'fake-settle',expectedRevision:2,action:'settle',input:{verified:true,reference:'fake',amountCents:6000}},now+m).ok,false);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM payment_references').get().n,0);
+ const verified=verifiedReservation(storage,'a');
+ assert.equal(verified.coordinator.finalizeReservationPayment(verified.input,now+m).confirmed,true);
+});

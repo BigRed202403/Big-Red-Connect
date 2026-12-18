@@ -99,9 +99,14 @@ export class BookingCoordinator extends ReservationLock {
     return Response.json(readFinancialPage(this.sql,{after:p.get('after')??'',limit:Number(p.get('limit')??25)}),{headers:{'Cache-Control':'no-store'}});
    }catch{return Response.json({error:'financial view unavailable'},{status:503})}
   }
+  // Do not allow arbitrary paths to fall through to dispatch commands.
+  if(new URL(request.url).pathname!=='/')return new Response('Not found',{status:404});
   if(request.method!=='POST')return new Response('Method not allowed',{status:405});
   let c;try{c=await request.json()}catch{return Response.json({ok:false,error:'invalid JSON'},{status:400})}
   try{
+   // Generic commands must never manufacture a payment from caller flags.
+   // Verified finalization and authenticated tender routes are separate.
+   if(['confirm','settle','standard_settle'].includes(c?.action))return Response.json({ok:false,error:'dedicated financial operation required'},{status:403,headers:{'Cache-Control':'no-store'}});
    // Ensure recovery is armed before committing any booking with projection enabled.
    if(this.env.BOOKING_PROJECTION_KV)await this.scheduleProjection();
    const result=this.execute(c,Date.now());
@@ -279,7 +284,10 @@ export class BookingCoordinator extends ReservationLock {
  }
  execute(c,now){
   if(!c||!nonempty(c.id)||!nonempty(c.commandId)||!Number.isSafeInteger(c.expectedRevision)||c.expectedRevision<0)return {ok:false,error:'invalid command'};
-  return this.storage.transactionSync(()=>this.commit(c,now));
+  return this.storage.transactionSync(()=>{
+   if(['confirm','settle'].includes(c.action)&&this.sql.exec('SELECT rider_id FROM booking_rider_owners WHERE booking_id=?',c.id).toArray().length)return {ok:false,error:'dedicated financial operation required'};
+   return this.commit(c,now);
+  });
  }
  commit(c,now){
   const sql=this.sql, fail=error=>({ok:false,error});
