@@ -1,0 +1,78 @@
+import {ReservationLock} from './reservation-lock.mjs';
+import * as lifecycle from './lifecycle.mjs';
+// Internal trusted command interface. Never forward arbitrary rider JSON here.
+// The Worker must authenticate, resolve ownership, compute routing inputs and verify payment first.
+const nonempty=x=>typeof x==='string'&&x.trim().length>0&&x.length<=200;
+const transitions={
+ approve:'hold',confirm:'confirm',start:'start',finish:'finish',cancel:'cancel',expire:'cancel'
+};
+export class BookingCoordinator extends ReservationLock {
+ constructor(ctx){
+  super(ctx);
+  this.sql.exec('CREATE TABLE IF NOT EXISTS booking_state (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, record TEXT NOT NULL)');
+  this.sql.exec('CREATE TABLE IF NOT EXISTS booking_commands (command_id TEXT PRIMARY KEY, payload TEXT NOT NULL, result TEXT NOT NULL)');
+  this.sql.exec('CREATE TABLE IF NOT EXISTS booking_projection (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, record TEXT NOT NULL)');
+  this.sql.exec('CREATE TABLE IF NOT EXISTS payment_references (reference TEXT PRIMARY KEY, booking_id TEXT NOT NULL)');
+ }
+ async fetch(request){
+  if(request.method!=='POST')return new Response('Method not allowed',{status:405});
+  let c;try{c=await request.json()}catch{return Response.json({ok:false,error:'invalid JSON'},{status:400})}
+  try{
+   const result=this.execute(c,Date.now());
+   return Response.json(result,{status:result.ok?200:409});
+  }catch{return Response.json({ok:false,error:'transaction failed'},{status:503})}
+ }
+ execute(c,now){
+  if(!c||!nonempty(c.id)||!nonempty(c.commandId)||!Number.isSafeInteger(c.expectedRevision)||c.expectedRevision<0)return {ok:false,error:'invalid command'};
+  return this.storage.transactionSync(()=>this.commit(c,now));
+ }
+ commit(c,now){
+  const sql=this.sql, fail=error=>({ok:false,error});
+  const payload=JSON.stringify(c);
+  const previous=sql.exec('SELECT * FROM booking_commands WHERE command_id=?',c.commandId).toArray()[0];
+  if(previous)return previous.payload===payload?JSON.parse(previous.result):fail('idempotency key reused');
+  const row=sql.exec('SELECT * FROM booking_state WHERE id=?',c.id).toArray()[0];
+  if((row?.revision||0)!==c.expectedRevision)return fail('stale revision');
+  const old=row?JSON.parse(row.record):null;
+  let next,lock;
+  const input=c.input||{};
+  try{
+   if(c.action==='request'){
+    if(old)return fail('booking exists');
+    next=lifecycle.requestExcursion({...input,id:c.id,capacity:4});
+   }else{
+    if(!old)return fail('booking missing');
+    if(c.action==='approve'){
+     next=lifecycle.approve(old,{...input,nowMs:now,dispatchClear:true});
+     lock={action:'hold',id:c.id,startMs:next.window.startMs,endMs:next.window.endMs,expiresMs:next.holdExpiresMs,bufferMs:input.bufferMinutes*60000};
+    }else if(c.action==='confirm'){
+     next=lifecycle.confirm(old,{nowMs:now,dispatchClear:true,payment:input.payment});
+     lock={action:'confirm',id:c.id};
+    }else if(c.action==='start'){
+     next=lifecycle.start(old,{driverPresentMs:input.driverPresentMs,nowMs:now});
+     lock={action:'start',id:c.id};
+    }else if(c.action==='finish'){
+     next=lifecycle.finish(old,now);lock={action:'finish',id:c.id};
+    }else if(c.action==='settle'){
+     next=lifecycle.settle(old,input);
+    }else if(c.action==='cancel'){
+     next=lifecycle.cancel(old,{...input,nowMs:now});
+     if(old.status==='confirmed'||(old.status==='awaiting_payment'&&now<old.holdExpiresMs))lock={action:'cancel',id:c.id};
+    }else if(c.action==='expire'){
+     next=lifecycle.expire(old,now);
+     // Expired holds are lazily pruned by ReservationLock; no live slot remains.
+    }else return fail('unknown action');
+   }
+  }catch{return fail('invalid lifecycle transition')}
+  const reference=c.action==='confirm'?next.reservationReference:c.action==='settle'?next.finalPaymentReference:null;
+  if(reference&&sql.exec('SELECT reference FROM payment_references WHERE reference=?',reference).toArray().length)return fail('payment reference already used');
+  if(lock){const outcome=super.apply(lock,now);if(!outcome.ok)return outcome;}
+  if(reference)sql.exec('INSERT INTO payment_references VALUES (?,?)',reference,c.id);
+  const revision=c.expectedRevision+1, record=JSON.stringify(next);
+  sql.exec('INSERT INTO booking_state VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record',c.id,revision,record);
+  sql.exec('INSERT INTO booking_projection VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record',c.id,revision,record);
+  const result={ok:true,revision,booking:next};
+  sql.exec('INSERT INTO booking_commands VALUES (?,?,?)',c.commandId,payload,JSON.stringify(result));
+  return result;
+ }
+}
