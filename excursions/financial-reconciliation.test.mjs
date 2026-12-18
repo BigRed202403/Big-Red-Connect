@@ -1,3 +1,4 @@
+import {createStandardSettlementGateway} from './standard-settlement-gateway.mjs';
 import {createDriverSettlementGateway,settleThroughCoordinator} from './driver-settlement.mjs';
 import {createDriverPaymentGateway} from './driver-payment-gateway.mjs';
 import {createAdminFinanceGateway} from './admin-finance-gateway.mjs';
@@ -171,4 +172,29 @@ test('driver settlement requires server role, CSRF and booking authorization',as
  const gateway=createDriverSettlementGateway({authenticate:async()=>actor,authorize:async()=>allowed,resolveReceipt:async()=>{throw Error('must not resolve')},settle:async()=>{throw Error('must not settle')}});
  assert.equal((await gateway(req(),{})).status,status);
  }
+});
+
+test('driver settlement gateway records trusted cash receipt exactly once and rejects browser claims',async t=>{
+ const f=fixture(t);f.standard('a','cash');
+ const env={RESERVATION_LOCK:{getByName(){return f.c}}};
+ let verified=true,role='driver',allowed=true;
+ const run=createStandardSettlementGateway({authenticate:async()=>({id:'operator',role}),authorize:async()=>allowed,resolveReceipt:async()=>({verified,bookingId:'a',reference:'cash-receipt',method:'cash',amountCents:1500})});
+ const body={id:'a',expectedRevision:3,action:'record_received'};
+ const send=(b=body)=>run(new Request('https://example.test/internal/driver/standard-settlement',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}),env);
+ assert.equal((await send({...body,amountCents:1})).status,400);
+ role='rider';assert.equal((await send()).status,403);role='driver';
+ allowed=false;assert.equal((await send()).status,404);allowed=true;
+ verified=false;assert.equal((await send()).status,409);verified=true;
+ assert.equal(f.read().items[0].status,'balance_due');
+ const res=await send();assert.equal(res.status,200);assert.deepEqual(await res.json(),{ok:true,revision:4});
+ assert.equal((await send()).status,200);assert.equal(f.read().items[0].recordedReceiptsCents,1500);
+});
+test('driver Square settlement cannot substitute an unverified provider receipt',async t=>{
+ const f=fixture(t);f.standard('a');f.prepare('a','balance',1500);
+ const env={RESERVATION_LOCK:{getByName(){return f.c}}};
+ const run=createStandardSettlementGateway({authenticate:async()=>({id:'operator',role:'driver'}),authorize:async()=>true,resolveReceipt:async()=>({verified:true,bookingId:'a',reference:'square-receipt',method:'square',amountCents:1500})});
+ const send=()=>run(new Request('https://example.test/internal/driver/standard-settlement',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:'a',expectedRevision:3,action:'verify_square'})}),env);
+ assert.equal((await send()).status,409);
+ f.verify('a','balance',1500,'square-receipt');
+ assert.equal((await send()).status,200);assert.equal(f.read().items[0].status,'paid');
 });
