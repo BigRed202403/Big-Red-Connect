@@ -83,6 +83,20 @@ export class BookingCoordinator extends ReservationLock {
    return {confirmed,refundPending:!confirmed};
   });
  }
+ // Internal refund eligibility resolver. Square refunds only; alternate payment
+ // methods require administrative review outside this adapter.
+ refundObligation(bookingId){
+  const paid=this.paymentIntents.get(bookingId,'reservation');
+  if(paid?.state!=='verified'||paid.intent.amountCents!==6000)return null;
+  const disposition=this.sql.exec('SELECT * FROM reservation_payment_dispositions WHERE booking_id=?',bookingId).toArray()[0];
+  if(!disposition||disposition.reference!==paid.reference)return null;
+  const row=this.sql.exec('SELECT * FROM booking_state WHERE id=?',bookingId).toArray()[0];
+  const b=row?JSON.parse(row.record):null;
+  if(!b)return null;
+  const failed=disposition.disposition==='refund_pending';
+  const cancelled=disposition.disposition==='confirmed'&&b.status==='cancelled'&&b.paymentMethod==='square'&&b.reservationReference===paid.reference&&b.refundDueCents===6000&&b.refundStatus==='pending';
+  return failed||cancelled?{bookingId,paymentId:paid.reference,amountCents:6000,authorized:true}:null;
+ }
  execute(c,now){
   if(!c||!nonempty(c.id)||!nonempty(c.commandId)||!Number.isSafeInteger(c.expectedRevision)||c.expectedRevision<0)return {ok:false,error:'invalid command'};
   return this.storage.transactionSync(()=>this.commit(c,now));
