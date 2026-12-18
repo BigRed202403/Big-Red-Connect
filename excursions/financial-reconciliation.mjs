@@ -121,3 +121,17 @@ export function readDriverPayment(sql,id){
  const v=summarize(row);
  return Object.fromEntries(['bookingId','revision','rideKind','rideStatus','paymentMethod','status','reviewRequired','finalFareCents','recordedReceiptsCents','recordedRefundsCents','refundDueCents','recordedOutstandingCents','reservationDueCents'].map(k=>[k,v[k]]));
 }
+
+// Rider-facing receipt/status. Never expose operator identity, provider references,
+// internal review reasons, or another booking. Ownership is checked by the gateway.
+export function readRiderPayment(sql,id){
+ const v=readDriverPayment(sql,id);
+ if(!v)return null;
+ const review=v.reviewRequired||v.status==='untracked';
+ return {bookingId:v.bookingId,revision:v.revision,rideKind:v.rideKind,status:v.status,
+  paymentMethod:v.paymentMethod,finalFareCents:review?null:v.finalFareCents,
+  receivedCents:review?null:v.recordedReceiptsCents,refundedCents:review?null:v.recordedRefundsCents,
+  balanceDueCents:review?null:v.recordedOutstandingCents,reservationDueCents:review?null:v.reservationDueCents,
+  refundDueCents:review?null:v.refundDueCents,
+  receiptAvailable:!review&&v.status==='paid'&&v.rideStatus==='completed'&&v.finalFareCents!==null&&v.recordedReceiptsCents===v.finalFareCents&&v.recordedRefundsCents===0};
+}
