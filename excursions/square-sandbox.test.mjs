@@ -21,3 +21,21 @@ test('Square errors fail closed without exposing provider error details',async()
  await assert.rejects(client.readPayment('p',expected),/reconcile before retry/);
  assert.throws(()=>createSquareSandbox({}));
 });
+
+test('saved card charge sends stable idempotency key on retry and verifies result',async()=>{
+ const calls=[];
+ const client=createSquareSandbox({...config,fetcher:async(url,options)=>{
+  if(url.endsWith('/cards/card'))return Response.json({card:{id:'card',customer_id:'c',enabled:true}});
+  if(options.method==='POST'){calls.push(JSON.parse(options.body));return Response.json({payment:{id:'p'}})}
+  return Response.json({payment});
+ }});
+ const intent={idempotencyKey:'stable-booking-reservation-1',cardId:'card',customerId:'c',bookingReference:'b',amountCents:6000,authorized:true,purpose:'reservation'};
+ assert.equal((await client.chargeSavedCard(intent)).verified,true);
+ await client.chargeSavedCard(intent);
+ assert.equal(calls.length,2);assert.deepEqual(calls[0],calls[1]);assert.equal(calls[0].idempotency_key,intent.idempotencyKey);
+});
+test('saved card charge rejects invalid authorization before network activity',async()=>{
+ const client=createSquareSandbox({...config,fetcher:async()=>{throw Error('unexpected network call')}});
+ const intent={idempotencyKey:'stable-key',cardId:'card',customerId:'c',bookingReference:'b',amountCents:6000,authorized:true,purpose:'reservation'};
+ for(const patch of [{authorized:false},{amountCents:5999},{idempotencyKey:''},{purpose:'other'}])await assert.rejects(client.chargeSavedCard({...intent,...patch}),/Invalid authorized charge intent/);
+});
