@@ -102,26 +102,26 @@ export class BookingCoordinator extends ReservationLock {
   });
  }
  // Internal provider-verified Square settlement. Never use a browser-supplied payment flag.
- finalizeStandardSquare({bookingId,paymentReference},now){
+ finalizeStandardSquare({bookingId,paymentReference,expectedRevision},now){
   return this.storage.transactionSync(()=>{
    const paid=this.paymentIntents.get(bookingId,'balance');
    if(paid?.state!=='verified'||paid.reference!==paymentReference)throw Error('Verified standard ride payment required');
-   return this.#settleStandard({bookingId,reference:paid.reference,method:'square',amountCents:paid.intent.amountCents,confirmedBy:null},now);
+   return this.#settleStandard({bookingId,reference:paid.reference,method:'square',amountCents:paid.intent.amountCents,confirmedBy:null,expectedRevision},now);
   });
  }
  // Internal authenticated tender confirmation. The caller must verify actual
  // receipt of funds and supply the authenticated operator identity; not a rider claim.
  // No method switching is allowed here, especially after an uncertain Square attempt.
- recordStandardTender({bookingId,reference,method,amountCents,confirmedBy},now){
+ recordStandardTender({bookingId,reference,method,amountCents,confirmedBy,expectedRevision},now){
   if(!['cash','cash_app','venmo'].includes(method)||!nonempty(confirmedBy))throw Error('Authenticated tender confirmation required');
   return this.storage.transactionSync(()=>{
    if(this.paymentIntents.get(bookingId,'balance')||this.paymentIntents.get(bookingId,'reservation'))throw Error('Square intent requires reconciliation');
-   return this.#settleStandard({bookingId,reference,method,amountCents,confirmedBy},now);
+   return this.#settleStandard({bookingId,reference,method,amountCents,confirmedBy,expectedRevision},now);
   });
  }
  // Only called within a transaction. Persist the receipt, booking revision and
  // projection together; a duplicate or conflicting confirmation cannot collect again.
- #settleStandard({bookingId,reference,method,amountCents,confirmedBy},now){
+  #settleStandard({bookingId,reference,method,amountCents,confirmedBy,expectedRevision},now){
   if(!nonempty(bookingId)||!nonempty(reference)||!whole(amountCents)||amountCents===0||!whole(now))throw Error('Invalid settlement');
   const sql=this.sql;
   const row=sql.exec('SELECT * FROM booking_state WHERE id=?',bookingId).toArray()[0];
@@ -132,6 +132,7 @@ export class BookingCoordinator extends ReservationLock {
    if(previous.reference!==reference||previous.method!==method||previous.amount_cents!==amountCents||b.paymentStatus!=='paid'||b.paidCents!==amountCents||b.finalPaymentReference!==reference)throw Error('Conflicting settlement');
    return {ok:true,revision:row.revision,booking:b};
   }
+  if(expectedRevision!==undefined&&(!whole(expectedRevision)||row.revision!==expectedRevision))throw Error('Stale settlement revision');
   if(b.paymentStatus!=='awaiting_payment'||b.paidCents!==0)throw Error('Ride has no unsettled fare');
   if(sql.exec('SELECT reference FROM payment_references WHERE reference=?',reference).toArray().length)throw Error('Payment reference already used');
   const provider=sql.exec('SELECT booking_id,purpose FROM charge_intents WHERE reference=?',reference).toArray()[0];
