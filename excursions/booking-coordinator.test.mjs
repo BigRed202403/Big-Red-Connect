@@ -132,3 +132,55 @@ test('extension requires driver approval and rejects conflict without changing r
  assert.equal(db.prepare("SELECT revision FROM booking_state WHERE id='a'").get().revision,4);
  assert.equal(db.prepare("SELECT end_ms FROM reservations WHERE id='a'").get().end_ms,pickup+135*m);
 });
+
+function verifiedReservation(storage,id='a'){
+ const coordinator=new BookingCoordinator({storage});
+ const attemptId='attempt-'+id,reference='payment-'+id,cardId='card-'+id,consentId='consent-'+id;
+ const a=coordinator.paymentAttempts,l=coordinator.paymentIntents;
+ a.begin({bookingId:id,riderId:'r',attemptId});
+ const advance=(from,to,value)=>a.advance({bookingId:id,attemptId,from,to,value});
+ advance('started','card_verified',cardId);advance('card_verified','consent_recorded',consentId);
+ l.prepare({bookingId:id,purpose:'reservation',cardId,customerId:'customer',amountCents:6000,bookingReference:id,consentId,authorized:true,idempotencyKey:'key-'+id});
+ l.markSubmitted(id,'reservation');l.markVerified(id,'reservation',{reference,amountCents:6000,verified:true,method:'square'});
+ advance('consent_recorded','payment_verified',reference);
+ return {coordinator,input:{bookingId:id,attemptId,paymentReference:reference}};
+}
+test('verified payment finalization atomically confirms reservation and is idempotent',t=>{
+ const {storage,db,cmd}=fixture(t);cmd('a','request',0,request);cmd('a','approve',1,approval);
+ const {coordinator,input}=verifiedReservation(storage);
+ const expected={confirmed:true,refundPending:false};
+ assert.deepEqual(coordinator.finalizeReservationPayment(input,now+m),expected);
+ assert.deepEqual(new BookingCoordinator({storage}).finalizeReservationPayment(input,now+2*m),expected);
+ assert.equal(JSON.parse(db.prepare("SELECT record FROM booking_state WHERE id='a'").get().record).status,'confirmed');
+ assert.equal(db.prepare("SELECT state FROM reservations WHERE id='a'").get().state,'confirmed');
+ assert.equal(db.prepare('SELECT count(*) AS n FROM reservation_payment_dispositions').get().n,1);
+});
+test('expired or cancelled reservation retains full refund obligation after verified charge',t=>{
+ const {storage,db,cmd}=fixture(t);
+ for(const [id,pickupMs,cancelled] of [['a',pickup,false],['b',pickup+180*m,true]]){
+  cmd(id,'request',0,{...request,pickupMs});cmd(id,'approve',1,approval);
+  if(cancelled)assert.equal(cmd(id,'cancel',2,{reason:'driver'},now+m).ok,true);
+  const {coordinator,input}=verifiedReservation(storage,id);
+  assert.deepEqual(coordinator.finalizeReservationPayment(input,now+61*m),{confirmed:false,refundPending:true});
+  assert.deepEqual(new BookingCoordinator({storage}).finalizeReservationPayment(input,now+62*m),{confirmed:false,refundPending:true});
+  const row=db.prepare('SELECT * FROM reservation_payment_dispositions WHERE booking_id=?').get(id);
+  assert.equal(row.amount_cents,6000);assert.equal(row.disposition,'refund_pending');
+ }
+});
+test('finalization rejects unverifiable payment references',t=>{
+ const {storage,cmd,db}=fixture(t);cmd('a','request',0,request);cmd('a','approve',1,approval);
+ const {coordinator,input}=verifiedReservation(storage);
+ assert.throws(()=>coordinator.finalizeReservationPayment({...input,paymentReference:'invented'},now+m));
+ assert.equal(db.prepare('SELECT count(*) AS n FROM reservation_payment_dispositions').get().n,0);
+});
+test('payment disposition write failure rolls back booking and dispatch confirmation',t=>{
+ const {storage,cmd,db}=fixture(t);cmd('a','request',0,request);cmd('a','approve',1,approval);
+ const {coordinator,input}=verifiedReservation(storage);
+ db.exec("CREATE TRIGGER fail_disposition BEFORE INSERT ON reservation_payment_dispositions BEGIN SELECT RAISE(ABORT,'injected failure'); END");
+ assert.throws(()=>coordinator.finalizeReservationPayment(input,now+m));
+ assert.equal(JSON.parse(db.prepare("SELECT record FROM booking_state WHERE id='a'").get().record).status,'awaiting_payment');
+ assert.equal(db.prepare("SELECT state FROM reservations WHERE id='a'").get().state,'hold');
+ assert.equal(db.prepare('SELECT count(*) AS n FROM payment_references').get().n,0);
+ db.exec('DROP TRIGGER fail_disposition');
+ assert.equal(coordinator.finalizeReservationPayment(input,now+m).confirmed,true);
+});
