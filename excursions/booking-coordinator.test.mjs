@@ -303,3 +303,75 @@ test('cancelled standard ride has no automatic charge obligation',t=>{
  assert.equal(cmd('b','standard_reserve',0,{...window,fareCents:-1,paymentMethod:'square'}).ok,false);
  assert.equal(cmd('c','standard_reserve',0,{...window,fareCents:1000,paymentMethod:'unknown'}).ok,false);
 });
+
+function completedStandard(f,id,method='square',amount=1500,start=pickup){
+ assert.equal(f.cmd(id,'standard_reserve',0,{startMs:start,endMs:start+30*m,bufferMs:0,fareCents:amount,paymentMethod:method},now).ok,true);
+ assert.equal(f.cmd(id,'standard_start',1,{},start).ok,true);
+ assert.equal(f.cmd(id,'standard_finish',2,{},start+20*m).ok,true);
+}
+function standardIntent(coordinator,id,amount=1500){
+ const l=coordinator.paymentIntents;
+ l.prepare({bookingId:id,purpose:'balance',cardId:'card-'+id,customerId:'customer',amountCents:amount,bookingReference:id,consentId:'consent-'+id,authorized:true,idempotencyKey:'key-'+id});
+ return l;
+}
+test('standard Square settlement consumes verified ledger exactly once',t=>{
+ const f=fixture(t);completedStandard(f,'a');
+ const c=new BookingCoordinator({storage:f.storage}),l=standardIntent(c,'a');
+ const input={bookingId:'a',paymentReference:'square-1'};
+ assert.throws(()=>c.finalizeStandardSquare(input,pickup+21*m));
+ l.markSubmitted('a','balance');
+ assert.throws(()=>c.finalizeStandardSquare(input,pickup+21*m));
+ l.markVerified('a','balance',{reference:'square-1',amountCents:1500,verified:true,method:'square'});
+ assert.throws(()=>c.finalizeStandardSquare({...input,paymentReference:'fake'},pickup+21*m));
+ const result=c.finalizeStandardSquare(input,pickup+21*m);
+ assert.equal(result.booking.paymentStatus,'paid');assert.equal(result.booking.status,'completed');assert.equal(result.booking.paidCents,1500);assert.equal(result.revision,4);
+ const reopened=new BookingCoordinator({storage:f.storage});
+ assert.deepEqual(reopened.finalizeStandardSquare(input,pickup+22*m),result);
+ assert.equal(f.db.prepare('SELECT count(*) AS n FROM standard_payment_settlements').get().n,1);
+ assert.equal(JSON.parse(f.db.prepare("SELECT record FROM booking_projection WHERE id='a'").get().record).paymentStatus,'paid');
+});
+test('standard Square settlement blocks wrong amount and wrong tender',t=>{
+ const f=fixture(t);completedStandard(f,'a','square');
+ const c=new BookingCoordinator({storage:f.storage}),l=standardIntent(c,'a',1400);
+ l.markSubmitted('a','balance');l.markVerified('a','balance',{reference:'square-1',amountCents:1400,verified:true,method:'square'});
+ assert.throws(()=>c.finalizeStandardSquare({bookingId:'a',paymentReference:'square-1'},pickup+21*m));
+ assert.throws(()=>c.recordStandardTender({bookingId:'a',reference:'cash-1',amountCents:1500,method:'cash',confirmedBy:'driver'},pickup+21*m));
+ assert.equal(f.db.prepare('SELECT count(*) AS n FROM standard_payment_settlements').get().n,0);
+});
+test('standard alternate tenders require authenticated actual receipt confirmation',t=>{
+ const f=fixture(t),c=new BookingCoordinator({storage:f.storage});
+ for(const [i,method] of ['cash','cash_app','venmo'].entries()){
+  const id='ride-'+i,start=pickup+i*60*m;completedStandard(f,id,method,1500,start);
+  const input={bookingId:id,reference:'receipt-'+i,method,amountCents:1500,confirmedBy:'operator'};
+  for(const patch of [{confirmedBy:''},{method:'square'},{amountCents:1499},{reference:''}])assert.throws(()=>c.recordStandardTender({...input,...patch},start+21*m));
+  assert.equal(f.cmd(id,'standard_settle',3,{...input,verified:true},start+21*m).ok,false);
+  const result=c.recordStandardTender(input,start+21*m);
+  assert.equal(result.booking.paymentStatus,'paid');assert.equal(result.booking.paidCents,1500);
+  assert.deepEqual(c.recordStandardTender(input,start+22*m),result);
+  assert.throws(()=>c.recordStandardTender({...input,reference:'other-'+i},start+22*m));
+  assert.equal(f.db.prepare('SELECT confirmed_by FROM standard_payment_settlements WHERE booking_id=?').get(id).confirmed_by,'operator');
+ }
+});
+test('standard settlement rejects unfinished rides, shared receipt and pending Square intent',t=>{
+ const f=fixture(t),c=new BookingCoordinator({storage:f.storage});
+ completedStandard(f,'a','cash');completedStandard(f,'b','cash',1500,pickup+60*m);
+ const input={bookingId:'a',reference:'receipt',method:'cash',amountCents:1500,confirmedBy:'operator'};
+ c.recordStandardTender(input,pickup+21*m);
+ assert.throws(()=>c.recordStandardTender({...input,bookingId:'b'},pickup+81*m));
+ standardIntent(c,'b');
+ assert.throws(()=>c.recordStandardTender({...input,bookingId:'b',reference:'new-receipt'},pickup+81*m));
+ assert.equal(f.cmd('c','standard_reserve',0,{startMs:pickup+120*m,endMs:pickup+150*m,bufferMs:0,fareCents:1500,paymentMethod:'cash'}).ok,true);
+ assert.throws(()=>c.recordStandardTender({...input,bookingId:'c',reference:'new-receipt'},pickup+121*m));
+ assert.equal(f.db.prepare('SELECT count(*) AS n FROM standard_payment_settlements').get().n,1);
+});
+test('standard payment write failure rolls back receipt, booking and projection',t=>{
+ const f=fixture(t),c=new BookingCoordinator({storage:f.storage});completedStandard(f,'a','cash');
+ const input={bookingId:'a',reference:'receipt',method:'cash',amountCents:1500,confirmedBy:'operator'};
+ f.db.exec("CREATE TRIGGER fail_standard BEFORE UPDATE ON booking_state BEGIN SELECT RAISE(ABORT,'injected failure'); END");
+ assert.throws(()=>c.recordStandardTender(input,pickup+21*m));
+ assert.equal(f.db.prepare('SELECT count(*) AS n FROM standard_payment_settlements').get().n,0);
+ assert.equal(f.db.prepare('SELECT count(*) AS n FROM payment_references').get().n,0);
+ assert.equal(JSON.parse(f.db.prepare("SELECT record FROM booking_state WHERE id='a'").get().record).paymentStatus,'awaiting_payment');
+ f.db.exec('DROP TRIGGER fail_standard');
+ assert.equal(c.recordStandardTender(input,pickup+21*m).booking.paymentStatus,'paid');
+});
