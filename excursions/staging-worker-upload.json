@@ -1,0 +1,44 @@
+{
+  "main_module": "staging-worker.mjs",
+  "compatibility_date": "2025-01-01",
+  "bindings": [
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_ENVIRONMENT",
+      "text": "staging"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_RIDER_ENABLED",
+      "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_STAGING_ORIGIN",
+      "text": ""
+    },
+    {
+      "type": "durable_object_namespace",
+      "name": "RESERVATION_LOCK",
+      "class_name": "StagingBookingCoordinator"
+    },
+    {
+      "type": "durable_object_namespace",
+      "name": "RIDER_PROOFS",
+      "class_name": "StagingRiderProofStore"
+    },
+    {
+      "type": "durable_object_namespace",
+      "name": "RIDER_SESSIONS",
+      "class_name": "StagingRiderSessionStore"
+    }
+  ],
+  "migrations": {
+    "new_tag": "staging-v1",
+    "new_sqlite_classes": [
+      "StagingBookingCoordinator",
+      "StagingRiderProofStore",
+      "StagingRiderSessionStore"
+    ]
+  }
+}
