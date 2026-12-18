@@ -7971,6 +7971,30 @@
         padding-bottom: 2px !important;
       }
 
+      #gamePanel .game-content:has(#triviaReview) {
+        display: flex !important;
+        flex-direction: column !important;
+        justify-content: flex-start !important;
+        overflow-y: auto !important;
+        -webkit-overflow-scrolling: touch;
+      }
+      #gamePanel .game-content:has(#triviaReview) > * { flex-shrink: 0 !important; }
+      #gamePanel #triviaReview:not([hidden]) {
+        position: sticky;
+        top: 0;
+        z-index: 4;
+        background: #141414;
+        padding: 4px;
+      }
+      @media (max-height: 650px), (max-width: 700px) {
+        #gamePanel .game-content:has(#triviaReview) { gap: 5px !important; }
+        #gamePanel .game-content:has(#triviaReview) .game-title { font-size: clamp(22px,4vh,32px) !important; }
+        #gamePanel .game-content:has(#triviaReview) .game-prompt { font-size: clamp(17px,3.5vh,24px) !important; margin: 0 auto 3px !important; }
+        #gamePanel .game-content:has(#triviaReview) .answer-grid { gap: 5px !important; }
+        #gamePanel .game-content:has(#triviaReview) .answer-btn,
+        #gamePanel #nextTriviaBtn { min-height: 44px !important; padding: 5px 9px !important; font-size: clamp(14px,3vh,19px) !important; }
+      }
+
       #gamePanel .timer-pill-warning {
         border-color: rgba(255, 188, 63, .72) !important;
         color: #ffd27a !important;
@@ -8106,6 +8130,7 @@
       timerPill?.classList.remove("timer-pill-warning", "timer-pill-danger");
       review.hidden = false;
       review.style.display = "flex";
+      nextButton.scrollIntoView?.({block:'nearest',inline:'nearest'});
       timerNumber.textContent = "Review";
       advanceTimer = window.setTimeout(advanceTriviaRound, 1800);
     }

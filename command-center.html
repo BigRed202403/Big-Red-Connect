@@ -587,7 +587,8 @@ async function updateRide(id,status){try{await jsonFetch(`${API.bookings}/api/dr
 const ALERT_VISUAL_LAST='brccMusicRequestLastPopupId',ALERT_PREF='brccOnDemandAlertEnabledV1',ALERT_LAST='brccOnDemandAlertLastIdV1';let alertPlayer=null,alertTimer=null,alertUrl=null,musicSilentSync=true;
 
 
-function alertPreference(){return localStorage.getItem(ALERT_PREF)==='true'}
+let alertEnabled=false;try{alertEnabled=localStorage.getItem(ALERT_PREF)==='true'}catch{}
+function alertPreference(){return alertEnabled}
 function renderAlertToggle(){const b=$('musicAlertToggle'),on=alertPreference();b.setAttribute('aria-pressed',String(on));b.textContent=on?'🔊 Audio Alerts On':'🔇 Audio Alerts Off';$('musicAlertHint').textContent=on?'On-demand tone for new requests. No audio runs while idle.':'Visual requests remain active. Tap to enable audible alerts.';$('musicAlertTest').hidden=!on}
 function stopAlert(){const p=alertPlayer,url=alertUrl;alertPlayer=null;alertUrl=null;clearTimeout(alertTimer);alertTimer=null;if(p){p.pause();p.removeAttribute('src');p.load();p.remove()}if(url)URL.revokeObjectURL(url)}
 function makeAlertWav(){const rate=16000,n=rate*.6,buf=new ArrayBuffer(44+n*2),v=new DataView(buf);const str=(o,s)=>{for(let i=0;i<s.length;i++)v.setUint8(o+i,s.charCodeAt(i))};str(0,'RIFF');v.setUint32(4,36+n*2,true);str(8,'WAVE');str(12,'fmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,rate,true);v.setUint32(28,rate*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);str(36,'data');v.setUint32(40,n*2,true);for(let i=0;i<n;i++){const t=i/rate,k=Math.floor(t/.2),u=t-k*.2,env=Math.max(0,Math.min(1,u/.015,(.17-u)/.03));v.setInt16(44+2*i,Math.round(18000*env*Math.sin(2*Math.PI*[740,988,880][k]*u)),true)}return new Blob([buf],{type:'audio/wav'})}
@@ -601,7 +602,7 @@ function maybeShowMusicRequestPopup(item){if(!item||item.status!=='PENDING'||!it
 
 
 
-function setAlertPreference(){const on=!alertPreference();localStorage.setItem(ALERT_PREF,String(on));if(!on)stopAlert();renderAlertToggle()}
+function setAlertPreference(){const on=!alertPreference();alertEnabled=on;try{localStorage.setItem(ALERT_PREF,String(on))}catch{}if(!on)stopAlert();renderAlertToggle()}
 
 
 function renderMusic(){const item=state.music,has=!!item,pending=item?.status==='PENDING',specific=item?.kind==='specific';$('musicState').textContent=!item?'No rider music request waiting.':specific?`Specific song / artist • ${item.status.toLowerCase()}`:`${item.choice||'Playlist request'} • ${item.status.toLowerCase()}`;$('musicDetail').textContent=specific?(item.detail||'Request details unavailable'):'';$('musicActions').hidden=!has;$('musicOpenBtn').hidden=!pending;$('musicOpenBtn').textContent=specific?'Open Song Request Shortcut':'Open Playlist Shortcut';$('musicPlayingBtn').hidden=!pending;$('musicDismissBtn').hidden=!pending;$('musicClearBtn').hidden=!has||pending;renderRideGlance()}
