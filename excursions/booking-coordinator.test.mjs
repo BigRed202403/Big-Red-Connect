@@ -11,7 +11,7 @@ function fixture(t){
  const storage={sql:{exec(q,...args){const stmt=db.prepare(q);if(/^SELECT\b/i.test(q))return {toArray:()=>stmt.all(...args)};stmt.run(...args);return {toArray:()=>[]};}},transactionSync(fn){db.exec('BEGIN IMMEDIATE');try{const v=fn();db.exec('COMMIT');return v}catch(e){db.exec('ROLLBACK');throw e}}};
  const lock=new BookingCoordinator({storage});
  const cmd=(id,action,expectedRevision,input={},at=now,commandId=id+'-'+action)=>lock.execute({id,action,expectedRevision,input,commandId},at);
- return {db,cmd};
+ return {db,cmd,storage};
 }
 test('coordinator persists booking and slot together; rejects overlapping approval',t=>{
  const {db,cmd}=fixture(t);
@@ -86,4 +86,31 @@ test('active standard ride prevents overlapping excursion and releases after buf
  assert.equal(cmd('standard','standard_finish',2,{},pickup+25*m).ok,true);
  assert.equal(cmd('next','standard_reserve',0,{startMs:pickup+26*m,endMs:pickup+40*m,bufferMs:0},pickup+25*m).ok,false);
  assert.equal(cmd('next','standard_reserve',0,{startMs:pickup+30*m,endMs:pickup+40*m,bufferMs:0},pickup+30*m).ok,true);
+});
+
+test('coordinator arms durable retry before commit and recovers projection after reconstruction',async t=>{
+ const {db,storage}=fixture(t);
+ let alarm=null,offline=true;
+ storage.getAlarm=async()=>alarm;
+ storage.setAlarm=async value=>{alarm=value};
+ const writes=new Map();
+ const env={BOOKING_PROJECTION_KV:{put:async(k,v)=>{if(offline)throw Error('offline');writes.set(k,v)}}};
+ const coordinator=new BookingCoordinator({storage},env);
+ const response=await coordinator.fetch(new Request('https://internal.invalid/',{method:'POST',body:JSON.stringify({id:'recovery',commandId:'recovery-1',expectedRevision:0,action:'request',input:{...request,pickupMs:Date.now()+3600000}})}));
+ assert.equal(response.status,200);
+ assert.ok(alarm>Date.now());
+ assert.equal(db.prepare('SELECT count(*) AS n FROM booking_projection').get().n,1);
+ offline=false;
+ const restarted=new BookingCoordinator({storage},env);
+ await restarted.alarm();
+ assert.equal(db.prepare('SELECT count(*) AS n FROM booking_projection').get().n,0);
+ assert.equal(writes.size,1);
+});
+test('coordinator fails closed if recovery alarm cannot be armed',async t=>{
+ const {db,storage}=fixture(t);
+ storage.getAlarm=async()=>null;storage.setAlarm=async()=>{throw Error('unavailable')};
+ const coordinator=new BookingCoordinator({storage},{BOOKING_PROJECTION_KV:{put:async()=>{}}});
+ const response=await coordinator.fetch(new Request('https://internal.invalid/',{method:'POST',body:JSON.stringify({id:'blocked',commandId:'blocked-1',expectedRevision:0,action:'request',input:request})}));
+ assert.equal(response.status,503);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM booking_state').get().n,0);
 });
