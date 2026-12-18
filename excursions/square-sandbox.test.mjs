@@ -39,3 +39,25 @@ test('saved card charge rejects invalid authorization before network activity',a
  const intent={idempotencyKey:'stable-key',cardId:'card',customerId:'c',bookingReference:'b',amountCents:6000,authorized:true,purpose:'reservation'};
  for(const patch of [{authorized:false},{amountCents:5999},{idempotencyKey:''},{purpose:'other'}])await assert.rejects(client.chargeSavedCard({...intent,...patch}),/Invalid authorized charge intent/);
 });
+
+test('card creation uses sandbox token and verifies returned card ownership',async()=>{
+ const calls=[];
+ const client=createSquareSandbox({...config,fetcher:async(url,options)=>{
+  calls.push({url,method:options.method,body:options.body?JSON.parse(options.body):null});
+  return Response.json({card:{id:'card',customer_id:'c',enabled:true,last_4:'1111',card_brand:'VISA'}});
+ }});
+ const result=await client.createCard({sourceToken:'fake-sdk-token',customerId:'c',idempotencyKey:'card-create-a',authorized:true});
+ assert.deepEqual(result,{id:'card',customerId:'c',last4:'1111',brand:'VISA'});
+ assert.equal(calls.length,2);
+ assert.deepEqual(calls[0].body,{source_id:'fake-sdk-token',idempotency_key:'card-create-a',card:{customer_id:'c'}});
+ assert.equal(calls[1].method,'GET');
+});
+test('card creation rejects absent consent and mismatched provider ownership',async()=>{
+ let calls=0;
+ const client=createSquareSandbox({...config,fetcher:async()=>{calls++;return Response.json({card:{id:'card',customer_id:'other',enabled:true}})}});
+ const input={sourceToken:'fake-sdk-token',customerId:'c',idempotencyKey:'card-create-a',authorized:true};
+ await assert.rejects(client.createCard({...input,authorized:false}),/not authorized/);
+ assert.equal(calls,0);
+ await assert.rejects(client.createCard(input),/Card not verified/);
+ assert.equal(calls,2);
+});
