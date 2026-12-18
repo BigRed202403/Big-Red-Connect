@@ -8010,6 +8010,7 @@
     }
 
     const current = getTriviaRound();
+    const renderedRound = state.round;
     const item = current.item;
     let finished = false;
     let remaining = CONFIG.triviaSeconds;
@@ -8035,9 +8036,8 @@
         `).join("")}
       </div>
 
-      <div id="resultText" class="result-text" aria-live="polite"></div>
-
-      <div class="next-row">
+      <div class="trivia-review" style="display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:8px; flex:0 0 auto;">
+        <div id="resultText" class="result-text" aria-live="polite"></div>
         <button id="nextTriviaBtn" class="next-btn" type="button" hidden>
           ${state.round === CONFIG.triviaRounds - 1 ? "See Results" : "Next Question"}
         </button>
@@ -8052,10 +8052,11 @@
 
     let advanced = false;
     let advanceTimer = null;
+    let reviewDeadline = 0;
     function advanceTriviaRound() {
       if (advanced || !finished || activeGame !== "trivia" ||
-          session.trivia !== state || gamePanel.hidden ||
-          !gameContent.contains(nextButton)) return;
+          session.trivia !== state || state.round !== renderedRound ||
+          gamePanel.hidden || !nextButton.isConnected) return;
       advanced = true;
       clearTimeout(advanceTimer);
       clearTriviaTimer();
@@ -8102,8 +8103,11 @@
 
       timerPill?.classList.remove("timer-pill-warning", "timer-pill-danger");
       nextButton.hidden = false;
-      advanceTimer = setTimeout(advanceTriviaRound, 1800);
-      nextButton.scrollIntoView({block:"nearest", behavior:"smooth"});
+      reviewDeadline = Date.now() + 1800;
+      advanceTimer = window.setTimeout(advanceTriviaRound, 1800);
+      triviaTimer = window.setInterval(() => {
+        if (Date.now() >= reviewDeadline) advanceTriviaRound();
+      }, 100);
     }
 
     answerButtons.forEach((button) => {
