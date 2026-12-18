@@ -103,6 +103,30 @@ export class BookingCoordinator extends ReservationLock {
  enqueueRefund(bookingId,paymentId){
   this.sql.exec("INSERT INTO refund_queue VALUES (?,?,'pending') ON CONFLICT(booking_id) DO NOTHING",bookingId,paymentId);
  }
+ // Internal only: synchronize a provider-verified durable refund record.
+ completeQueuedRefund(bookingId,paymentId){
+  return this.storage.transactionSync(()=>{
+   const q=this.sql.exec('SELECT * FROM refund_queue WHERE booking_id=?',bookingId).toArray()[0];
+   const refund=this.sql.exec('SELECT * FROM reservation_refunds WHERE payment_id=?',paymentId).toArray()[0];
+   if(!q||q.payment_id!==paymentId||refund?.booking_id!==bookingId||refund.state!=='COMPLETED'||!nonempty(refund.refund_ref))throw Error('Verified refund required');
+   if(q.state==='completed')return {ok:true};
+   const obligation=this.refundObligation(bookingId);
+   if(!obligation||obligation.paymentId!==paymentId)throw Error('Refund obligation mismatch');
+   const row=this.sql.exec('SELECT * FROM booking_state WHERE id=?',bookingId).toArray()[0];
+   const booking=JSON.parse(row.record);
+   // A failed confirmation may have left an awaiting-payment booking. Never
+   // present a refunded reservation as payable or eligible for confirmation.
+   const next={...booking,status:booking.status==='awaiting_payment'?'cancelled':booking.status,refundDueCents:0,refundStatus:'completed',refundedCents:6000};
+   if(booking.status==='awaiting_payment'){
+    this.sql.exec("DELETE FROM reservations WHERE id=? AND state='hold'",bookingId);
+   }
+   const revision=row.revision+1,record=JSON.stringify(next);
+   this.sql.exec('UPDATE booking_state SET revision=?,record=? WHERE id=?',revision,record,bookingId);
+   this.sql.exec('INSERT INTO booking_projection VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record',bookingId,revision,record);
+   this.sql.exec("UPDATE refund_queue SET state='completed' WHERE booking_id=?",bookingId);
+   return {ok:true};
+  });
+ }
  execute(c,now){
   if(!c||!nonempty(c.id)||!nonempty(c.commandId)||!Number.isSafeInteger(c.expectedRevision)||c.expectedRevision<0)return {ok:false,error:'invalid command'};
   return this.storage.transactionSync(()=>this.commit(c,now));
