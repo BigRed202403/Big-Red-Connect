@@ -1,0 +1,58 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {BookingCoordinator} from './booking-coordinator.mjs';
+const m=60000,pickup=1000*m,now=pickup-120*m;
+const request={pickupMs:pickup,durationMinutes:120,passengers:4,itinerary:{type:'destination',pickup:'A',dropoff:'B',description:'Tour'}};
+const approval={repositionMinutes:15,bufferMinutes:15};
+const payment={reference:'test-payment',amountCents:6000,verified:true,method:'square',cardAuthorization:true};
+function fixture(t){
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ const storage={sql:{exec(q,...args){const stmt=db.prepare(q);if(/^SELECT\b/i.test(q))return {toArray:()=>stmt.all(...args)};stmt.run(...args);return {toArray:()=>[]};}},transactionSync(fn){db.exec('BEGIN IMMEDIATE');try{const v=fn();db.exec('COMMIT');return v}catch(e){db.exec('ROLLBACK');throw e}}};
+ const lock=new BookingCoordinator({storage});
+ const cmd=(id,action,expectedRevision,input={},at=now,commandId=id+'-'+action)=>lock.execute({id,action,expectedRevision,input,commandId},at);
+ return {db,cmd};
+}
+test('coordinator persists booking and slot together; rejects overlapping approval',t=>{
+ const {db,cmd}=fixture(t);
+ for(const id of ['a','b'])assert.equal(cmd(id,'request',0,request).ok,true);
+ assert.equal(cmd('a','approve',1,approval).ok,true);
+ assert.equal(cmd('b','approve',1,approval).ok,false);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM reservations').get().n,1);
+ assert.equal(JSON.parse(db.prepare("SELECT record FROM booking_state WHERE id='b'").get().record).status,'requested');
+});
+test('coordinator retries are idempotent and stale changes rejected',t=>{
+ const {cmd}=fixture(t);
+ const first=cmd('a','request',0,request);
+ assert.deepEqual(cmd('a','request',0,request),first);
+ assert.equal(cmd('a','request',0,{...request,passengers:3}).ok,false);
+ assert.equal(cmd('a','approve',0,approval).ok,false);
+ assert.equal(cmd('a','approve',1,approval).ok,true);
+});
+test('coordinator rolls back lock when booking write fails',t=>{
+ const {db,cmd}=fixture(t);
+ assert.equal(cmd('a','request',0,request).ok,true);
+ db.exec("CREATE TRIGGER fail_write BEFORE UPDATE ON booking_state BEGIN SELECT RAISE(ABORT,'injected failure'); END");
+ assert.throws(()=>cmd('a','approve',1,approval));
+ assert.equal(db.prepare('SELECT count(*) AS n FROM reservations').get().n,0);
+ assert.equal(db.prepare("SELECT revision FROM booking_state WHERE id='a'").get().revision,1);
+ db.exec('DROP TRIGGER fail_write');
+ assert.equal(cmd('a','approve',1,approval).ok,true);
+});
+test('coordinator protects verified payment and tracks projection revision',t=>{
+ const {db,cmd}=fixture(t);
+ cmd('a','request',0,request);cmd('a','approve',1,approval);
+ assert.equal(cmd('a','confirm',2,{payment:{...payment,verified:false}},now+m).ok,false);
+ assert.equal(cmd('a','confirm',2,{payment},now+m).ok,true);
+ assert.equal(cmd('a','start',3,{driverPresentMs:pickup},pickup).ok,true);
+ assert.equal(cmd('a','finish',4,{},pickup+60*m).booking.finalFare.totalCents,12000);
+ assert.equal(cmd('a','settle',5,{amountCents:6000,verified:true,reference:'balance'}).ok,true);
+ const p=db.prepare("SELECT revision,record FROM booking_projection WHERE id='a'").get();
+ assert.equal(p.revision,6);assert.equal(JSON.parse(p.record).status,'completed');
+});
+test('coordinator disallows reusing payment reference across bookings',t=>{
+ const {cmd}=fixture(t);
+ cmd('a','request',0,request);cmd('a','approve',1,approval);cmd('a','confirm',2,{payment},now+m);
+ cmd('b','request',0,{...request,pickupMs:pickup+180*m});cmd('b','approve',1,approval);
+ assert.equal(cmd('b','confirm',2,{payment},now+m).ok,false);
+});
