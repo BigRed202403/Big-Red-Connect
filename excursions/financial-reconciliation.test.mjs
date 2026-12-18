@@ -1,3 +1,4 @@
+import {createAdminFinanceGateway} from './admin-finance-gateway.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
@@ -107,4 +108,14 @@ test('missing financial evidence is marked for review rather than accepted as pa
  f.db.exec('DELETE FROM standard_payment_settlements');
  const item=f.read().items[0];
  assert.equal(item.status,'review_required');assert.equal(item.underlyingStatus,'paid');assert.deepEqual(item.issues,['settlement_record_mismatch']);
+});
+
+test('admin gateway reads authoritative coordinator records end to end without mutating booking',async t=>{
+ const f=fixture(t);f.standard('a');
+ const gateway=createAdminFinanceGateway({authenticate:async()=>({id:'admin',role:'admin'})});
+ const env={RESERVATION_LOCK:{getByName(name){assert.equal(name,'BIG_RED');return f.c}}};
+ const res=await gateway(new Request('https://example.test/internal/admin/finance?limit=1'),env);
+ assert.equal(res.status,200);const data=await res.json();
+ assert.deepEqual(data,f.read({limit:1}));assert.equal(data.items[0].status,'balance_due');
+ assert.equal(data.items[0].revision,3);assert.equal(data.pageTotals.recordedOutstandingCents,1500);
 });
