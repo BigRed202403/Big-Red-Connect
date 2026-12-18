@@ -1,3 +1,6 @@
+import {FeeSync} from './fee-sync.mjs';
+import {recoverSubmittedPayment,applyRecoveredBalance} from './payment-recovery.mjs';
+import {createPaymentService} from './payment-service.mjs';
 import {normalizeSquareFees,refreshSquareFee} from './square-fees.mjs';
 import {createSquareSandbox} from './square-sandbox.mjs';
 import {createRiderReceiptGateway} from './rider-receipt-gateway.mjs';
@@ -254,4 +257,26 @@ test('provider fee read validates payment identity and signed adjustments even a
  assert.equal((await square.readProcessingFees('p',{customerId:'c',bookingReference:'b',amountCents:6000})).feeCents,150);
  await assert.rejects(square.readProcessingFees('p',{customerId:'wrong',bookingReference:'b',amountCents:6000}));
  assert.throws(()=>normalizeSquareFees({processing_fee:[fee('UNKNOWN',10)]}));
+});
+
+test('fee sync bounds work, rotates missing records and backs off provider errors',async t=>{
+ const f=fixture(t);f.standard('a');f.standard('b','square',pickup+60*m);
+ for(const id of ['a','b']){f.prepare(id,'balance',1500);f.verify(id,'balance',1500,id+'-ref')}
+ const calls=[];const sync=new FeeSync({coordinator:f.c,square:{readProcessingFees:async id=>{calls.push(id);if(id==='a-ref')throw Error('temporary');return {providerUpdatedMs:100,feeCents:75}}}});
+ assert.deepEqual(await sync.run({now:1000,limit:1}),{checked:1,updated:0,unchanged:0,failed:1});
+ assert.deepEqual(await sync.run({now:1000,limit:1}),{checked:1,updated:1,unchanged:0,failed:0});
+ assert.equal((await sync.run({now:1001})).checked,0);
+ assert.equal((await sync.run({now:301000})).failed,1);
+ assert.deepEqual(calls,['a-ref','b-ref','a-ref']);assert.equal(f.read().pageTotals.knownFeeCents,75);
+});
+test('uncertain payment recovery never recharges and applies verified balance exactly once',async t=>{
+ const f=fixture(t);f.standard('a');f.prepare('a','balance',1500);f.c.paymentIntents.markSubmitted('a','balance');
+ let reads=0;
+ const payments=createPaymentService({ledger:f.c.paymentIntents,resolveIntent:async()=>{throw Error('must not charge')},square:{readPayment:async id=>{reads++;return {reference:id,amountCents:1500,verified:true,method:'square'}}}});
+ const args={ledger:f.c.paymentIntents,payments,bookingId:'a',purpose:'balance'};
+ assert.equal((await recoverSubmittedPayment({...args,findCandidates:async()=>['x','y']})).status,'review_required');assert.equal(reads,0);
+ assert.equal((await recoverSubmittedPayment({...args,findCandidates:async()=>['p']})).status,'verified');assert.equal(reads,1);
+ assert.equal(applyRecoveredBalance(f.c,'a',pickup+21*m).status,'applied');
+ assert.equal(applyRecoveredBalance(f.c,'a',pickup+22*m).status,'already_applied');
+ assert.equal(f.read().pageTotals.recordedReceiptsCents,1500);
 });
