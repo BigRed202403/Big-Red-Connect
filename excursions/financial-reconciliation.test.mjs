@@ -1,3 +1,4 @@
+import {createDriverPaymentGateway} from './driver-payment-gateway.mjs';
 import {createAdminFinanceGateway} from './admin-finance-gateway.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -130,4 +131,17 @@ test('driver payment view is scoped to one booking and excludes admin and provid
  assert.equal(JSON.stringify(v).includes('private-provider-reference'),false);
  assert.equal(readDriverPayment(f.c.sql,'missing'),null);
  assert.throws(()=>readDriverPayment(f.c.sql,''));
+});
+
+test('driver payment gateway enforces role and booking authorization before private read',async t=>{
+ const f=fixture(t);f.standard('a');
+ let reads=0;
+ const env={RESERVATION_LOCK:{getByName(){reads++;return f.c}}};
+ const req=id=>new Request('https://example.test/internal/driver/payment?id='+id);
+ const run=(role,allowed,id='a')=>createDriverPaymentGateway({authenticate:async()=>({id:'operator',role}),authorize:async()=>allowed})(req(id),env);
+ assert.equal((await run('rider',true)).status,403);
+ assert.equal((await run('driver',false)).status,404);
+ assert.equal(reads,0);
+ const res=await run('driver',true);assert.equal(res.status,200);assert.deepEqual(await res.json(),readDriverPayment(f.c.sql,'a'));
+ assert.equal((await run('driver',true,'missing')).status,404);
 });
