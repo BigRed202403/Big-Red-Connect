@@ -184,3 +184,32 @@ test('payment disposition write failure rolls back booking and dispatch confirma
  db.exec('DROP TRIGGER fail_disposition');
  assert.equal(coordinator.finalizeReservationPayment(input,now+m).confirmed,true);
 });
+
+test('refund obligation is derived from failed confirmation, never caller amount',t=>{
+ const {storage,cmd}=fixture(t);cmd('a','request',0,request);cmd('a','approve',1,approval);
+ const {coordinator,input}=verifiedReservation(storage);
+ assert.equal(coordinator.refundObligation('a'),null);
+ coordinator.finalizeReservationPayment(input,now+61*m);
+ assert.deepEqual(coordinator.refundObligation('a'),{bookingId:'a',paymentId:'payment-a',amountCents:6000,authorized:true});
+});
+test('confirmed payment is refundable only under eligible cancellation policy',t=>{
+ const {storage,cmd}=fixture(t);
+ for(const [id,offset,reason,early,eligible] of [['a',0,'driver',false,true],['b',180,'rider',false,false],['c',1800,'rider',true,true]]){
+  const pickupMs=pickup+offset*m;
+  cmd(id,'request',0,{...request,pickupMs});cmd(id,'approve',1,approval);
+  const {coordinator,input}=verifiedReservation(storage,id);
+  assert.equal(coordinator.finalizeReservationPayment(input,now+m).confirmed,true);
+  assert.equal(coordinator.refundObligation(id),null);
+  assert.equal(cmd(id,'cancel',3,{reason},early?pickupMs-24*60*m:pickupMs-10*m).ok,true);
+  assert.equal(!!coordinator.refundObligation(id),eligible);
+ }
+});
+test('unverified and alternate payment references cannot authorize Square refunds',t=>{
+ const {storage,cmd}=fixture(t);cmd('a','request',0,request);cmd('a','approve',1,approval);
+ const coordinator=new BookingCoordinator({storage});
+ assert.equal(coordinator.refundObligation('missing'),null);
+ assert.equal(coordinator.refundObligation('a'),null);
+ cmd('a','confirm',2,{payment:{...payment,method:'venmo',establishedCustomer:true,goodPaymentStanding:true,alternateApproved:true}},now+m);
+ cmd('a','cancel',3,{reason:'driver'},now+2*m);
+ assert.equal(coordinator.refundObligation('a'),null);
+});
