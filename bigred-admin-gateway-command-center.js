@@ -1,3 +1,4 @@
+import {createDriverSettlementGateway,resolveReceiptThroughCoordinator,settleThroughCoordinator} from './excursions/driver-settlement.mjs';
 import {createDriverPaymentGateway} from './excursions/driver-payment-gateway.mjs';
 import {createAdminFinanceGateway} from './excursions/admin-finance-gateway.mjs';
 // Cloudflare Access protected driver page and API gateway.
@@ -74,6 +75,19 @@ export default {
       const internal = new URL('https://finance.internal/internal/driver/payment');
       internal.search = url.search;
       return payment(new Request(internal,{method:request.method}),env);
+    }
+    // Separate opt-in for writes. Owner Access identity plus exact same-origin POST.
+    if (url.pathname === '/secure-admin/driver/settlement') {
+      const deny=(status,error)=>Response.json({error},{status,headers:{'Cache-Control':'no-store'}});
+      if(env.EXCURSION_FINANCE_ENABLED!=='true'||env.EXCURSION_SETTLEMENT_ENABLED!=='true')return deny(404,'not found');
+      if(request.method!=='POST')return deny(405,'method not allowed');
+      if(url.search||request.headers.get('Origin')!==url.origin||request.headers.get('Sec-Fetch-Site')==='cross-site')return deny(403,'forbidden');
+      const settlement=createDriverSettlementGateway({
+        authenticate:async()=>({id:identity.email.toLowerCase(),role:'driver',csrfVerified:true}),
+        authorize:async({actor})=>actor.id===owner&&actor.role==='driver',
+        resolveReceipt:resolveReceiptThroughCoordinator,settle:settleThroughCoordinator
+      });
+      return settlement(new Request('https://finance.internal/internal/driver/settlement',{method:'POST',headers:{'Content-Type':request.headers.get('Content-Type')||''},body:request.body,duplex:'half'}),env);
     }
     if (url.pathname === '/secure-admin/driver' && request.method === 'GET') {
       return new Response(driverHTML, {headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'strict-origin-when-cross-origin'}});
