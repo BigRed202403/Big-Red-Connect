@@ -10,12 +10,13 @@ test('SQLite session storage persists, rejects duplicate digests, revokes and pr
  const mf=new Miniflare({modules:true,script,compatibilityDate:'2025-01-01',durableObjects:{SESSIONS:{className:'Store',useSQLite:true}}});
  t.after(()=>mf.dispose());
  const ns=await mf.getDurableObjectNamespace('SESSIONS'),s=ns.getByName('test');
+ const snapshot=async key=>{const v=await s.get(key);return v===null?null:{riderId:await v.riderId,issuedAt:await v.issuedAt,expiresAt:await v.expiresAt}};
  const a='a'.repeat(64),b='b'.repeat(64),r={riderId:'verified-rider',issuedAt:1000,expiresAt:3000};
- await s.create(a,r);assert.deepEqual(await s.get(a),r);
- await assert.rejects(s.create(a,{...r,riderId:'other'}));assert.deepEqual(await s.get(a),r);
+ await s.create(a,r);assert.deepEqual(await snapshot(a),r);
+ await assert.rejects(s.create(a,{...r,riderId:'other'}));assert.deepEqual(await snapshot(a),r);
  await assert.rejects(s.create('raw-token',r));assert.equal(await s.get('raw-token'),null);
  await s.create(b,{...r,expiresAt:4000});await s.pruneExpired(3000);
- assert.equal(await s.get(a),null);assert.equal((await s.get(b)).riderId,r.riderId);
+ assert.equal(await s.get(a),null);assert.equal((await snapshot(b)).riderId,r.riderId);
  await s.delete(b);assert.equal(await s.get(b),null);
  assert.equal((await s.fetch('https://internal.invalid/')).status,404);
 });
