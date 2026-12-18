@@ -86,16 +86,23 @@ function summarize(row){
  // Review supersedes ordinary payment status. Do not offer collection actions
  // while a provider attempt or conflicting financial record requires resolution.
  const reviewRequired=flags.size>0;
- return {bookingId:row.id,revision:row.revision,rideKind:kind,rideStatus:b.status,paymentMethod:b.paymentMethod??null,status:reviewRequired?'review_required':status,underlyingStatus:status,reviewRequired,issues:[...flags],finalFareCents:finalFare,recordedReceiptsCents:received,recordedRefundsCents:refunded,refundDueCents:refundDue,recordedOutstandingCents:outstanding,reservationDueCents:reservationDue,unappliedVerifiedCents:unapplied,settledMs:b.settledMs??null};
+ const feeValues=[['reservation',reservation],['balance',balance]].filter(([,p])=>p?.state==='verified').map(([purpose])=>row[purpose+'_fee']);
+ const missingFeeCount=feeValues.filter(x=>!Number.isSafeInteger(x)).length;
+ const knownFeeCents=feeValues.filter(Number.isSafeInteger).reduce((a,b)=>{const n=a+b;if(!Number.isSafeInteger(n))throw Error('Fee overflow');return n},0);
+ return {knownFeeCents,missingFeeCount,verifiedSquarePaymentCount:feeValues.length,bookingId:row.id,revision:row.revision,rideKind:kind,rideStatus:b.status,paymentMethod:b.paymentMethod??null,status:reviewRequired?'review_required':status,underlyingStatus:status,reviewRequired,issues:[...flags],finalFareCents:finalFare,recordedReceiptsCents:received,recordedRefundsCents:refunded,refundDueCents:refundDue,recordedOutstandingCents:outstanding,reservationDueCents:reservationDue,unappliedVerifiedCents:unapplied,settledMs:b.settledMs??null};
 }
 export function readFinancialPage(sql,{after='',limit=25}={}){
  if(typeof after!=='string'||after.length>200||!Number.isSafeInteger(limit)||limit<1||limit>100)throw Error('Invalid financial page');
  const rows=sql.exec(FINANCIAL_SELECT+' WHERE b.id>? ORDER BY b.id LIMIT ?',after,limit+1).toArray();
  const items=rows.slice(0,limit).map(summarize);
- const pageTotals={recordedReceiptsCents:0,recordedRefundsCents:0,refundDueCents:0,recordedOutstandingCents:0,reservationDueCents:0,unappliedVerifiedCents:0,reviewCount:0};
+ const pageTotals={recordedReceiptsCents:0,recordedRefundsCents:0,refundDueCents:0,recordedOutstandingCents:0,reservationDueCents:0,unappliedVerifiedCents:0,reviewCount:0,knownFeeCents:0,missingFeeCount:0,verifiedSquarePaymentCount:0};
  for(const item of items){
   for(const key of ['recordedReceiptsCents','recordedRefundsCents','refundDueCents','recordedOutstandingCents','reservationDueCents','unappliedVerifiedCents'])pageTotals[key]=safeAdd(pageTotals[key],item[key]);
   if(item.reviewRequired)pageTotals.reviewCount++;
+  pageTotals.knownFeeCents+=item.knownFeeCents;
+  if(!Number.isSafeInteger(pageTotals.knownFeeCents))throw Error('Fee overflow');
+  pageTotals.missingFeeCount+=item.missingFeeCount;
+  pageTotals.verifiedSquarePaymentCount+=item.verifiedSquarePaymentCount;
  }
  return {items,pageTotals,nextCursor:rows.length>limit?items.at(-1).bookingId:null};
 }
@@ -105,13 +112,16 @@ const FINANCIAL_SELECT=`SELECT b.id,b.revision,b.record,
  d.reference AS disposition_ref,d.disposition,d.amount_cents AS disposition_amount,
  q.state AS refund_state,
  r.state AS reservation_state,r.reference AS reservation_ref,r.intent AS reservation_intent,
- p.state AS balance_state,p.reference AS balance_ref,p.intent AS balance_intent
+ p.state AS balance_state,p.reference AS balance_ref,p.intent AS balance_intent,
+ rf.fee_cents AS reservation_fee,pf.fee_cents AS balance_fee
  FROM booking_state b
  LEFT JOIN standard_payment_settlements s ON s.booking_id=b.id
  LEFT JOIN reservation_payment_dispositions d ON d.booking_id=b.id
  LEFT JOIN refund_queue q ON q.booking_id=b.id
  LEFT JOIN charge_intents r ON r.booking_id=b.id AND r.purpose='reservation'
  LEFT JOIN charge_intents p ON p.booking_id=b.id AND p.purpose='balance'
+ LEFT JOIN square_fee_snapshots rf ON rf.payment_id=r.reference AND rf.booking_id=b.id AND rf.purpose='reservation'
+ LEFT JOIN square_fee_snapshots pf ON pf.payment_id=p.reference AND pf.booking_id=b.id AND pf.purpose='balance'
 `;
 // Single booking only; caller must authorize access before reading.
 export function readDriverPayment(sql,id){
