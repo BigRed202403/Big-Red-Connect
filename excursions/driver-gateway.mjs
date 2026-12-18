@@ -1,7 +1,7 @@
 import {dispatchCommand} from './bookings-adapter.mjs';
 // Isolated driver command gateway. No public rider routes or payment claims.
 // authenticate and resolveInput must be supplied by trusted server-side services.
-const allowed=new Set(['approve','confirm','start','finish','settle','cancel','expire','standard_reserve','standard_start','standard_finish','standard_cancel']);
+const allowed=new Set(['approve','confirm','start','extend','finish','settle','cancel','expire','standard_reserve','standard_start','standard_finish','standard_cancel']);
 const validId=x=>typeof x==='string'&&x.trim().length>0&&x.length<=200;
 const json=(body,status)=>Response.json(body,{status,headers:{'Cache-Control':'no-store'}});
 export function createDriverGateway({authenticate,resolveInput,dispatch=dispatchCommand}={}){
