@@ -1,0 +1,33 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {excursionCardModel,createHoldAlertTracker,renderExcursionCard} from './command-center-card.mjs';
+const m=60000,now=1000*m;
+const view={id:'a',revision:4,status:'active',durationMinutes:120,elapsedMs:75*m,itinerary:{description:'Yukon Christmas in the Park'},estimate:{totalCents:12000,balanceCents:6000},paidCents:6000,accrued:{totalCents:12000,balanceCents:6000}};
+test('active card displays timer, current fare and valid actions',()=>{
+ const model=excursionCardModel(view,now);
+ assert.equal(model.elapsed,'01:15:00');assert.equal(model.remaining,'00:45:00');
+ assert.equal(model.current,'$120.00');assert.equal(model.balance,'$60.00');
+ assert.deepEqual(model.actions,['extend','finish']);
+});
+test('hold alerts fire once per threshold and never replay older thresholds',()=>{
+ const track=createHoldAlertTracker(),hold={...view,status:'awaiting_payment',holdExpiresMs:now+20*m};
+ assert.equal(track(hold,now),null);
+ assert.equal(track(hold,now+5*m),15);assert.equal(track(hold,now+6*m),null);
+ assert.equal(track(hold,now+15*m),5);assert.equal(track(hold,now+14*m),null);
+ assert.equal(track(hold,now+20*m),0);assert.equal(track(hold,now+21*m),null);
+});
+test('reconnection late in hold emits only current threshold and active rides emit no hold alert',()=>{
+ const track=createHoldAlertTracker(),hold={...view,status:'awaiting_payment',holdExpiresMs:now+4*m};
+ assert.equal(track(hold,now),5);assert.equal(track(hold,now),null);
+ assert.equal(track(view,now),null);
+});
+test('rendered card uses text nodes and disables unavailable controls',()=>{
+ const node=tag=>({tag,children:[],append(...nodes){this.children.push(...nodes)},addEventListener(type,fn){this.handler=fn}});
+ const container={ownerDocument:{createElement:node},replaceChildren(...nodes){this.children=nodes}};
+ let sent;
+ renderExcursionCard(container,{...view,itinerary:{description:'<script>unsafe</script>'}},{nowMs:now,enabledActions:['finish'],onCommand:c=>{sent=c}});
+ const section=container.children[0],buttons=section.children.filter(x=>x.tag==='button');
+ assert.equal(section.children[0].textContent,'<script>unsafe</script>');
+ assert.equal(buttons[0].disabled,true);assert.equal(buttons[1].disabled,false);
+ buttons[1].handler();assert.deepEqual(sent,{id:'a',expectedRevision:4,action:'finish'});
+});
