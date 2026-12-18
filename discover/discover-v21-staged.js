@@ -8029,6 +8029,12 @@
       <div class="game-prompt">${escapeHtml(item.q)}</div>
 
       <div class="answer-grid">
+        <div id="triviaReview" hidden style="grid-column:1 / -1; align-items:center; justify-content:center; gap:8px; flex-wrap:wrap;">
+          <div id="resultText" class="result-text" aria-live="polite"></div>
+          <button id="nextTriviaBtn" class="next-btn" type="button">
+            ${state.round === CONFIG.triviaRounds - 1 ? "See Results" : "Next Question"}
+          </button>
+        </div>
         ${item.a.map((answer,index)=>`
           <button class="answer-btn" data-answer="${index}" type="button">
             ${escapeHtml(answer)}
@@ -8036,16 +8042,12 @@
         `).join("")}
       </div>
 
-      <div class="trivia-review" style="display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:8px; flex:0 0 auto;">
-        <div id="resultText" class="result-text" aria-live="polite"></div>
-        <button id="nextTriviaBtn" class="next-btn" type="button" hidden>
-          ${state.round === CONFIG.triviaRounds - 1 ? "See Results" : "Next Question"}
-        </button>
-      </div>
+
     `;
 
     const answerButtons = gameContent.querySelectorAll("[data-answer]");
     const resultText = document.getElementById("resultText");
+    const review = document.getElementById("triviaReview");
     const nextButton = document.getElementById("nextTriviaBtn");
     const timerNumber = document.getElementById("triviaTimerNumber");
     const timerPill = document.getElementById("triviaTimerPill");
@@ -8067,7 +8069,7 @@
     function finishTriviaRound(selected = null) {
       if (finished) return;
       finished = true;
-      clearTriviaTimer();
+      reviewDeadline = Date.now() + 1800;
 
       const timedOut = selected === null;
       const correct = !timedOut && selected === item.correct;
@@ -8102,12 +8104,10 @@
       }
 
       timerPill?.classList.remove("timer-pill-warning", "timer-pill-danger");
-      nextButton.hidden = false;
-      reviewDeadline = Date.now() + 1800;
+      review.hidden = false;
+      review.style.display = "flex";
+      timerNumber.textContent = "Review";
       advanceTimer = window.setTimeout(advanceTriviaRound, 1800);
-      triviaTimer = window.setInterval(() => {
-        if (Date.now() >= reviewDeadline) advanceTriviaRound();
-      }, 100);
     }
 
     answerButtons.forEach((button) => {
@@ -8119,6 +8119,10 @@
     nextButton.addEventListener("click", advanceTriviaRound);
 
     triviaTimer = setInterval(() => {
+      if (finished) {
+        if (Date.now() >= reviewDeadline) advanceTriviaRound();
+        return;
+      }
       const msLeft = Math.max(0, triviaDeadline - Date.now());
       remaining = Math.ceil(msLeft / 1000);
       timerNumber.textContent = `${remaining}s`;
