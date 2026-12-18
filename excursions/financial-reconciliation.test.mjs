@@ -1,0 +1,110 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {BookingCoordinator} from './booking-coordinator.mjs';
+import {readFinancialPage} from './financial-reconciliation.mjs';
+const m=60000,pickup=1000*m,now=pickup-120*m;
+function fixture(t){
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ const storage={sql:{exec(q,...args){const s=db.prepare(q);if(/^SELECT/i.test(q))return {toArray:()=>s.all(...args)};s.run(...args);return {toArray:()=>[]}}},transactionSync(fn){db.exec('BEGIN IMMEDIATE');try{const v=fn();db.exec('COMMIT');return v}catch(e){db.exec('ROLLBACK');throw e}}};
+ const c=new BookingCoordinator({storage});
+ const cmd=(id,action,expectedRevision,input={},at=now)=>c.execute({id,action,expectedRevision,input,commandId:id+'-'+action},at);
+ const standard=(id,method='square',start=pickup)=>{
+  assert.equal(cmd(id,'standard_reserve',0,{startMs:start,endMs:start+30*m,bufferMs:0,fareCents:1500,paymentMethod:method}).ok,true);
+  assert.equal(cmd(id,'standard_start',1,{},start).ok,true);
+  assert.equal(cmd(id,'standard_finish',2,{},start+20*m).ok,true);
+ };
+ const prepare=(id,purpose,amountCents)=>{
+  c.paymentIntents.prepare({bookingId:id,purpose,cardId:'private-card',customerId:'private-customer',amountCents,bookingReference:id,consentId:'private-consent',authorized:true,idempotencyKey:id+'-'+purpose});
+ };
+ const verify=(id,purpose,amountCents,reference)=>{
+  c.paymentIntents.markSubmitted(id,purpose);
+  c.paymentIntents.markVerified(id,purpose,{reference,amountCents,verified:true,method:'square'});
+ };
+ return {db,c,cmd,standard,prepare,verify,read:options=>readFinancialPage(c.sql,options)};
+}
+test('standard financial view separates unpaid, confirmed and pending Square amounts without exposing card identifiers',t=>{
+ const f=fixture(t);
+ f.standard('a');f.standard('b','cash',pickup+60*m);f.standard('c','square',pickup+120*m);
+ f.c.recordStandardTender({bookingId:'b',reference:'receipt',method:'cash',amountCents:1500,confirmedBy:'private-operator'},pickup+81*m);
+ f.prepare('c','balance',1500);f.verify('c','balance',1500,'private-provider-reference');
+ const view=f.read();
+ assert.deepEqual(view.items.map(x=>x.status),['balance_due','paid','review_required']);
+ assert.deepEqual(view.items[2].issues,['square_balance_unapplied']);
+ assert.equal(view.pageTotals.recordedReceiptsCents,1500);
+ assert.equal(view.pageTotals.recordedOutstandingCents,3000);
+ assert.equal(view.pageTotals.unappliedVerifiedCents,1500);
+ assert.equal(view.pageTotals.reviewCount,1);
+ for(const token of ['private-card','private-customer','private-consent','private-operator','private-provider-reference'])assert.equal(JSON.stringify(view).includes(token),false);
+ f.c.finalizeStandardSquare({bookingId:'c',paymentReference:'private-provider-reference'},pickup+141*m);
+ const settled=f.read();assert.equal(settled.items[2].status,'paid');
+ assert.equal(settled.pageTotals.recordedReceiptsCents,3000);
+ assert.equal(settled.pageTotals.unappliedVerifiedCents,0);
+});
+test('uncertain Square submissions are review-required and never presented as normal collection',t=>{
+ const f=fixture(t);f.standard('a');f.prepare('a','balance',1500);
+ assert.equal(f.read().items[0].status,'review_required');
+ assert.deepEqual(f.read().items[0].issues,['square_balance_prepared']);
+ f.c.paymentIntents.markSubmitted('a','balance');
+ assert.deepEqual(f.read().items[0].issues,['square_balance_submitted']);
+});
+test('failed reservation confirmation displays provider receipts and refund obligation exactly once',t=>{
+ const f=fixture(t),id='a';
+ assert.equal(f.cmd(id,'request',0,{pickupMs:pickup,durationMinutes:60,passengers:1,itinerary:{type:'destination',pickup:'PRIVATE A',dropoff:'PRIVATE B',description:'PRIVATE TOUR'}}).ok,true);
+ assert.equal(f.cmd(id,'approve',1,{repositionMinutes:0,bufferMinutes:0}).ok,true);
+ assert.equal(f.read().items[0].status,'reservation_due');
+ assert.equal(f.read().pageTotals.reservationDueCents,6000);
+ const a=f.c.paymentAttempts,attemptId='attempt-a';
+ a.begin({bookingId:id,riderId:'private-rider',attemptId});
+ a.advance({bookingId:id,attemptId,from:'started',to:'card_verified',value:'private-card'});
+ a.advance({bookingId:id,attemptId,from:'card_verified',to:'consent_recorded',value:'private-consent'});
+ f.prepare(id,'reservation',6000);f.verify(id,'reservation',6000,'reservation-ref');
+ a.advance({bookingId:id,attemptId,from:'consent_recorded',to:'payment_verified',value:'reservation-ref'});
+ assert.deepEqual(f.c.finalizeReservationPayment({bookingId:id,attemptId,paymentReference:'reservation-ref'},pickup),{confirmed:false,refundPending:true});
+ let view=f.read();assert.equal(view.items[0].status,'refund_pending');assert.equal(view.pageTotals.recordedReceiptsCents,6000);assert.equal(view.pageTotals.refundDueCents,6000);assert.equal(view.pageTotals.reservationDueCents,0);assert.equal(view.pageTotals.unappliedVerifiedCents,0);assert.equal(JSON.stringify(view).includes('PRIVATE'),false);
+ f.db.exec("UPDATE refund_queue SET state='review'");
+ assert.equal(f.read().items[0].status,'review_required');
+ f.db.exec("CREATE TABLE reservation_refunds (payment_id TEXT PRIMARY KEY, booking_id TEXT, state TEXT, refund_ref TEXT); INSERT INTO reservation_refunds VALUES ('reservation-ref','a','COMPLETED','refund-ref')");
+ f.c.completeQueuedRefund(id,'reservation-ref');
+ view=f.read();assert.equal(view.items[0].status,'refunded');assert.equal(view.pageTotals.recordedReceiptsCents,6000);assert.equal(view.pageTotals.recordedRefundsCents,6000);assert.equal(view.pageTotals.refundDueCents,0);
+});
+test('pagination is bounded, totals cover only displayed page and legacy rides are excluded from tracked balances',t=>{
+ const f=fixture(t);
+ assert.equal(f.cmd('a','standard_reserve',0,{startMs:pickup,endMs:pickup+30*m,bufferMs:0}).ok,true);
+ f.standard('b','cash',pickup+60*m);f.standard('c','venmo',pickup+120*m);
+ const first=f.read({limit:2});
+ assert.deepEqual(first.items.map(x=>x.status),['untracked','balance_due']);assert.equal(first.nextCursor,'b');assert.equal(first.pageTotals.recordedOutstandingCents,1500);
+ const second=f.read({limit:2,after:first.nextCursor});
+ assert.deepEqual(second.items.map(x=>x.bookingId),['c']);assert.equal(second.nextCursor,null);assert.equal(second.pageTotals.recordedOutstandingCents,1500);
+ assert.throws(()=>f.read({limit:101}));assert.throws(()=>f.read({after:42}));
+ assert.equal(f.db.prepare('SELECT count(*) AS n FROM booking_state').get().n,3);
+});
+
+test('verified excursion deposit and balance are counted once across the lifecycle',q=>{
+ const f=fixture(q),id='a';
+ assert.equal(f.cmd(id,'request',0,{pickupMs:pickup,durationMinutes:120,passengers:1,itinerary:{type:'destination',pickup:'A',dropoff:'B',description:'Tour'}}).ok,true);
+ assert.equal(f.cmd(id,'approve',1,{repositionMinutes:0,bufferMinutes:0}).ok,true);
+ const a=f.c.paymentAttempts,attemptId='attempt-a';
+ a.begin({bookingId:id,riderId:'r',attemptId});
+ a.advance({bookingId:id,attemptId,from:'started',to:'card_verified',value:'private-card'});
+ a.advance({bookingId:id,attemptId,from:'card_verified',to:'consent_recorded',value:'private-consent'});
+ f.prepare(id,'reservation',6000);f.verify(id,'reservation',6000,'reservation-ref');
+ a.advance({bookingId:id,attemptId,from:'consent_recorded',to:'payment_verified',value:'reservation-ref'});
+ assert.equal(f.c.finalizeReservationPayment({bookingId:id,attemptId,paymentReference:'reservation-ref'},now+m).confirmed,true);
+ assert.equal(f.read().items[0].status,'deposit_received');
+ assert.equal(f.cmd(id,'start',3,{driverPresentMs:pickup},pickup).ok,true);
+ assert.equal(f.cmd(id,'finish',4,{},pickup+120*m).ok,true);
+ assert.equal(f.read().items[0].status,'balance_due');
+ assert.equal(f.read().pageTotals.recordedOutstandingCents,6000);
+ f.prepare(id,'balance',6000);f.verify(id,'balance',6000,'balance-ref');
+ assert.equal(f.read().items[0].status,'review_required');
+ assert.equal(f.cmd(id,'settle',5,{amountCents:6000,reference:'balance-ref',verified:true},pickup+121*m).ok,true);
+ const view=f.read();assert.equal(view.items[0].status,'paid');assert.equal(view.pageTotals.recordedReceiptsCents,12000);assert.equal(view.pageTotals.unappliedVerifiedCents,0);assert.equal(view.pageTotals.recordedOutstandingCents,0);
+});
+test('missing financial evidence is marked for review rather than accepted as paid',t=>{
+ const f=fixture(t);f.standard('a','cash');
+ f.c.recordStandardTender({bookingId:'a',reference:'receipt',method:'cash',amountCents:1500,confirmedBy:'operator'},pickup+21*m);
+ f.db.exec('DELETE FROM standard_payment_settlements');
+ const item=f.read().items[0];
+ assert.equal(item.status,'review_required');assert.equal(item.underlyingStatus,'paid');assert.deepEqual(item.issues,['settlement_record_mismatch']);
+});
