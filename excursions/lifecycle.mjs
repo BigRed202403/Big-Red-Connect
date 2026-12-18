@@ -22,7 +22,7 @@ export function approve(r,{nowMs,holdMinutes=POLICY.holdMinutes,repositionMinute
 export function confirm(r,{nowMs,dispatchClear,payment}) {
   requireThat(r.status==='awaiting_payment','not awaiting payment');
   requireThat(typeof payment.reference==='string'&&payment.reference.trim(),'payment reference required');
-  requireThat(confirmationEligible({driverApproved:r.driverApproved,dispatchClear,holdExpiresMs:r.holdExpiresMs,nowMs,reservationPaidCents:payment.amountCents,paymentVerified:payment.verified,method:payment.method,cardAuthorization:payment.cardAuthorization,establishedCustomer:payment.establishedCustomer,alternateApproved:payment.alternateApproved}),'confirmation blocked');
+  requireThat(confirmationEligible({driverApproved:r.driverApproved,dispatchClear,holdExpiresMs:r.holdExpiresMs,nowMs,reservationPaidCents:payment.amountCents,paymentVerified:payment.verified,method:payment.method,cardAuthorization:payment.cardAuthorization,establishedCustomer:payment.establishedCustomer,goodPaymentStanding:payment.goodPaymentStanding,alternateApproved:payment.alternateApproved}),'confirmation blocked');
   return {...r,status:'confirmed',paidCents:payment.amountCents,paymentMethod:payment.method,reservationReference:payment.reference};
 }
 export function expire(r,nowMs) {
