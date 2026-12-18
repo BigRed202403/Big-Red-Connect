@@ -79,3 +79,31 @@ test('driver payment cannot mutate balances or forward unsupported parameters',a
  assert.equal(calls.length,0);
  assert.equal((await gateway.fetch(driverRequest('?id=ride-1'),{EXCURSION_FINANCE_ENABLED:'true'},owner)).status,503);
 });
+
+const settlementRequest=(origin='https://example.invalid',body={id:'ride-1',expectedRevision:3,action:'record_received',confirmedReceived:true})=>new Request('https://example.invalid/secure-admin/driver/settlement',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json','X-Role':'admin'},body:JSON.stringify(body)});
+function settlementSetup(){
+ const calls=[];
+ const env={EXCURSION_FINANCE_ENABLED:'true',EXCURSION_SETTLEMENT_ENABLED:'true',RESERVATION_LOCK:{getByName(name){assert.equal(name,'BIG_RED');return {async fetch(r){const b=await r.json();calls.push({path:new URL(r.url).pathname,b});return new URL(r.url).pathname==='/settlement-receipt'?Response.json({verified:true,bookingId:'ride-1',rideKind:'standard',reference:'manual-ref',method:'cash',amountCents:1000}):Response.json({ok:true,revision:4})}}}}};
+ return {env,calls};
+}
+test('settlement requires owner, explicit write flag and same-origin request',async()=>{
+ const {env,calls}=settlementSetup();
+ assert.equal((await gateway.fetch(settlementRequest(),env,{})).status,401);
+ assert.equal((await gateway.fetch(settlementRequest(),env,other)).status,403);
+ assert.equal((await gateway.fetch(settlementRequest(),{...env,EXCURSION_SETTLEMENT_ENABLED:'false'},owner)).status,404);
+ assert.equal((await gateway.fetch(settlementRequest('https://other.invalid'),env,owner)).status,403);
+ assert.equal((await gateway.fetch(settlementRequest('null'),env,owner)).status,403);
+ assert.equal(calls.length,0);
+});
+test('owner settlement forwards only authoritative receipt and actor',async()=>{
+ const {env,calls}=settlementSetup();
+ const res=await gateway.fetch(settlementRequest(),env,owner);
+ assert.equal(res.status,200);assert.deepEqual(await res.json(),{ok:true,revision:4});
+ assert.equal(calls.length,2);assert.equal(calls[0].path,'/settlement-receipt');assert.equal(calls[0].b.actor.role,'driver');assert.equal(calls[0].b.actor.confirmedReceived,true);
+ assert.equal(calls[1].path,'/standard-settlement');assert.equal(calls[1].b.amountCents,1000);assert.equal(calls[1].b.reference,'manual-ref');
+});
+test('settlement rejects client-supplied amounts and unconfirmed manual tender',async()=>{
+ const {env,calls}=settlementSetup();
+ for(const body of [{id:'ride-1',expectedRevision:3,action:'record_received'},{id:'ride-1',expectedRevision:3,action:'verify_square',amountCents:1}])assert.equal((await gateway.fetch(settlementRequest('https://example.invalid',body),env,owner)).status,400);
+ assert.equal(calls.length,0);
+});
