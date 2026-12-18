@@ -1,3 +1,4 @@
+import {resolveSettlementReceipt} from './settlement-receipt-resolver.mjs';
 import {SquareFeeLedger} from './square-fees.mjs';
 import {readFinancialPage,readDriverPayment,readRiderPayment} from './financial-reconciliation.mjs';
 import {paymentQuote} from './payment-policy.mjs';
@@ -48,6 +49,15 @@ export class BookingCoordinator extends ReservationLock {
   // is enabled; this avoids a lost wakeup during concurrent booking updates.
  }
  async fetch(request){
+  // Private binding only. Gateway authenticates actor and confirms manual receipt.
+  if(new URL(request.url).pathname==='/settlement-receipt'){
+   if(request.method!=='POST')return new Response(null,{status:405});
+   try{
+    const {bookingId,expectedRevision,action,actor}=await request.json();
+    const receipt=await resolveSettlementReceipt({sql:this.sql,intents:this.paymentIntents,bookingId,expectedRevision,action,actor});
+    return Response.json(receipt??{error:'receipt not verified'},{status:receipt?200:409,headers:{'Cache-Control':'no-store'}});
+   }catch{return Response.json({error:'receipt not verified'},{status:409})}
+  }
   // Private binding only: authenticated gateway resolves the receipt and actor.
   if(request.method==='POST'&&['/standard-settlement','/excursion-settlement'].includes(new URL(request.url).pathname)){
    try{
