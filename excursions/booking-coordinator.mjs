@@ -3,9 +3,7 @@ import * as lifecycle from './lifecycle.mjs';
 // Internal trusted command interface. Never forward arbitrary rider JSON here.
 // The Worker must authenticate, resolve ownership, compute routing inputs and verify payment first.
 const nonempty=x=>typeof x==='string'&&x.trim().length>0&&x.length<=200;
-const transitions={
- approve:'hold',confirm:'confirm',start:'start',finish:'finish',cancel:'cancel',expire:'cancel'
-};
+const whole=n=>Number.isSafeInteger(n)&&n>=0;
 export class BookingCoordinator extends ReservationLock {
  constructor(ctx){
   super(ctx);
@@ -37,7 +35,19 @@ export class BookingCoordinator extends ReservationLock {
   let next,lock;
   const input=c.input||{};
   try{
-   if(c.action==='request'){
+   if(c.action==='standard_reserve'){
+    if(old)return fail('booking exists');
+    const {startMs,endMs,bufferMs}=input;
+    if(![startMs,endMs,bufferMs].every(whole))return fail('invalid standard window');
+    next={id:c.id,kind:'standard',status:'confirmed',window:{startMs,endMs},bufferMs};
+    lock={action:'reserve',id:c.id,startMs,endMs,bufferMs};
+   }else if(old?.kind==='standard'){
+    const allowed={standard_start:['confirmed','active','start'],standard_finish:['active','completed','finish'],standard_cancel:['confirmed','cancelled','cancel']};
+    const rule=allowed[c.action];
+    if(!rule||old.status!==rule[0])return fail('invalid standard transition');
+    next={...old,status:rule[1]};
+    lock={action:rule[2],id:c.id};
+   }else if(c.action==='request'){
     if(old)return fail('booking exists');
     next=lifecycle.requestExcursion({...input,id:c.id,capacity:4});
    }else{
