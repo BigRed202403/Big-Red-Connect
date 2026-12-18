@@ -1,3 +1,5 @@
+import {normalizeSquareFees,refreshSquareFee} from './square-fees.mjs';
+import {createSquareSandbox} from './square-sandbox.mjs';
 import {createRiderReceiptGateway} from './rider-receipt-gateway.mjs';
 import {riderReceiptModel} from './rider-receipt.mjs';
 import {createStandardSettlementGateway} from './standard-settlement-gateway.mjs';
@@ -224,4 +226,32 @@ test('rider review state suppresses uncertain amounts and never issues a paid re
  const res=await f.c.fetch(new Request('https://coordinator.internal/rider-payment?id=a'));
  const v=await res.json();assert.equal(v.status,'review_required');assert.equal(v.balanceDueCents,null);assert.equal(v.receiptAvailable,false);
  const m=riderReceiptModel(v);assert.equal(m.receipt,false);assert.deepEqual(m.rows,[]);assert.match(m.message,/do not submit another payment/);
+});
+
+test('Square fee snapshots track delayed data and adjustments without double counting or exposing fees to riders',async t=>{
+ const f=fixture(t);f.standard('a');f.prepare('a','balance',1500);f.verify('a','balance',1500,'provider-ref');
+ f.c.finalizeStandardSquare({bookingId:'a',paymentReference:'provider-ref'},pickup+21*m);
+ assert.equal(f.read().pageTotals.missingFeeCount,1);
+ const args={ledger:f.c.squareFees,intents:f.c.paymentIntents,bookingId:'a',purpose:'balance'};
+ let snapshot=null;
+ const square={readProcessingFees:async()=>snapshot};
+ assert.equal(await refreshSquareFee({...args,square}),false);
+ snapshot={providerUpdatedMs:100,feeCents:75};assert.equal(await refreshSquareFee({...args,square}),true);
+ assert.equal(await refreshSquareFee({...args,square}),false);
+ snapshot={providerUpdatedMs:200,feeCents:60};assert.equal(await refreshSquareFee({...args,square}),true);
+ snapshot={providerUpdatedMs:100,feeCents:75};assert.equal(await refreshSquareFee({...args,square}),false);
+ assert.equal(f.read().pageTotals.knownFeeCents,60);assert.equal(f.read().pageTotals.missingFeeCount,0);
+ assert.equal(f.read().pageTotals.recordedReceiptsCents,1500);
+ assert.equal('knownFeeCents' in readDriverPayment(f.c.sql,'a'),false);
+ const v=await (await f.c.fetch(new Request('https://coordinator.internal/rider-payment?id=a'))).json();assert.equal('knownFeeCents' in v,false);
+ assert.throws(()=>f.c.squareFees.record({paymentId:'wrong',bookingId:'a',purpose:'balance',providerUpdatedMs:300,feeCents:10}));
+});
+test('provider fee read validates payment identity and signed adjustments even after refund',async()=>{
+ const fee=(type,amount)=>({type,effective_at:'2026-12-18T12:00:00Z',amount_money:{amount,currency:'USD'}});
+ assert.equal(normalizeSquareFees({}),null);assert.equal(normalizeSquareFees({processing_fee:[]}),null);
+ const payment={id:'p',status:'COMPLETED',location_id:'loc',customer_id:'c',reference_id:'b',amount_money:{amount:6000,currency:'USD'},refunded_money:{amount:6000,currency:'USD'},updated_at:'2026-12-18T12:00:00Z',processing_fee:[fee('INITIAL',200),fee('ADJUSTMENT',-50)]};
+ const square=createSquareSandbox({accessToken:'test',locationId:'loc',apiVersion:'2026-01-01',fetcher:async()=>Response.json({payment})});
+ assert.equal((await square.readProcessingFees('p',{customerId:'c',bookingReference:'b',amountCents:6000})).feeCents,150);
+ await assert.rejects(square.readProcessingFees('p',{customerId:'wrong',bookingReference:'b',amountCents:6000}));
+ assert.throws(()=>normalizeSquareFees({processing_fee:[fee('UNKNOWN',10)]}));
 });
