@@ -22,7 +22,7 @@ export async function mountSquareCard({Square,applicationId,locationId,container
   busy=true;button.disabled=true;check.disabled=true;
   let submitted=false;
   try{
-   const token=await card.tokenize({amount:'60.00',currencyCode:'USD',intent:'CHARGE_AND_STORE',customerInitiated:true,sellerKeyedIn:false,billingContact});
+   const token=await card.tokenize({intent:'STORE',customerInitiated:true,sellerKeyedIn:false,billingContact});
    if(token.status!=='OK'||!token.token){status.textContent='Card verification unsuccessful. Please try again.';return}
    submitted=true;locked=true;
    const result=await submit({bookingId,sourceToken:token.token,consentVersion:CONSENT_VERSION,explicitConsent:true});
