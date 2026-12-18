@@ -213,3 +213,62 @@ test('unverified and alternate payment references cannot authorize Square refund
  cmd('a','cancel',3,{reason:'driver'},now+2*m);
  assert.equal(coordinator.refundObligation('a'),null);
 });
+
+import {RefundService} from './refund-service.mjs';
+import {drainRefundQueue} from './refund-queue.mjs';
+function queuedRefund(t,{failedConfirmation=false}={}){
+ const {storage,db,cmd}=fixture(t);
+ cmd('a','request',0,request);cmd('a','approve',1,approval);
+ const {coordinator,input}=verifiedReservation(storage);
+ coordinator.finalizeReservationPayment(input,failedConfirmation?now+61*m:now+m);
+ if(!failedConfirmation)assert.equal(cmd('a','cancel',3,{reason:'driver'},now+2*m).ok,true);
+ let calls=0;
+ const completed={reference:'refund-a',paymentId:'payment-a',amountCents:6000,status:'COMPLETED',verified:true};
+ const square={refundReservation:async()=>{calls++;return completed},readRefund:async()=>completed};
+ const service=new RefundService({storage,square,loadObligation:id=>coordinator.refundObligation(id)});
+ const drain=()=>drainRefundQueue({coordinator,service});
+ return {storage,db,coordinator,service,square,completed,drain,calls:()=>calls};
+}
+test('eligible cancellation queues exactly one refund and synchronizes verified completion',async t=>{
+ const f=queuedRefund(t);
+ assert.equal(f.db.prepare('SELECT state FROM refund_queue').get().state,'pending');
+ assert.deepEqual(await f.drain(),{completed:1,pending:0,review:0});
+ const row=f.db.prepare("SELECT revision,record FROM booking_state WHERE id='a'").get();
+ const b=JSON.parse(row.record);
+ assert.equal(b.status,'cancelled');assert.equal(b.refundStatus,'completed');assert.equal(b.refundedCents,6000);assert.equal(b.refundDueCents,0);
+ assert.equal(f.db.prepare("SELECT revision FROM booking_projection WHERE id='a'").get().revision,row.revision);
+ assert.deepEqual(await f.drain(),{completed:0,pending:0,review:0});assert.equal(f.calls(),1);
+});
+test('failed confirmation refund prevents renewed booking confirmation',async t=>{
+ const f=queuedRefund(t,{failedConfirmation:true});
+ assert.equal((await f.drain()).completed,1);
+ const b=JSON.parse(f.db.prepare("SELECT record FROM booking_state WHERE id='a'").get().record);
+ assert.equal(b.status,'cancelled');assert.equal(b.refundedCents,6000);
+ assert.equal(f.db.prepare("SELECT count(*) AS n FROM reservations WHERE id='a'").get().n,0);
+});
+test('refund synchronization failure recovers without a second provider refund',async t=>{
+ const f=queuedRefund(t);
+ f.db.exec("CREATE TRIGGER fail_refund_sync BEFORE UPDATE ON booking_state BEGIN SELECT RAISE(ABORT,'injected failure'); END");
+ assert.deepEqual(await f.drain(),{completed:0,pending:1,review:0});
+ assert.equal(f.service.get('payment-a').state,'COMPLETED');
+ assert.equal(f.db.prepare('SELECT state FROM refund_queue').get().state,'pending');
+ f.db.exec('DROP TRIGGER fail_refund_sync');
+ const restarted=new BookingCoordinator({storage:f.storage});
+ const service=new RefundService({storage:f.storage,square:f.square,loadObligation:id=>restarted.refundObligation(id)});
+ assert.equal((await drainRefundQueue({coordinator:restarted,service})).completed,1);assert.equal(f.calls(),1);
+});
+test('pending refund is polled and uncertain submission is sent to review',async t=>{
+ const f=queuedRefund(t);
+ f.square.refundReservation=async()=>({...f.completed,status:'PENDING',verified:false});
+ assert.equal((await f.drain()).pending,1);
+ assert.equal((await f.drain()).completed,1);
+ const g=queuedRefund(t);g.square.refundReservation=async()=>{throw Error('network interrupted')};
+ assert.equal((await g.drain()).review,1);
+ assert.equal(g.db.prepare('SELECT state FROM refund_queue').get().state,'review');
+ assert.equal(g.service.get('payment-a').state,'submitted');
+});
+test('completed refund synchronization requires durable provider verification',t=>{
+ const f=queuedRefund(t);
+ assert.throws(()=>f.coordinator.completeQueuedRefund('a','payment-a'));
+ assert.equal(f.db.prepare('SELECT state FROM refund_queue').get().state,'pending');
+});
