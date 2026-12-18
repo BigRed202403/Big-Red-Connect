@@ -1,0 +1,21 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {Miniflare} from 'miniflare';
+const source=await readFile(new URL('./rider-proof-store.mjs',import.meta.url),'utf8');
+test('private SQLite proof store atomically consumes concurrent attempts and enforces expiration',async t=>{
+ const script="import {DurableObject} from 'cloudflare:workers';\n"+source+"\nexport class Store extends DurableObject {constructor(ctx,env){super(ctx,env);this.impl=new RiderProofStore(ctx)} create(...a){return this.impl.create(...a)} consume(...a){return this.impl.consume(...a)} pruneExpired(...a){return this.impl.pruneExpired(...a)} fetch(r){return this.impl.fetch(r)}}\nexport default {fetch(){return new Response('Not found',{status:404})}}";
+ const mf=new Miniflare({modules:true,script,compatibilityDate:'2025-01-01',durableObjects:{PROOFS:{className:'Store',useSQLite:true}}});
+ t.after(()=>mf.dispose());
+ const s=(await mf.getDurableObjectNamespace('PROOFS')).getByName('test');
+ const a='a'.repeat(64),b='b'.repeat(64),c='c'.repeat(64),r={riderId:'verified-rider',expiresAt:3000};
+ await s.create(a,r);await assert.rejects(s.create(a,{...r,riderId:'other'}));
+ const results=await Promise.all(Array.from({length:8},()=>s.consume(a,2000)));
+ assert.equal(results.filter(x=>x!==null).length,1);
+ const winner=results.find(x=>x!==null);assert.equal(await winner.riderId,r.riderId);assert.equal(await winner.expiresAt,3000);
+ assert.equal(await s.consume(a,2000),null);
+ await s.create(b,r);assert.equal(await s.consume(b,3000),null);assert.equal(await s.consume(b,2000),null);
+ await s.create(c,r);await s.pruneExpired(3000);assert.equal(await s.consume(c,2000),null);
+ await assert.rejects(s.create('raw-token',r));assert.equal(await s.consume('raw-token',2000),null);
+ assert.equal((await s.fetch('https://internal.invalid/')).status,404);
+});

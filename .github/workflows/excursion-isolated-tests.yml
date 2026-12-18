@@ -16,4 +16,4 @@ jobs:
       - run: node --test excursions/*.test.mjs
 
       - run: npm install --prefix excursions --no-save --package-lock=false miniflare@4
-      - run: node --test excursions/reservation-lock.runtime.mjs excursions/rider-session-store.runtime.mjs
+      - run: node --test excursions/reservation-lock.runtime.mjs excursions/rider-session-store.runtime.mjs excursions/rider-proof-store.runtime.mjs
