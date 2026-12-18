@@ -8050,6 +8050,19 @@
     const timerNumber = document.getElementById("triviaTimerNumber");
     const timerPill = document.getElementById("triviaTimerPill");
 
+    let advanced = false;
+    let advanceTimer = null;
+    function advanceTriviaRound() {
+      if (advanced || !finished || activeGame !== "trivia" ||
+          session.trivia !== state || gamePanel.hidden ||
+          !gameContent.contains(nextButton)) return;
+      advanced = true;
+      clearTimeout(advanceTimer);
+      clearTriviaTimer();
+      state.round += 1;
+      renderTrivia();
+    }
+
     function finishTriviaRound(selected = null) {
       if (finished) return;
       finished = true;
@@ -8089,6 +8102,7 @@
 
       timerPill?.classList.remove("timer-pill-warning", "timer-pill-danger");
       nextButton.hidden = false;
+      advanceTimer = setTimeout(advanceTriviaRound, 1800);
       nextButton.scrollIntoView({block:"nearest", behavior:"smooth"});
     }
 
@@ -8098,11 +8112,7 @@
       }, {once:true});
     });
 
-    nextButton.addEventListener("click", () => {
-      clearTriviaTimer();
-      state.round += 1;
-      renderTrivia();
-    });
+    nextButton.addEventListener("click", advanceTriviaRound);
 
     triviaTimer = setInterval(() => {
       const msLeft = Math.max(0, triviaDeadline - Date.now());
