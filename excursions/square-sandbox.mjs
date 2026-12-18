@@ -20,5 +20,14 @@ export function createSquareSandbox({accessToken,locationId,apiVersion,fetcher=f
   if(p?.id!==paymentId||p.status!=='COMPLETED'||p.location_id!==locationId||p.customer_id!==customerId||p.reference_id!==bookingReference||p.amount_money?.amount!==amountCents||p.amount_money?.currency!=='USD'||(p.refunded_money?.amount??0)!==0)throw Error('Payment not verified');
   return {reference:p.id,amountCents,verified:true,method:'square'};
  }
- return Object.freeze({readCard,readPayment});
+ // Caller must persist a unique immutable intent per booking and purpose.
+ async function chargeSavedCard(intent){
+  const {idempotencyKey,cardId,customerId,amountCents,bookingReference,authorized,purpose}=intent;
+  if(authorized!==true||!['reservation','balance'].includes(purpose)||![cardId,customerId,bookingReference,idempotencyKey].every(nonempty)||idempotencyKey.length>45||bookingReference.length>40||!Number.isSafeInteger(amountCents)||amountCents<=0||(purpose==='reservation'&&amountCents!==6000))throw Error('Invalid authorized charge intent');
+  await readCard(cardId,customerId);
+  const {payment}=await call('/payments','POST',{idempotency_key:idempotencyKey,source_id:cardId,customer_id:customerId,location_id:locationId,reference_id:bookingReference,amount_money:{amount:amountCents,currency:'USD'},autocomplete:true});
+  if(!nonempty(payment?.id))throw Error('Charge outcome unknown; reconcile before retry');
+  return readPayment(payment.id,{customerId,amountCents,bookingReference});
+ }
+ return Object.freeze({readCard,readPayment,chargeSavedCard});
 }
