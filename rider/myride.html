@@ -409,24 +409,16 @@ async function loadRides(){
 
 // Disabled until the same-origin authenticated rider payment route is ready.
 const RIDER_RECEIPTS_ENABLED=false;
-function attachRiderPayment(card,id){
+async function attachRiderPayment(card,id){
   if(!RIDER_RECEIPTS_ENABLED||!card||!id)return;
-  const container=document.createElement('div');
-  const button=document.createElement('button');button.type='button';button.className='btn btn-secondary';button.textContent='View payment details';
-  card.append(button,container);
-  button.addEventListener('click',async()=>{
-    button.disabled=true;
-    try{
-      const {mountRiderReceipt}=await import('/excursions/rider-receipt.mjs');
-      if(!container.isConnected)return;
-      mountRiderReceipt(container,{id:String(id),loadPayment:async bookingId=>{
-        const res=await fetch('/secure-rider/payment?id='+encodeURIComponent(bookingId),{credentials:'same-origin',cache:'no-store',redirect:'error',headers:{Accept:'application/json'}});
-        if(!res.ok||!res.headers.get('content-type')?.includes('application/json'))throw Error('Unavailable');
-        return res.json();
-      }});
-      button.remove();
-    }catch{button.disabled=false;container.textContent='Payment details unavailable.'}
-  });
+  try{
+    const {attachRiderReceipt}=await import('/excursions/rider-receipt-host.mjs');
+    if(card.isConnected)attachRiderReceipt(card,String(id),{enabled:true});
+  }catch{
+    if(card.isConnected){
+      const p=document.createElement('p');p.textContent='Payment details unavailable.';card.append(p);
+    }
+  }
 }
 
 function renderActive(r){
