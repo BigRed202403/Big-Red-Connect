@@ -114,3 +114,21 @@ test('coordinator fails closed if recovery alarm cannot be armed',async t=>{
  assert.equal(response.status,503);
  assert.equal(db.prepare('SELECT count(*) AS n FROM booking_state').get().n,0);
 });
+
+test('approved extension updates duration and dispatch window atomically',t=>{
+ const {db,cmd}=fixture(t);
+ cmd('a','request',0,request);cmd('a','approve',1,approval);cmd('a','confirm',2,{payment},now+m);cmd('a','start',3,{driverPresentMs:pickup},pickup);
+ const result=cmd('a','extend',4,{additionalMinutes:15,driverApproved:true},pickup+30*m);
+ assert.equal(result.ok,true);assert.equal(result.booking.durationMinutes,135);
+ assert.equal(db.prepare("SELECT end_ms FROM reservations WHERE id='a'").get().end_ms,pickup+150*m);
+ assert.equal(result.booking.minimum,60);
+});
+test('extension requires driver approval and rejects conflict without changing revision',t=>{
+ const {db,cmd}=fixture(t);
+ cmd('a','request',0,request);cmd('a','approve',1,approval);cmd('a','confirm',2,{payment},now+m);cmd('a','start',3,{driverPresentMs:pickup},pickup);
+ assert.equal(cmd('b','standard_reserve',0,{startMs:pickup+135*m,endMs:pickup+180*m,bufferMs:0},pickup+10*m).ok,true);
+ assert.equal(cmd('a','extend',4,{additionalMinutes:15,driverApproved:false},pickup+30*m).ok,false);
+ assert.equal(cmd('a','extend',4,{additionalMinutes:15,driverApproved:true},pickup+30*m).ok,false);
+ assert.equal(db.prepare("SELECT revision FROM booking_state WHERE id='a'").get().revision,4);
+ assert.equal(db.prepare("SELECT end_ms FROM reservations WHERE id='a'").get().end_ms,pickup+135*m);
+});
