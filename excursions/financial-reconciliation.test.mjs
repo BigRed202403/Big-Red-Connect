@@ -1,3 +1,4 @@
+import {createDriverSettlementGateway,settleThroughCoordinator} from './driver-settlement.mjs';
 import {createDriverPaymentGateway} from './driver-payment-gateway.mjs';
 import {createAdminFinanceGateway} from './admin-finance-gateway.mjs';
 import test from 'node:test';
@@ -144,4 +145,30 @@ test('driver payment gateway enforces role and booking authorization before priv
  assert.equal(reads,0);
  const res=await run('driver',true);assert.equal(res.status,200);assert.deepEqual(await res.json(),readDriverPayment(f.c.sql,'a'));
  assert.equal((await run('driver',true,'missing')).status,404);
+});
+
+test('driver settlement gateway records actual tender once and rejects stale revision',async t=>{
+ const f=fixture(t);f.standard('a','cash');
+ const env={RESERVATION_LOCK:{getByName(){return f.c}}};
+ const gateway=createDriverSettlementGateway({authenticate:async()=>({id:'operator',role:'driver',csrfVerified:true}),authorize:async()=>true,resolveReceipt:async()=>({verified:true,bookingId:'a',rideKind:'standard',reference:'cash-receipt-a',method:'cash',amountCents:1500}),settle:settleThroughCoordinator});
+ const run=revision=>gateway(new Request('https://example.test/internal/driver/settlement',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:'a',action:'record_received',expectedRevision:revision,confirmedReceived:true})}),env);
+ assert.equal((await run(2)).status,409);assert.equal(f.read().items[0].status,'balance_due');
+ const res=await run(3);assert.equal(res.status,200);assert.deepEqual(await res.json(),{ok:true,revision:4});
+ assert.equal((await run(3)).status,200);assert.equal(f.read().pageTotals.recordedReceiptsCents,1500);
+});
+test('driver settlement cannot apply unverified Square payment or spoof receipt details',async t=>{
+ const f=fixture(t);f.standard('a');f.prepare('a','balance',1500);
+ const env={RESERVATION_LOCK:{getByName(){return f.c}}};
+ const gateway=createDriverSettlementGateway({authenticate:async()=>({id:'operator',role:'driver',csrfVerified:true}),authorize:async()=>true,resolveReceipt:async()=>({verified:true,bookingId:'a',rideKind:'standard',reference:'provider-ref',method:'square',amountCents:1500}),settle:settleThroughCoordinator});
+ const run=extra=>gateway(new Request('https://example.test/internal/driver/settlement',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:'a',action:'verify_square',expectedRevision:3,...extra})}),env);
+ assert.equal((await run({amountCents:1})).status,400);assert.equal((await run({})).status,409);
+ f.verify('a','balance',1500,'provider-ref');
+ assert.equal((await run({})).status,200);assert.equal(f.read().items[0].status,'paid');
+});
+test('driver settlement requires server role, CSRF and booking authorization',async()=>{
+ const req=()=>new Request('https://example.test/internal/driver/settlement',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:'a',action:'record_received',expectedRevision:3,confirmedReceived:true})});
+ for(const [actor,allowed,status] of [[{id:'r',role:'rider',csrfVerified:true},true,403],[{id:'d',role:'driver'},true,403],[{id:'d',role:'driver',csrfVerified:true},false,404]]){
+ const gateway=createDriverSettlementGateway({authenticate:async()=>actor,authorize:async()=>allowed,resolveReceipt:async()=>{throw Error('must not resolve')},settle:async()=>{throw Error('must not settle')}});
+ assert.equal((await gateway(req(),{})).status,status);
+ }
 });
