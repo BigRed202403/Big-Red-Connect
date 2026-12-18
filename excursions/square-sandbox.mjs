@@ -1,3 +1,4 @@
+import {normalizeSquareFees} from './square-fees.mjs';
 // Server-only sandbox adapter. No live Square endpoint or browser secrets.
 const base='https://connect.squareupsandbox.com/v2';
 const nonempty=x=>typeof x==='string'&&x.trim().length>0;
@@ -19,6 +20,16 @@ export function createSquareSandbox({accessToken,locationId,apiVersion,fetcher=f
   const {payment:p}=await call('/payments/'+encodeURIComponent(paymentId));
   if(p?.id!==paymentId||p.status!=='COMPLETED'||p.location_id!==locationId||p.customer_id!==customerId||p.reference_id!==bookingReference||p.amount_money?.amount!==amountCents||p.amount_money?.currency!=='USD'||(p.refunded_money?.amount??0)!==0)throw Error('Payment not verified');
   return {reference:p.id,amountCents,verified:true,method:'square'};
+ }
+ // Fees may arrive after settlement and change following refunds. Verify original
+ // payment identity and amount without requiring refunded_money to remain zero.
+ async function readProcessingFees(paymentId,{customerId,amountCents,bookingReference}){
+  if(![paymentId,customerId,bookingReference].every(nonempty)||!Number.isSafeInteger(amountCents)||amountCents<=0)throw Error('Invalid fee request');
+  const {payment:p}=await call('/payments/'+encodeURIComponent(paymentId));
+  if(p?.id!==paymentId||p.status!=='COMPLETED'||p.location_id!==locationId||p.customer_id!==customerId||p.reference_id!==bookingReference||p.amount_money?.amount!==amountCents||p.amount_money?.currency!=='USD')throw Error('Payment not verified');
+  const feeCents=normalizeSquareFees(p);if(feeCents===null)return null;
+  const providerUpdatedMs=Date.parse(p.updated_at);if(!Number.isSafeInteger(providerUpdatedMs)||providerUpdatedMs<0)throw Error('Invalid provider timestamp');
+  return {feeCents,providerUpdatedMs};
  }
  // Caller must persist a unique immutable intent per booking and purpose.
  async function chargeSavedCard(intent){
@@ -51,5 +62,5 @@ export function createSquareSandbox({accessToken,locationId,apiVersion,fetcher=f
   if(!nonempty(refund?.id))throw Error('Refund outcome unknown; reconcile before retry');
   return readRefund(refund.id,{paymentId,amountCents});
  }
- return Object.freeze({readCard,readPayment,chargeSavedCard,createCard,readRefund,refundReservation});
+ return Object.freeze({readCard,readPayment,readProcessingFees,chargeSavedCard,createCard,readRefund,refundReservation});
 }
