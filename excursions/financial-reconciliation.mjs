@@ -1,0 +1,113 @@
+// Read-only internal financial view. The authenticated Admin gateway must authorize
+// callers before invoking it. Never publish this data via a public KV projection.
+// These are operational booking records, not bank/Square payout or accounting totals.
+const whole=x=>Number.isSafeInteger(x)&&x>=0;
+const valid=x=>typeof x==='string'&&x.trim().length>0;
+const safeAdd=(a,b)=>{const n=a+b;if(!whole(n))throw Error('Financial total overflow');return n};
+function amount(x,flags){
+ if(x===undefined||x===null)return 0;
+ if(!whole(x)){flags.add('invalid_financial_record');return 0}
+ return x;
+}
+function intent(row,prefix){
+ if(!row[prefix+'_state'])return null;
+ const data=JSON.parse(row[prefix+'_intent']);
+ return {state:row[prefix+'_state'],reference:row[prefix+'_ref'],amountCents:data.amountCents};
+}
+function summarize(row){
+ const b=JSON.parse(row.record),flags=new Set();
+ const kind=b.kind==='standard'?'standard':'excursion';
+ const tracked=kind==='excursion'||b.fareCents!==undefined;
+ const reservation=intent(row,'reservation'),balance=intent(row,'balance');
+ const paid=amount(b.paidCents,flags),refunded=amount(b.refundedCents,flags);
+ const disposition=row.disposition;
+ const failedReservation=disposition==='refund_pending';
+ let received=paid;
+ // Failed confirmation records the actual provider charge in the disposition
+ // even though no booking deposit was applied.
+ if(failedReservation){
+  const charge=amount(row.disposition_amount,flags);
+  if(paid!==0)flags.add('reservation_disposition_conflict');
+  received=Math.max(paid,charge);
+ }
+ let refundDue=amount(b.refundDueCents,flags);
+ if(failedReservation&&row.refund_state!=='completed'&&b.refundStatus!=='completed')refundDue=Math.max(refundDue,amount(row.disposition_amount,flags));
+ if(row.refund_state==='review')flags.add('refund_requires_review');
+ if(failedReservation&&!row.refund_state)flags.add('refund_queue_missing');
+ if(b.refundStatus==='pending'&&b.paymentMethod==='square'&&!row.refund_state)flags.add('refund_queue_missing');
+ if(row.refund_state==='completed'&&(b.refundStatus!=='completed'||refundDue!==0||refunded!==6000))flags.add('refund_record_mismatch');
+ if(b.refundStatus==='pending'&&b.paymentMethod!=='square')flags.add('manual_refund_review');
+ if(refunded>received)flags.add('refund_exceeds_recorded_receipts');
+ let outstanding=0,finalFare=null;
+ if(b.finalFare){
+  if(whole(b.finalFare.totalCents))finalFare=b.finalFare.totalCents;else flags.add('invalid_financial_record');
+  if(kind==='standard'&&(b.finalFare.surchargeCents!==0||finalFare!==b.fareCents))flags.add('standard_fare_mismatch');
+ }
+ if(kind==='standard'&&b.status==='completed'&&b.paymentStatus==='awaiting_payment'){
+  outstanding=amount(b.finalFare?.totalCents,flags);
+  if(outstanding===0||paid!==0)flags.add('standard_balance_mismatch');
+ }else if(kind==='excursion'&&b.status==='awaiting_balance'){
+  outstanding=amount(b.finalFare?.balanceCents,flags);
+  if(outstanding===0||finalFare===null||finalFare-paid!==outstanding)flags.add('excursion_balance_mismatch');
+ }
+ // A verified charge not yet applied is not a second collectible balance.
+ let unapplied=0;
+ for(const [purpose,p] of [['reservation',reservation],['balance',balance]]){
+  if(!p)continue;
+  const expected=purpose==='reservation'?(row.disposition_ref||b.reservationReference):b.finalPaymentReference;
+  const validAmount=amount(p.amountCents,flags);
+  if(!validAmount)flags.add('invalid_financial_record');
+  if(p.state==='prepared'||p.state==='submitted')flags.add('square_'+purpose+'_'+p.state);
+  else if(p.state==='verified'){
+   if(!valid(p.reference))flags.add('square_'+purpose+'_reference_missing');
+   if(!expected||expected!==p.reference){unapplied=safeAdd(unapplied,validAmount);flags.add('square_'+purpose+'_unapplied')}
+   else if(purpose==='reservation'&&validAmount!==6000)flags.add('square_reservation_amount_mismatch');
+   else if(purpose==='balance'&&(kind==='standard'?validAmount!==paid:validAmount!==paid-6000))flags.add('square_balance_amount_mismatch');
+  }else flags.add('unknown_square_intent_state');
+ }
+ if(kind==='standard'&&tracked&&b.paymentStatus==='paid'&&paid>0){
+  if(row.settlement_ref!==b.finalPaymentReference||row.settlement_method!==b.paymentMethod||row.settlement_amount!==paid||finalFare!==paid)flags.add('settlement_record_mismatch');
+ }
+ if(b.paymentMethod==='square'&&paid>0){
+  if(kind==='excursion'&&(!reservation||reservation.state!=='verified'||reservation.reference!==b.reservationReference))flags.add('square_reservation_verification_missing');
+  if(b.finalPaymentReference&&(!balance||balance.state!=='verified'||balance.reference!==b.finalPaymentReference))flags.add('square_balance_verification_missing');
+ }
+ if(failedReservation&&(!reservation||reservation.state!=='verified'||reservation.reference!==row.disposition_ref))flags.add('square_disposition_verification_missing');
+ const reservationDue=kind==='excursion'&&b.status==='awaiting_payment'&&received===0&&refundDue===0?6000:0;
+ let status='not_due';
+ if(!tracked)status='untracked';
+ else if(refundDue>0||row.refund_state==='pending'||row.refund_state==='review')status='refund_pending';
+ else if(b.refundStatus==='completed')status='refunded';
+ else if(outstanding>0)status='balance_due';
+ else if(reservationDue>0)status='reservation_due';
+ else if(b.status==='completed')status='paid';
+ else if(b.status==='cancelled'&&received>0)status='retained_payment';
+ else if(received>0)status='deposit_received';
+ // Review supersedes ordinary payment status. Do not offer collection actions
+ // while a provider attempt or conflicting financial record requires resolution.
+ const reviewRequired=flags.size>0;
+ return {bookingId:row.id,revision:row.revision,rideKind:kind,rideStatus:b.status,paymentMethod:b.paymentMethod??null,status:reviewRequired?'review_required':status,underlyingStatus:status,reviewRequired,issues:[...flags],finalFareCents:finalFare,recordedReceiptsCents:received,recordedRefundsCents:refunded,refundDueCents:refundDue,recordedOutstandingCents:outstanding,reservationDueCents:reservationDue,unappliedVerifiedCents:unapplied,settledMs:b.settledMs??null};
+}
+export function readFinancialPage(sql,{after='',limit=25}={}){
+ if(typeof after!=='string'||after.length>200||!Number.isSafeInteger(limit)||limit<1||limit>100)throw Error('Invalid financial page');
+ const rows=sql.exec(`SELECT b.id,b.revision,b.record,
+ s.reference AS settlement_ref,s.method AS settlement_method,s.amount_cents AS settlement_amount,
+ d.reference AS disposition_ref,d.disposition,d.amount_cents AS disposition_amount,
+ q.state AS refund_state,
+ r.state AS reservation_state,r.reference AS reservation_ref,r.intent AS reservation_intent,
+ p.state AS balance_state,p.reference AS balance_ref,p.intent AS balance_intent
+ FROM booking_state b
+ LEFT JOIN standard_payment_settlements s ON s.booking_id=b.id
+ LEFT JOIN reservation_payment_dispositions d ON d.booking_id=b.id
+ LEFT JOIN refund_queue q ON q.booking_id=b.id
+ LEFT JOIN charge_intents r ON r.booking_id=b.id AND r.purpose='reservation'
+ LEFT JOIN charge_intents p ON p.booking_id=b.id AND p.purpose='balance'
+ WHERE b.id>? ORDER BY b.id LIMIT ?`,after,limit+1).toArray();
+ const items=rows.slice(0,limit).map(summarize);
+ const pageTotals={recordedReceiptsCents:0,recordedRefundsCents:0,refundDueCents:0,recordedOutstandingCents:0,reservationDueCents:0,unappliedVerifiedCents:0,reviewCount:0};
+ for(const item of items){
+  for(const key of ['recordedReceiptsCents','recordedRefundsCents','refundDueCents','recordedOutstandingCents','reservationDueCents','unappliedVerifiedCents'])pageTotals[key]=safeAdd(pageTotals[key],item[key]);
+  if(item.reviewRequired)pageTotals.reviewCount++;
+ }
+ return {items,pageTotals,nextCursor:rows.length>limit?items.at(-1).bookingId:null};
+}
