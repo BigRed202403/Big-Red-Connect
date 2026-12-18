@@ -21,7 +21,7 @@ function summarize(row){
  const reservation=intent(row,'reservation'),balance=intent(row,'balance');
  const paid=amount(b.paidCents,flags),refunded=amount(b.refundedCents,flags);
  const disposition=row.disposition;
- const failedReservation=disposition==='refund_pending';
+ const failedReservation=['refund_pending','refunded'].includes(disposition);
  let received=paid;
  // Failed confirmation records the actual provider charge in the disposition
  // even though no booking deposit was applied.
