@@ -32,7 +32,9 @@ test('confirmation requires all gates and unexpired hold',()=>{
   for(const patch of [{driverApproved:false},{dispatchClear:false},{paymentVerified:false},{reservationPaidCents:0},{nowMs:1000},{cardAuthorization:false},{method:'cash'}]) assert.equal(confirmationEligible({...b,...patch}),false);
   for(const method of ['cashapp','venmo']) {
     assert.equal(confirmationEligible({...b,method}),false);
-    assert.equal(confirmationEligible({...b,method,establishedCustomer:true,alternateApproved:true}),true);
+    assert.equal(confirmationEligible({...b,method,establishedCustomer:true,alternateApproved:true}),false);
+    assert.equal(confirmationEligible({...b,method,establishedCustomer:true,goodPaymentStanding:true,alternateApproved:true,paymentVerified:false}),false);
+    assert.equal(confirmationEligible({...b,method,establishedCustomer:true,goodPaymentStanding:true,alternateApproved:true}),true);
   }
 });
 test('protected interval includes repositioning and buffer',()=>{
