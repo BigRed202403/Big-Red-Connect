@@ -21,6 +21,7 @@ export class BookingCoordinator extends ReservationLock {
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_commands (command_id TEXT PRIMARY KEY, payload TEXT NOT NULL, result TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_projection (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, record TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS payment_references (reference TEXT PRIMARY KEY, booking_id TEXT NOT NULL)');
+  this.sql.exec('CREATE TABLE IF NOT EXISTS standard_payment_settlements (booking_id TEXT PRIMARY KEY, reference TEXT NOT NULL UNIQUE, method TEXT NOT NULL, amount_cents INTEGER NOT NULL, settled_ms INTEGER NOT NULL, confirmed_by TEXT)');
  }
  async flushProjection(){
   if(!this.env.BOOKING_PROJECTION_KV)return {written:0,failed:0,disabled:true};
@@ -85,6 +86,49 @@ export class BookingCoordinator extends ReservationLock {
    if(!confirmed)this.enqueueRefund(bookingId,paymentReference);
    return {confirmed,refundPending:!confirmed};
   });
+ }
+ // Internal provider-verified Square settlement. Never use a browser-supplied payment flag.
+ finalizeStandardSquare({bookingId,paymentReference},now){
+  return this.storage.transactionSync(()=>{
+   const paid=this.paymentIntents.get(bookingId,'balance');
+   if(paid?.state!=='verified'||paid.reference!==paymentReference)throw Error('Verified standard ride payment required');
+   return this.#settleStandard({bookingId,reference:paid.reference,method:'square',amountCents:paid.intent.amountCents,confirmedBy:null},now);
+  });
+ }
+ // Internal authenticated tender confirmation. The caller must verify actual
+ // receipt of funds and supply the authenticated operator identity; not a rider claim.
+ // No method switching is allowed here, especially after an uncertain Square attempt.
+ recordStandardTender({bookingId,reference,method,amountCents,confirmedBy},now){
+  if(!['cash','cash_app','venmo'].includes(method)||!nonempty(confirmedBy))throw Error('Authenticated tender confirmation required');
+  return this.storage.transactionSync(()=>{
+   if(this.paymentIntents.get(bookingId,'balance')||this.paymentIntents.get(bookingId,'reservation'))throw Error('Square intent requires reconciliation');
+   return this.#settleStandard({bookingId,reference,method,amountCents,confirmedBy},now);
+  });
+ }
+ // Only called within a transaction. Persist the receipt, booking revision and
+ // projection together; a duplicate or conflicting confirmation cannot collect again.
+ #settleStandard({bookingId,reference,method,amountCents,confirmedBy},now){
+  if(!nonempty(bookingId)||!nonempty(reference)||!whole(amountCents)||amountCents===0||!whole(now))throw Error('Invalid settlement');
+  const sql=this.sql;
+  const row=sql.exec('SELECT * FROM booking_state WHERE id=?',bookingId).toArray()[0];
+  const b=row?JSON.parse(row.record):null;
+  if(b?.kind!=='standard'||b.status!=='completed'||b.paymentMethod!==method||b.fareCents!==amountCents||b.finalFare?.totalCents!==amountCents||b.finalFare?.surchargeCents!==0)throw Error('Settlement does not match completed ride fare');
+  const previous=sql.exec('SELECT * FROM standard_payment_settlements WHERE booking_id=?',bookingId).toArray()[0];
+  if(previous){
+   if(previous.reference!==reference||previous.method!==method||previous.amount_cents!==amountCents||b.paymentStatus!=='paid'||b.paidCents!==amountCents||b.finalPaymentReference!==reference)throw Error('Conflicting settlement');
+   return {ok:true,revision:row.revision,booking:b};
+  }
+  if(b.paymentStatus!=='awaiting_payment'||b.paidCents!==0)throw Error('Ride has no unsettled fare');
+  if(sql.exec('SELECT reference FROM payment_references WHERE reference=?',reference).toArray().length)throw Error('Payment reference already used');
+  const provider=sql.exec('SELECT booking_id,purpose FROM charge_intents WHERE reference=?',reference).toArray()[0];
+  if(provider&&(method!=='square'||provider.booking_id!==bookingId||provider.purpose!=='balance'))throw Error('Payment reference belongs to a Square intent');
+  const next={...b,paidCents:amountCents,paymentStatus:'paid',finalPaymentReference:reference,settledMs:now};
+  const revision=row.revision+1,record=JSON.stringify(next);
+  sql.exec('INSERT INTO payment_references VALUES (?,?)',reference,bookingId);
+  sql.exec('INSERT INTO standard_payment_settlements VALUES (?,?,?,?,?,?)',bookingId,reference,method,amountCents,now,confirmedBy);
+  sql.exec('UPDATE booking_state SET revision=?,record=? WHERE id=?',revision,record,bookingId);
+  sql.exec('INSERT INTO booking_projection VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record',bookingId,revision,record);
+  return {ok:true,revision,booking:next};
  }
  // Internal refund eligibility resolver. Square refunds only; alternate payment
  // methods require administrative review outside this adapter.
