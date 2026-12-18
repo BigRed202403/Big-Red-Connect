@@ -13,11 +13,15 @@ export async function drainRefundQueue({coordinator,service,limit=25}){
    if(!result)result=await service.submit(row.booking_id);
    else if(result.state==='PENDING'&&result.refund_ref)result=await service.reconcile(row.payment_id,result.refund_ref);
    if(result?.payment_id!==row.payment_id||result.booking_id!==row.booking_id)throw Error('Refund identity mismatch');
-   state=result.state==='COMPLETED'?'completed':result.state==='PENDING'?'pending':'review';
+   if(result.state==='COMPLETED'){
+    coordinator.completeQueuedRefund(row.booking_id,row.payment_id);
+    state='completed';
+   }else state=result.state==='PENDING'?'pending':'review';
   }catch{
    // If no request was durably submitted, retry the queue later.
    // An uncertain provider submission requires explicit reconciliation.
-   state=service.get(row.payment_id)?'review':'pending';
+   const persisted=service.get(row.payment_id);
+   state=!persisted||['COMPLETED','PENDING'].includes(persisted.state)?'pending':'review';
   }
   coordinator.storage.transactionSync(()=>{
    sql.exec("UPDATE refund_queue SET state=? WHERE booking_id=? AND payment_id=? AND state='pending'",state,row.booking_id,row.payment_id);
