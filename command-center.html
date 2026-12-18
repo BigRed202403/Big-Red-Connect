@@ -120,7 +120,7 @@ body.rider-music-open{overflow:hidden}
     <div class="control-column">
       <section class="panel">
         <div class="panel-head"><div><div class="eyebrow">Driver audio</div><h2>Big Red Audio</h2></div><div class="lang-toggle"><button class="btn small active" data-lang="en">EN</button><button class="btn small" data-lang="es">ES</button></div></div>
-        <div class="audio-grid" id="audioGrid"></div><audio id="driverAudio" preload="auto"></audio>
+        <div class="audio-grid" id="audioGrid"></div>
       </section>
 
       <section class="panel">
@@ -153,7 +153,7 @@ body.rider-music-open{overflow:hidden}
       </section>
 
       <section class="panel music-card" id="musicPanel">
-        <div class="panel-head"><div><div class="eyebrow">Rider request</div><h2>Music Request</h2></div><button class="btn small alert-toggle right" id="musicAlertToggle" aria-pressed="false" type="button">🔇 Audio Alerts Off — Tap to Enable</button></div>
+        <div class="panel-head"><div><div class="eyebrow">Rider request</div><h2>Music Request</h2></div><button class="btn small alert-toggle right" id="musicAlertToggle" aria-pressed="false" type="button">🔇 Audio Alerts Off</button><button class="btn small" id="musicAlertTest" type="button" hidden>Test tone</button></div>
         <div class="music-request"><div class="music-icon">🎵</div><div class="grow"><div class="request-title" id="musicState">Checking for rider requests…</div><div class="request-detail" id="musicDetail"></div><div class="request-actions" id="musicActions" hidden><button class="btn red small" id="musicOpenBtn" type="button">Open Shortcut</button><button class="btn ghost small" id="musicPlayingBtn" type="button">Mark Playing</button><button class="btn ghost small" id="musicDismissBtn" type="button">Dismiss</button><button class="btn ghost small" id="musicClearBtn" type="button">Clear</button></div></div></div>
         <div class="fine muted" id="musicAlertHint" style="margin-top:10px">Music-request sound is separate from all other alerts.</div>
       </section>
@@ -168,9 +168,6 @@ body.rider-music-open{overflow:hidden}
           <a class="btn quick" href="/secure-admin/driver"><strong>🛠 Full Admin</strong><span>Rollback console</span></a>
         </div>
       </section>
-
-      <!-- Finance is intentionally disabled until the protected Worker route is approved. -->
-      <section id="adminFinancePanel" class="panel admin-only" hidden style="display:none"></section>
 
       <section class="panel dispatch-panel" id="dispatchPanel">
         <div class="dispatch-head">
@@ -472,29 +469,9 @@ function applyMode(mode,{refresh=false}={}){
   }
   applyDispatchVisibility();
   applySectionCollapseStates();
-  syncAdminFinanceMode();
   if(refresh) loadBookings();
 }
 function toggleMode(){applyMode(currentMode()==='driver'?'admin':'driver',{refresh:true})}
-const ADMIN_FINANCE_ENABLED=false;
-let financeHostPromise=null;
-function syncAdminFinanceMode(){
-  if(!ADMIN_FINANCE_ENABLED)return;
-  const container=$('adminFinancePanel');
-  if(!container)return;
-  if(!financeHostPromise&&currentMode()==='admin'){
-    financeHostPromise=import('/excursions/admin-finance-host.mjs').then(({createFinanceModeController})=>{
-      const css=document.createElement('link');css.rel='stylesheet';css.href='/excursions/admin-finance-panel.css';document.head.append(css);
-      return createFinanceModeController(container,{enabled:true});
-    }).catch(()=>{financeHostPromise=null;return null});
-  }
-  if(financeHostPromise)financeHostPromise.then(host=>{
-    if(!host)return;
-    host.setMode(currentMode());
-    container.style.display=currentMode()==='admin'?'':'none';
-  });
-}
-
 
 const healthNames={status:'Status',location:'GPS service',bookings:'Dispatch',music:'Music requests',ticker:'Ticker',discover:'Discover preview'};
 function toast(message){const el=$('toast');el.textContent=message;el.classList.add('show');setTimeout(()=>el.classList.remove('show'),2200)}
@@ -607,22 +584,30 @@ function renderDispatch(){let rides=state.scope==='all'?state.bookings:state.boo
 async function loadBookings(){try{const data=await jsonFetch(`${API.bookings}/api/driver/bookings?scope=${state.scope}&t=${Date.now()}`,{},'bookings');state.bookings=Array.isArray(data)?data:[];renderDispatch();renderRideGlance()}catch{toast('Dispatch sync failed')}}
 async function updateRide(id,status){try{await jsonFetch(`${API.bookings}/api/driver/bookings/${encodeURIComponent(id)}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({status})},'bookings');toast('Ride updated');loadBookings()}catch{toast('Ride update failed')}}
 
-const ALERT_PREF='brccMusicRequestAlertEnabled',ALERT_LAST='brccMusicRequestLastAlertId',ALERT_VISUAL_LAST='brccMusicRequestLastPopupId';let alertContext=null,alertArmed=false,pendingMusicAlert=null,alertRecovery=null,alertGeneration=0;const alertNodes=new Set();
-function alertPreference(){return localStorage.getItem(ALERT_PREF)==='true'}
-function musicAudioReady(){return alertPreference()&&alertArmed&&alertContext?.state==='running'}
-function renderAlertToggle(){const on=alertPreference(),ready=musicAudioReady(),b=$('musicAlertToggle');b.setAttribute('aria-pressed',String(ready));b.textContent=ready?'🔊 Audio Alerts Active':on?'🔇 Tap to Activate Audio':'🔇 Audio Alerts Off — Tap to Enable';$('musicAlertHint').textContent=ready?'Tap to disable. New music requests will play an alert.':on?'Audio needs activation. Tap the alert button to restore sound.':'Requests remain visual only. Other system alerts are unchanged.'}
+const ALERT_VISUAL_LAST='brccMusicRequestLastPopupId',ALERT_PREF='brccOnDemandAlertEnabledV1',ALERT_LAST='brccOnDemandAlertLastIdV1';let alertPlayer=null,alertTimer=null,alertUrl=null,musicSilentSync=true;
+
+
+let alertEnabled=false;try{alertEnabled=localStorage.getItem(ALERT_PREF)==='true'}catch{}
+function alertPreference(){return alertEnabled}
+function renderAlertToggle(){const b=$('musicAlertToggle'),on=alertPreference();b.setAttribute('aria-pressed',String(on));b.textContent=on?'🔊 Audio Alerts On':'🔇 Audio Alerts Off';$('musicAlertHint').textContent=on?'On-demand tone for new requests. No audio runs while idle.':'Visual requests remain active. Tap to enable audible alerts.';$('musicAlertTest').hidden=!on}
+function stopAlert(){const p=alertPlayer,url=alertUrl;alertPlayer=null;alertUrl=null;clearTimeout(alertTimer);alertTimer=null;if(p){p.pause();p.removeAttribute('src');p.load();p.remove()}if(url)URL.revokeObjectURL(url)}
+function makeAlertWav(){const rate=16000,n=rate*.6,buf=new ArrayBuffer(44+n*2),v=new DataView(buf);const str=(o,s)=>{for(let i=0;i<s.length;i++)v.setUint8(o+i,s.charCodeAt(i))};str(0,'RIFF');v.setUint32(4,36+n*2,true);str(8,'WAVE');str(12,'fmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,rate,true);v.setUint32(28,rate*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);str(36,'data');v.setUint32(40,n*2,true);for(let i=0;i<n;i++){const t=i/rate,k=Math.floor(t/.2),u=t-k*.2,env=Math.max(0,Math.min(1,u/.015,(.17-u)/.03));v.setInt16(44+2*i,Math.round(18000*env*Math.sin(2*Math.PI*[740,988,880][k]*u)),true)}return new Blob([buf],{type:'audio/wav'})}
+function playAlert(test=false){if(!alertPreference()||document.hidden||driverAudio||alertPlayer)return false;const p=document.createElement('audio');alertPlayer=p;const clear=()=>{if(alertPlayer===p)stopAlert()};try{alertUrl=URL.createObjectURL(makeAlertWav());p.preload='none';p.src=alertUrl;let started=false;p.addEventListener('playing',()=>{if(alertPlayer!==p||document.hidden){p.pause();clear();return}started=true});p.addEventListener('pause',()=>{if(started)clear()});p.addEventListener('ended',clear);p.addEventListener('error',clear);alertTimer=setTimeout(clear,2000);p.play().catch(()=>{if(alertPlayer!==p)return;clear();$('musicAlertHint').textContent='Tone blocked by iPadOS; visual alerts remain active.';if(test)toast('Test tone unavailable')});return true}catch{clear();return false}}
+function maybeAlertMusic(item,silent){if(!item||item.status!=='PENDING'||!item.id)return;const id=String(item.id);if(localStorage.getItem(ALERT_LAST)===id)return;localStorage.setItem(ALERT_LAST,id);if(!silent&&alertPreference())playAlert()}
 function musicRequestLabel(item){return item?.kind==='specific'?(item.detail||'Specific song or artist'):(item?.choice||'Playlist request')}
 function hideMusicRequestPopup(){const popup=$('musicRequestPopup');if(!popup)return;popup.classList.remove('show');popup.setAttribute('aria-hidden','true')}
 function showMusicRequestPopup(item){const popup=$('musicRequestPopup');if(!popup)return;const specific=item?.kind==='specific';$('musicRequestPopupRequest').textContent=specific?'Specific song / artist request':(item?.choice||'Playlist request');$('musicRequestPopupDetail').textContent=specific?(item?.detail||'Request details unavailable'):'';$('musicRequestPopupOpen').textContent=specific?'Open Song Request Shortcut':'Open Playlist Shortcut';popup.classList.add('show');popup.setAttribute('aria-hidden','false')}
 function maybeShowMusicRequestPopup(item){if(!item||item.status!=='PENDING'||!item.id)return;const requestId=String(item.id);if(sessionStorage.getItem(ALERT_VISUAL_LAST)===requestId)return;sessionStorage.setItem(ALERT_VISUAL_LAST,requestId);showMusicRequestPopup(item)}
-function cancelMusicChime(){for(const n of alertNodes){try{n.g.disconnect()}catch{}try{n.o.stop()}catch{}try{n.o.disconnect()}catch{}}alertNodes.clear()}
-async function armMusicAudio(manual=false){if(!alertPreference()||document.hidden)return false;if(musicAudioReady())return true;if(alertRecovery&&!manual)return alertRecovery;const generation=++alertGeneration;const task=(async()=>{try{if(!alertContext||alertContext.state==='closed'){if(!manual)return false;alertContext=new (window.AudioContext||window.webkitAudioContext)();const ctx=alertContext;ctx.onstatechange=()=>{if(ctx!==alertContext)return;if(ctx.state!=='running')cancelMusicChime();alertArmed=alertPreference()&&ctx.state==='running';renderAlertToggle()}}const ctx=alertContext;if(ctx.state!=='running'){cancelMusicChime();await Promise.race([ctx.resume(),new Promise(resolve=>setTimeout(resolve,1500))])}if(generation!==alertGeneration)return musicAudioReady();alertArmed=alertPreference()&&ctx.state==='running';renderAlertToggle();return musicAudioReady()}catch{if(generation===alertGeneration){alertArmed=false;renderAlertToggle()}return false}})();alertRecovery=task;try{return await task}finally{if(alertRecovery===task)alertRecovery=null}}
-function recoverMusicAudio(){if(alertPreference()&&!document.hidden&&!musicAudioReady())void armMusicAudio()}
-async function setAlertPreference(){if(musicAudioReady()){localStorage.setItem(ALERT_PREF,'false');alertGeneration++;alertArmed=false;pendingMusicAlert=null;cancelMusicChime();renderAlertToggle();toast('Music request sound off');return}const previouslyEnabled=alertPreference();localStorage.setItem(ALERT_PREF,'true');renderAlertToggle();const ok=await armMusicAudio(true);if(!ok){toast('Audio unavailable — tap to retry');return}if(!previouslyEnabled&&!pendingMusicAlert)playChime();toast('Music request audio active');pollMusic()}
-function playChime(){if(!musicAudioReady()||document.hidden)return false;cancelMusicChime();try{const ctx=alertContext,now=ctx.currentTime;[740,988,880].forEach((f,i)=>{const o=ctx.createOscillator(),g=ctx.createGain(),t=now+i*.32,n={o,g};alertNodes.add(n);o.onended=()=>{alertNodes.delete(n);try{o.disconnect();g.disconnect()}catch{}};o.frequency.value=f;o.type='sine';g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(.50,t+.025);g.gain.exponentialRampToValueAtTime(.0001,t+.29);o.connect(g).connect(ctx.destination);o.start(t);o.stop(t+.30)});return true}catch{cancelMusicChime();alertArmed=false;renderAlertToggle();return false}}
-function maybeAlertMusic(item){if(!item||item.status!=='PENDING'||!item.id){pendingMusicAlert=null;return}const id=String(item.id);if(localStorage.getItem(ALERT_LAST)===id){pendingMusicAlert=null;return}if(!alertPreference()){pendingMusicAlert=null;localStorage.setItem(ALERT_LAST,id);return}if(!musicAudioReady()||!playChime()){pendingMusicAlert=item;renderAlertToggle();return}pendingMusicAlert=null;localStorage.setItem(ALERT_LAST,id)}
+
+
+
+
+function setAlertPreference(){const on=!alertPreference();alertEnabled=on;try{localStorage.setItem(ALERT_PREF,String(on))}catch{}if(!on)stopAlert();renderAlertToggle()}
+
+
 function renderMusic(){const item=state.music,has=!!item,pending=item?.status==='PENDING',specific=item?.kind==='specific';$('musicState').textContent=!item?'No rider music request waiting.':specific?`Specific song / artist • ${item.status.toLowerCase()}`:`${item.choice||'Playlist request'} • ${item.status.toLowerCase()}`;$('musicDetail').textContent=specific?(item.detail||'Request details unavailable'):'';$('musicActions').hidden=!has;$('musicOpenBtn').hidden=!pending;$('musicOpenBtn').textContent=specific?'Open Song Request Shortcut':'Open Playlist Shortcut';$('musicPlayingBtn').hidden=!pending;$('musicDismissBtn').hidden=!pending;$('musicClearBtn').hidden=!has||pending;renderRideGlance()}
-async function pollMusic(){if(document.hidden)return;recoverMusicAudio();try{const data=await jsonFetch(`${API.music}/request?t=${Date.now()}`,{},'music');const item=data.request||null;maybeShowMusicRequestPopup(item);maybeAlertMusic(item);state.music=item;renderMusic()}catch{$('musicState').textContent='Music request connection unavailable'}}
+let musicPollBusy=false;
+async function pollMusic(){if(document.hidden||musicPollBusy)return;musicPollBusy=true;try{const data=await jsonFetch(`${API.music}/request?t=${Date.now()}`,{},'music');const item=data.request||null;if(document.hidden)return;maybeShowMusicRequestPopup(item);maybeAlertMusic(item,musicSilentSync);musicSilentSync=false;state.music=item;renderMusic()}catch{$('musicState').textContent='Music request connection unavailable'}finally{musicPollBusy=false}}
 function openMusicShortcut(){const i=state.music;if(!i||i.status!=='PENDING')return;const specific=i.kind==='specific',name=specific?'Big Red Song Request':'Big Red Music',input=specific?(i.detail||''):(i.choice||'');location.href=`shortcuts://run-shortcut?name=${encodeURIComponent(name)}&input=text&text=${encodeURIComponent(input)}`}
 async function resolveMusic(status){if(!state.music)return;try{const d=await jsonFetch(`${API.music}/resolve`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:state.music.id,status})},'music');state.music=d.request||null;hideMusicRequestPopup();renderMusic();toast(`Request ${status.toLowerCase()}`)}catch{toast('Music request update failed')}}
 
@@ -730,7 +715,10 @@ function submitRiderSpecific(){
 const AUDIO={en:{welcome:'Welcome%20Aboard%202.MOV',welcomeBack:'Welcome%20Back.mov',airportWelcome:'Airport%20Welcome%20Aboard.MOV',who:'Who%20Is%20Big%20Red%20Connect.mov',why:'Why%20Choose%20Red%3F.MOV',think:'Think%20Big%20Red.MOV',save:'Save%20To%20Home%20Screen.MOV',nextStop:'Next%20Stop.mov',continueJourney:'Continue%20Journey.mov',airportArrive:'Airport%20Arrival.MOV',arrival:'Destination%20Arrival%202.MOV'},es:{welcome:'%F0%9F%87%B2%F0%9F%87%BD%201.%20Bienvenida%20%E2%80%94%20Welcome%20Aboard.mov',welcomeBack:'%F0%9F%87%B2%F0%9F%87%BD%2011.%20Bienvenidos%20de%20Nuevo%20%E2%80%94%20Welcome%20Back.mov',airportWelcome:'%F0%9F%87%B2%F0%9F%87%BD%205.%20Bienvenida%20desde%20el%20Aeropuerto%20%E2%80%94%20Airport%20Welcome%20Aboard.mov',who:'%F0%9F%87%B2%F0%9F%87%BD%2010.%20%C2%BFQuie%CC%81n%20es%20Big%20Red%3F%20%E2%80%94%20Who%20Is%20Big%20Red.mov',why:'%F0%9F%87%B2%F0%9F%87%BD%209.%20%C2%BFPor%20que%CC%81%20elegir%20Big%20Red%3F%20%E2%80%94%20Why%20Choose%20Red.mov',think:'%F0%9F%87%B2%F0%9F%87%BD%208.%20Piensa%20en%20Big%20Red%20%E2%80%94%20Think%20Big%20Red.mov',save:'%F0%9F%87%B2%F0%9F%87%BD%207.%20Guardar%20en%20la%20Pantalla%20de%20Inicio%20%E2%80%94%20Save%20to%20Home%20Screen.mov',nextStop:'%F0%9F%87%B2%F0%9F%87%BD%202.%20Pro%CC%81xima%20Parada%20%E2%80%94%20Next%20Stop.mov',continueJourney:'%F0%9F%87%B2%F0%9F%87%BD%203.%20Continuamos%20el%20Viaje%20%E2%80%94%20Continue%20Journey.mov',airportArrive:'%F0%9F%87%B2%F0%9F%87%BD%206.%20Llegada%20al%20Aeropuerto%20%E2%80%94%20Airport%20Arrival.mov',arrival:'%F0%9F%87%B2%F0%9F%87%BD%204.%20Llegada%20al%20Destino%20%E2%80%94%20Destination%20Arrival.mov'}};
 const audioButtons=[['welcome','Welcome Aboard'],['welcomeBack','Welcome Back'],['airportWelcome','Airport Welcome'],['who','Who Is Big Red?'],['why','Why Choose Red?'],['save','Save to Home'],['think','Think Big Red'],['nextStop','Next Stop'],['continueJourney','Continue Journey'],['airportArrive','Airport Arrival'],['arrival','End Ride']];
 function renderAudio(){document.querySelectorAll('[data-lang]').forEach(b=>b.classList.toggle('active',b.dataset.lang===state.audioLang));$('audioGrid').innerHTML=audioButtons.map(([k,l])=>`<button class="btn ${k==='welcome'||k==='arrival'?'red':'ghost'}" data-audio="${k}">${l}</button>`).join('')+'<button class="btn ghost" data-audio="stop">⏹ Stop</button>'}
-function playDriverAudio(key){const p=$('driverAudio');p.pause();if(key==='stop'){p.removeAttribute('src');p.load();return}p.src=AUDIO[state.audioLang]?.[key]||AUDIO.en[key];p.currentTime=0;p.play().catch(()=>toast('Tap again to play audio'))}
+let driverAudio=null;
+function clearDriverAudio(){const p=driverAudio;driverAudio=null;if(!p)return;p.pause();p.removeAttribute('src');p.remove()}
+function playDriverAudio(key){clearDriverAudio();if(key==='stop'||document.hidden)return;stopAlert();const src=AUDIO[state.audioLang]?.[key]||AUDIO.en[key];if(!src)return;const p=document.createElement('audio');driverAudio=p;p.preload='none';let started=false;const clear=()=>{if(driverAudio===p)clearDriverAudio()};p.addEventListener('playing',()=>{if(document.hidden||driverAudio!==p){p.pause();clear();return}started=true});p.addEventListener('pause',()=>{if(started)clear()});p.addEventListener('ended',clear);p.addEventListener('error',clear);p.src=src;p.play().catch(()=>{if(driverAudio===p){clear();toast('Tap again to play audio')}})}
+
 
 const LIVE_IMAGES=['Official Logo.png','1A5072F2-8604-4CAB-BC84-E15D86D8CE73.png','3673A967-4A2D-4F9C-8602-0C820D31D168.png','8F06509B-317B-45C2-89CE-B2AD1E16D054.png','Big Red Live Text Only.png','2675CB44-5C25-48F5-8185-D9B42A5D9BA1.png','2A5BF138-5AEC-4F26-80BC-BDA3D913C156.png'];let liveImageIndex=0;
 function setLiveImage(i){liveImageIndex=(i+LIVE_IMAGES.length)%LIVE_IMAGES.length;$('liveImage').src=LIVE_IMAGES[liveImageIndex]}
@@ -938,7 +926,7 @@ async function checkHealth(){await Promise.allSettled([loadStatus(),loadBookings
 function wire(){
   $('saveVehicleBtn').onclick=saveActiveVehicle;$('activeVehicleSelect').onchange=()=>{vehicleSelectionDirty=true;vehicleSelectionRevision++;};
   $('notificationBtn').onclick=enableNotifications;$('modeToggleBtn').onclick=toggleMode;$('refreshBtn').onclick=()=>location.reload();$('saveStatusBtn').onclick=saveStatus;$('trackingBtn').onclick=toggleTracking;$('dispatchRefreshBtn').onclick=loadBookings;if($('healthRefreshBtn'))$('healthRefreshBtn').onclick=checkHealth;
-  $('musicAlertToggle').onclick=setAlertPreference;$('musicOpenBtn').onclick=openMusicShortcut;$('musicPlayingBtn').onclick=()=>resolveMusic('PLAYING');$('musicDismissBtn').onclick=()=>resolveMusic('DISMISSED');$('musicClearBtn').onclick=()=>resolveMusic('CLEARED');
+  $('musicAlertToggle').onclick=setAlertPreference;$('musicAlertTest').onclick=()=>playAlert(true);$('musicOpenBtn').onclick=openMusicShortcut;$('musicPlayingBtn').onclick=()=>resolveMusic('PLAYING');$('musicDismissBtn').onclick=()=>resolveMusic('DISMISSED');$('musicClearBtn').onclick=()=>resolveMusic('CLEARED');
   $('musicRequestPopupClose').onclick=hideMusicRequestPopup;$('musicRequestPopupOpen').onclick=()=>{openMusicShortcut();hideMusicRequestPopup()};$('musicRequestPopupPlaying').onclick=()=>resolveMusic('PLAYING');$('musicRequestPopupDismiss').onclick=()=>resolveMusic('DISMISSED');$('musicRequestPopup').onclick=e=>{if(e.target===e.currentTarget)hideMusicRequestPopup()};
   $('openRiderMusicBtn').onclick=openRiderMusicOverlay;
   $('closeRiderMusicBtn').onclick=closeRiderMusicOverlay;
@@ -947,14 +935,14 @@ function wire(){
   $('riderSongInput').addEventListener('keydown',e=>{if(e.key==='Enter')submitRiderSpecific()});
   $('riderMusicOverlay').addEventListener('click',e=>{if(e.target===$('riderMusicOverlay'))closeRiderMusicOverlay()});
 
-  window.addEventListener('pageshow',()=>{renderAlertToggle();if(!document.hidden)pollMusic()});window.addEventListener('focus',recoverMusicAudio);
+  window.addEventListener('pageshow',()=>{musicSilentSync=true;renderAlertToggle();if(!document.hidden)pollMusic()});
   document.querySelectorAll('[data-open]').forEach(b=>b.onclick=()=>openDrawer(b.dataset.open));document.querySelectorAll('[data-close]').forEach(b=>b.onclick=closeDrawers);document.querySelectorAll('.drawer').forEach(d=>d.onclick=e=>{if(e.target===d)closeDrawers()});
   document.querySelectorAll('[data-scope]').forEach(b=>b.onclick=()=>{state.scope=b.dataset.scope;document.querySelectorAll('[data-scope]').forEach(x=>x.classList.toggle('active',x===b));loadBookings()});
   $('dispatchList').onchange=e=>{if(e.target.dataset.rideStatus)updateRide(e.target.dataset.rideStatus,e.target.value)};
   document.querySelectorAll('[data-lang]').forEach(b=>b.onclick=()=>{state.audioLang=b.dataset.lang;localStorage.setItem('bigRedAudioLanguage',state.audioLang);renderAudio()});$('audioGrid').onclick=e=>{const b=e.target.closest('[data-audio]');if(b)playDriverAudio(b.dataset.audio)};
   $('prevImage').onclick=()=>setLiveImage(liveImageIndex-1);$('nextImage').onclick=()=>setLiveImage(liveImageIndex+1);$('postLiveBtn').onclick=postLive;$('saveTickerBtn').onclick=saveTicker;$('sendPushBtn').onclick=sendPush;$('manualTime').addEventListener('input',()=>{state.estimate=null;$('manualEstimate').textContent='Tap Estimate Fare for the updated pickup time.'});$('estimateBtn').onclick=estimateManual;$('createRideBtn').onclick=createManual;
   $('loadDiscoverPreviewBtn').onclick=()=>$('discoverPreviewFileInput').click();$('discoverPreviewFileInput').onchange=e=>{loadSlideFiles(e.target.files||[]);e.target.value='';};if($('previewToolsToggleBtn'))$('previewToolsToggleBtn').onclick=togglePreviewTools;
-  document.addEventListener('visibilitychange',()=>{if(document.hidden){cancelMusicChime();return}if(!document.hidden){renderAlertToggle();loadBookings();pollMusic();if(slidePreview.urls.length){showSlide(slidePreview.index,{immediate:true});startSlideShow()}}});window.addEventListener('pagehide',()=>{cancelMusicChime();if(state.gpsTimer)clearInterval(state.gpsTimer)});
+  document.addEventListener('visibilitychange',()=>{if(document.hidden){musicSilentSync=true;stopAlert();clearDriverAudio();return}if(!document.hidden){renderAlertToggle();loadBookings();pollMusic();if(slidePreview.urls.length){showSlide(slidePreview.index,{immediate:true});startSlideShow()}}});window.addEventListener('pagehide',()=>{musicSilentSync=true;stopAlert();clearDriverAudio();if(state.gpsTimer)clearInterval(state.gpsTimer)});
 }
 window.addEventListener('load',async()=>{initCollapsibleSections();applyMode(localStorage.getItem(MODE_KEY)||'driver');renderHealth();renderStatus();renderAlertToggle();renderAudio();renderRideGlance();wire();renderSlideStatus();applyPreviewToolsState();applyDispatchVisibility();initAutocomplete();loadStatus();loadBookings();pollMusic();await restoreSlideDeck();setInterval(pollMusic,10000);setInterval(()=>{if(!document.hidden&&state.scope==='active')loadBookings()},60000)});
 </script>
