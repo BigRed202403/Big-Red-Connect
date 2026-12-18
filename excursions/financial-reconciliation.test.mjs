@@ -1,3 +1,5 @@
+import {createRiderReceiptGateway} from './rider-receipt-gateway.mjs';
+import {riderReceiptModel} from './rider-receipt.mjs';
 import {createStandardSettlementGateway} from './standard-settlement-gateway.mjs';
 import {createDriverSettlementGateway,settleThroughCoordinator} from './driver-settlement.mjs';
 import {createDriverPaymentGateway} from './driver-payment-gateway.mjs';
@@ -203,4 +205,23 @@ test('driver Square settlement cannot substitute an unverified provider receipt'
  assert.equal((await send()).status,409);
  f.verify('a','balance',1500,'square-receipt');
  assert.equal((await send()).status,200);assert.equal(f.read().items[0].status,'paid');
+});
+
+test('rider receipt gateway enforces ownership and returns only rider-safe receipt fields',async t=>{
+ const f=fixture(t);f.standard('a','cash');f.standard('b','square',pickup+60*m);
+ f.c.recordStandardTender({bookingId:'a',reference:'private-receipt',method:'cash',amountCents:1500,confirmedBy:'private-operator'},pickup+21*m);
+ let reads=0;const env={RESERVATION_LOCK:{getByName(){reads++;return f.c}}};
+ const gateway=createRiderReceiptGateway({authenticate:async()=>({id:'rider-a',role:'rider'}),ownsBooking:async({id})=>id==='a'});
+ const run=id=>gateway(new Request('https://example.test/internal/rider/payment?id='+id),env);
+ assert.equal((await run('b')).status,404);assert.equal(reads,0);
+ const res=await run('a');assert.equal(res.status,200);const v=await res.json();
+ assert.equal(v.receiptAvailable,true);assert.equal(v.receivedCents,1500);assert.equal(v.balanceDueCents,0);
+ assert.equal(JSON.stringify(v).includes('private-'),false);assert.equal('issues' in v,false);
+ assert.equal(riderReceiptModel(v).receipt,true);
+});
+test('rider review state suppresses uncertain amounts and never issues a paid receipt',async t=>{
+ const f=fixture(t);f.standard('a');f.prepare('a','balance',1500);
+ const res=await f.c.fetch(new Request('https://coordinator.internal/rider-payment?id=a'));
+ const v=await res.json();assert.equal(v.status,'review_required');assert.equal(v.balanceDueCents,null);assert.equal(v.receiptAvailable,false);
+ const m=riderReceiptModel(v);assert.equal(m.receipt,false);assert.deepEqual(m.rows,[]);assert.match(m.message,/do not submit another payment/);
 });
