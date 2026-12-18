@@ -1,4 +1,4 @@
-import {readFinancialPage,readDriverPayment} from './financial-reconciliation.mjs';
+import {readFinancialPage,readDriverPayment,readRiderPayment} from './financial-reconciliation.mjs';
 import {paymentQuote} from './payment-policy.mjs';
 import {ReservationPaymentAttempts} from './reservation-payment-attempt.mjs';
 import {PaymentIntents} from './payment-intents.mjs';
@@ -56,6 +56,12 @@ export class BookingCoordinator extends ReservationLock {
     if(this.env.BOOKING_PROJECTION_KV){try{await this.flushProjection()}catch{}}
     return Response.json({ok:true,revision:result.revision},{headers:{'Cache-Control':'no-store'}});
    }catch{return Response.json({error:'settlement requires review'},{status:409})}
+  }
+  if(request.method==='GET'&&new URL(request.url).pathname==='/rider-payment'){
+   try{
+    const view=readRiderPayment(this.sql,new URL(request.url).searchParams.get('id'));
+    return Response.json(view??{error:'not found'},{status:view?200:404,headers:{'Cache-Control':'no-store'}});
+   }catch{return Response.json({error:'payment view unavailable'},{status:503})}
   }
   if(request.method==='GET'&&new URL(request.url).pathname==='/driver-payment'){
    try{
