@@ -67,3 +67,23 @@ test('standard two-hour booking finished at one hour charges normal minimum',t=>
  assert.equal(result.booking.finalFare.totalCents,6000);
  assert.equal(result.booking.status,'completed');
 });
+
+test('standard rides and excursions reject conflicting protected windows in either order',t=>{
+ const {cmd}=fixture(t);
+ const window={startMs:pickup-15*m,endMs:pickup+135*m,bufferMs:15*m};
+ assert.equal(cmd('standard','standard_reserve',0,window).ok,true);
+ assert.equal(cmd('excursion','request',0,request).ok,true);
+ assert.equal(cmd('excursion','approve',1,approval).ok,false);
+ assert.equal(cmd('standard','standard_cancel',1).ok,true);
+ assert.equal(cmd('excursion','approve',1,approval).ok,true);
+ assert.equal(cmd('standard2','standard_reserve',0,window).ok,false);
+});
+test('active standard ride prevents overlapping excursion and releases after buffer',t=>{
+ const {cmd}=fixture(t);
+ assert.equal(cmd('standard','standard_reserve',0,{startMs:pickup,endMs:pickup+30*m,bufferMs:5*m}).ok,true);
+ assert.equal(cmd('standard','standard_start',1,{},pickup).ok,true);
+ assert.equal(cmd('standard','standard_cancel',2,{},pickup).ok,false);
+ assert.equal(cmd('standard','standard_finish',2,{},pickup+25*m).ok,true);
+ assert.equal(cmd('next','standard_reserve',0,{startMs:pickup+26*m,endMs:pickup+40*m,bufferMs:0},pickup+25*m).ok,false);
+ assert.equal(cmd('next','standard_reserve',0,{startMs:pickup+30*m,endMs:pickup+40*m,bufferMs:0},pickup+30*m).ok,true);
+});
