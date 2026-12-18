@@ -1,3 +1,4 @@
+import {SquareFeeLedger} from './square-fees.mjs';
 import {readFinancialPage,readDriverPayment,readRiderPayment} from './financial-reconciliation.mjs';
 import {paymentQuote} from './payment-policy.mjs';
 import {ReservationPaymentAttempts} from './reservation-payment-attempt.mjs';
@@ -17,6 +18,7 @@ export class BookingCoordinator extends ReservationLock {
   this.sql.exec('CREATE TABLE IF NOT EXISTS refund_queue (booking_id TEXT PRIMARY KEY, payment_id TEXT NOT NULL UNIQUE, state TEXT NOT NULL)');
   this.paymentAttempts=new ReservationPaymentAttempts(this.storage);
   this.paymentIntents=new PaymentIntents(this.storage);
+  this.squareFees=new SquareFeeLedger(this.storage);
   this.projectionTask=null;
   this.sql.exec('CREATE TABLE IF NOT EXISTS excursion_balance_settlements (booking_id TEXT PRIMARY KEY, reference TEXT NOT NULL UNIQUE, method TEXT NOT NULL, amount_cents INTEGER NOT NULL, settled_ms INTEGER NOT NULL, confirmed_by TEXT)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_state (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, record TEXT NOT NULL)');
