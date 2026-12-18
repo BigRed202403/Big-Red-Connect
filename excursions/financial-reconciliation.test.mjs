@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {BookingCoordinator} from './booking-coordinator.mjs';
-import {readFinancialPage} from './financial-reconciliation.mjs';
+import {readFinancialPage,readDriverPayment} from './financial-reconciliation.mjs';
 const m=60000,pickup=1000*m,now=pickup-120*m;
 function fixture(t){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
@@ -118,4 +118,16 @@ test('admin gateway reads authoritative coordinator records end to end without m
  assert.equal(res.status,200);const data=await res.json();
  assert.deepEqual(data,f.read({limit:1}));assert.equal(data.items[0].status,'balance_due');
  assert.equal(data.items[0].revision,3);assert.equal(data.pageTotals.recordedOutstandingCents,1500);
+});
+
+test('driver payment view is scoped to one booking and excludes admin and provider details',t=>{
+ const f=fixture(t);f.standard('a');f.standard('b','cash',pickup+60*m);
+ f.prepare('a','balance',1500);f.verify('a','balance',1500,'private-provider-reference');
+ const v=readDriverPayment(f.c.sql,'a');
+ assert.equal(v.bookingId,'a');assert.equal(v.status,'review_required');assert.equal(v.reviewRequired,true);
+ assert.equal(v.recordedOutstandingCents,1500);
+ for(const k of ['issues','unappliedVerifiedCents','settledMs','pageTotals'])assert.equal(k in v,false);
+ assert.equal(JSON.stringify(v).includes('private-provider-reference'),false);
+ assert.equal(readDriverPayment(f.c.sql,'missing'),null);
+ assert.throws(()=>readDriverPayment(f.c.sql,''));
 });
