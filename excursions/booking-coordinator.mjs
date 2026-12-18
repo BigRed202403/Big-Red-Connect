@@ -1,22 +1,35 @@
 import {ReservationLock} from './reservation-lock.mjs';
 import * as lifecycle from './lifecycle.mjs';
+import {projectPending} from './booking-projection.mjs';
 // Internal trusted command interface. Never forward arbitrary rider JSON here.
 // The Worker must authenticate, resolve ownership, compute routing inputs and verify payment first.
 const nonempty=x=>typeof x==='string'&&x.trim().length>0&&x.length<=200;
 const whole=n=>Number.isSafeInteger(n)&&n>=0;
 export class BookingCoordinator extends ReservationLock {
- constructor(ctx){
+ constructor(ctx,env={}){
   super(ctx);
+  this.env=env;
+  this.projectionTask=null;
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_state (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, record TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_commands (command_id TEXT PRIMARY KEY, payload TEXT NOT NULL, result TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_projection (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, record TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS payment_references (reference TEXT PRIMARY KEY, booking_id TEXT NOT NULL)');
+ }
+ async flushProjection(){
+  if(!this.env.BOOKING_PROJECTION_KV)return {written:0,failed:0,disabled:true};
+  if(this.projectionTask)return this.projectionTask;
+  this.projectionTask=projectPending(this.sql,this.env.BOOKING_PROJECTION_KV).finally(()=>{this.projectionTask=null;});
+  return this.projectionTask;
  }
  async fetch(request){
   if(request.method!=='POST')return new Response('Method not allowed',{status:405});
   let c;try{c=await request.json()}catch{return Response.json({ok:false,error:'invalid JSON'},{status:400})}
   try{
    const result=this.execute(c,Date.now());
+   if(result.ok&&this.env.BOOKING_PROJECTION_KV){
+    // A committed booking must not be reported as failed because KV is unavailable.
+    try{await this.flushProjection();}catch{}
+   }
    return Response.json(result,{status:result.ok?200:409});
   }catch{return Response.json({ok:false,error:'transaction failed'},{status:503})}
  }
