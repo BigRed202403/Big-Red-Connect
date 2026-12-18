@@ -90,7 +90,17 @@ function summarize(row){
 }
 export function readFinancialPage(sql,{after='',limit=25}={}){
  if(typeof after!=='string'||after.length>200||!Number.isSafeInteger(limit)||limit<1||limit>100)throw Error('Invalid financial page');
- const rows=sql.exec(`SELECT b.id,b.revision,b.record,
+ const rows=sql.exec(FINANCIAL_SELECT+' WHERE b.id>? ORDER BY b.id LIMIT ?',after,limit+1).toArray();
+ const items=rows.slice(0,limit).map(summarize);
+ const pageTotals={recordedReceiptsCents:0,recordedRefundsCents:0,refundDueCents:0,recordedOutstandingCents:0,reservationDueCents:0,unappliedVerifiedCents:0,reviewCount:0};
+ for(const item of items){
+  for(const key of ['recordedReceiptsCents','recordedRefundsCents','refundDueCents','recordedOutstandingCents','reservationDueCents','unappliedVerifiedCents'])pageTotals[key]=safeAdd(pageTotals[key],item[key]);
+  if(item.reviewRequired)pageTotals.reviewCount++;
+ }
+ return {items,pageTotals,nextCursor:rows.length>limit?items.at(-1).bookingId:null};
+}
+
+const FINANCIAL_SELECT=`SELECT b.id,b.revision,b.record,
  s.reference AS settlement_ref,s.method AS settlement_method,s.amount_cents AS settlement_amount,
  d.reference AS disposition_ref,d.disposition,d.amount_cents AS disposition_amount,
  q.state AS refund_state,
@@ -102,12 +112,12 @@ export function readFinancialPage(sql,{after='',limit=25}={}){
  LEFT JOIN refund_queue q ON q.booking_id=b.id
  LEFT JOIN charge_intents r ON r.booking_id=b.id AND r.purpose='reservation'
  LEFT JOIN charge_intents p ON p.booking_id=b.id AND p.purpose='balance'
- WHERE b.id>? ORDER BY b.id LIMIT ?`,after,limit+1).toArray();
- const items=rows.slice(0,limit).map(summarize);
- const pageTotals={recordedReceiptsCents:0,recordedRefundsCents:0,refundDueCents:0,recordedOutstandingCents:0,reservationDueCents:0,unappliedVerifiedCents:0,reviewCount:0};
- for(const item of items){
-  for(const key of ['recordedReceiptsCents','recordedRefundsCents','refundDueCents','recordedOutstandingCents','reservationDueCents','unappliedVerifiedCents'])pageTotals[key]=safeAdd(pageTotals[key],item[key]);
-  if(item.reviewRequired)pageTotals.reviewCount++;
- }
- return {items,pageTotals,nextCursor:rows.length>limit?items.at(-1).bookingId:null};
+`;
+// Single booking only; caller must authorize access before reading.
+export function readDriverPayment(sql,id){
+ if(!valid(id)||id.length>200)throw Error('Invalid booking');
+ const row=sql.exec(FINANCIAL_SELECT+' WHERE b.id=?',id).toArray()[0];
+ if(!row)return null;
+ const v=summarize(row);
+ return Object.fromEntries(['bookingId','revision','rideKind','rideStatus','paymentMethod','status','reviewRequired','finalFareCents','recordedReceiptsCents','recordedRefundsCents','refundDueCents','recordedOutstandingCents','reservationDueCents'].map(k=>[k,v[k]]));
 }
