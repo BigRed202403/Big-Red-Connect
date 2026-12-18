@@ -1,3 +1,4 @@
+import {paymentQuote} from './payment-policy.mjs';
 import {ReservationPaymentAttempts} from './reservation-payment-attempt.mjs';
 import {PaymentIntents} from './payment-intents.mjs';
 import {ReservationLock} from './reservation-lock.mjs';
@@ -147,12 +148,22 @@ export class BookingCoordinator extends ReservationLock {
     const {startMs,endMs,bufferMs}=input;
     if(![startMs,endMs,bufferMs].every(whole))return fail('invalid standard window');
     next={id:c.id,kind:'standard',status:'confirmed',window:{startMs,endMs},bufferMs};
+    // Optional financial terms preserve legacy dispatch-only records.
+    if(input.fareCents!==undefined){
+     if(!whole(input.fareCents)||!['square','cash','cash_app','venmo'].includes(input.paymentMethod))return fail('invalid standard fare or payment method');
+     next={...next,fareCents:input.fareCents,paymentMethod:input.paymentMethod,paymentStatus:'not_due',paidCents:0};
+    }
     lock={action:'reserve',id:c.id,startMs,endMs,bufferMs};
    }else if(old?.kind==='standard'){
     const allowed={standard_start:['confirmed','active','start'],standard_finish:['active','completed','finish'],standard_cancel:['confirmed','cancelled','cancel']};
     const rule=allowed[c.action];
     if(!rule||old.status!==rule[0])return fail('invalid standard transition');
     next={...old,status:rule[1]};
+    if(c.action==='standard_finish'&&old.fareCents!==undefined){
+     const fare=paymentQuote({rideKind:'standard',fareCents:old.fareCents});
+     next={...next,finalFare:fare,paymentStatus:fare.totalCents===0?'paid':'awaiting_payment'};
+    }
+    if(c.action==='standard_cancel'&&old.fareCents!==undefined)next.paymentStatus='not_due';
     lock={action:rule[2],id:c.id};
    }else if(c.action==='request'){
     if(old)return fail('booking exists');
