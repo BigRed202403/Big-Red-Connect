@@ -12,6 +12,7 @@ export class BookingCoordinator extends ReservationLock {
   super(ctx);
   this.env=env;
   this.sql.exec('CREATE TABLE IF NOT EXISTS reservation_payment_dispositions (reference TEXT PRIMARY KEY, booking_id TEXT NOT NULL UNIQUE, attempt_id TEXT NOT NULL, disposition TEXT NOT NULL, amount_cents INTEGER NOT NULL)');
+  this.sql.exec('CREATE TABLE IF NOT EXISTS refund_queue (booking_id TEXT PRIMARY KEY, payment_id TEXT NOT NULL UNIQUE, state TEXT NOT NULL)');
   this.paymentAttempts=new ReservationPaymentAttempts(this.storage);
   this.paymentIntents=new PaymentIntents(this.storage);
   this.projectionTask=null;
@@ -80,6 +81,7 @@ export class BookingCoordinator extends ReservationLock {
    // Reserve the payment reference so it cannot be applied to another booking.
    if(!confirmed)this.sql.exec('INSERT INTO payment_references VALUES (?,?)',paymentReference,bookingId);
    this.sql.exec('INSERT INTO reservation_payment_dispositions VALUES (?,?,?,?,?)',paymentReference,bookingId,attemptId,confirmed?'confirmed':'refund_pending',6000);
+   if(!confirmed)this.enqueueRefund(bookingId,paymentReference);
    return {confirmed,refundPending:!confirmed};
   });
  }
@@ -96,6 +98,10 @@ export class BookingCoordinator extends ReservationLock {
   const failed=disposition.disposition==='refund_pending';
   const cancelled=disposition.disposition==='confirmed'&&b.status==='cancelled'&&b.paymentMethod==='square'&&b.reservationReference===paid.reference&&b.refundDueCents===6000&&b.refundStatus==='pending';
   return failed||cancelled?{bookingId,paymentId:paid.reference,amountCents:6000,authorized:true}:null;
+ }
+ // Called only inside the transaction that creates the refund obligation.
+ enqueueRefund(bookingId,paymentId){
+  this.sql.exec("INSERT INTO refund_queue VALUES (?,?,'pending') ON CONFLICT(booking_id) DO NOTHING",bookingId,paymentId);
  }
  execute(c,now){
   if(!c||!nonempty(c.id)||!nonempty(c.commandId)||!Number.isSafeInteger(c.expectedRevision)||c.expectedRevision<0)return {ok:false,error:'invalid command'};
@@ -166,6 +172,10 @@ export class BookingCoordinator extends ReservationLock {
   const revision=c.expectedRevision+1, record=JSON.stringify(next);
   sql.exec('INSERT INTO booking_state VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record',c.id,revision,record);
   sql.exec('INSERT INTO booking_projection VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record',c.id,revision,record);
+  if(c.action==='cancel'){
+   const obligation=this.refundObligation(c.id);
+   if(obligation)this.enqueueRefund(c.id,obligation.paymentId);
+  }
   const result={ok:true,revision,booking:next};
   sql.exec('INSERT INTO booking_commands VALUES (?,?,?)',c.commandId,payload,JSON.stringify(result));
   return result;
