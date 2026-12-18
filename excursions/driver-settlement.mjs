@@ -24,9 +24,9 @@ export function createDriverSettlementGateway({authenticate,authorize,resolveRec
   try{
    if(await authorize({actor,id:body.id,env})!==true)return json({error:'not found'},404);
    const receipt=await resolveReceipt({actor,id:body.id,action:body.action,expectedRevision:body.expectedRevision,env});
-   if(!receipt||receipt.verified!==true||receipt.bookingId!==body.id||receipt.rideKind!=='standard'||!id(receipt.reference)||!Number.isSafeInteger(receipt.amountCents)||receipt.amountCents<=0||
+   if(!receipt||receipt.verified!==true||receipt.bookingId!==body.id||!['standard','excursion'].includes(receipt.rideKind)||!id(receipt.reference)||!Number.isSafeInteger(receipt.amountCents)||receipt.amountCents<=0||
      (body.action==='verify_square'?receipt.method!=='square':!['cash','cash_app','venmo'].includes(receipt.method)))return json({error:'receipt not verified'},409);
-   const result=await settle({bookingId:body.id,expectedRevision:body.expectedRevision,reference:receipt.reference,method:receipt.method,amountCents:receipt.amountCents,confirmedBy:actor.id},env);
+   const result=await settle({rideKind:receipt.rideKind,bookingId:body.id,expectedRevision:body.expectedRevision,reference:receipt.reference,method:receipt.method,amountCents:receipt.amountCents,confirmedBy:actor.id},env);
    if(result?.ok!==true||!Number.isSafeInteger(result.revision))return json({error:'settlement requires review'},409);
    return json({ok:true,revision:result.revision},200);
   }catch{return json({error:'settlement requires review'},409)}
@@ -34,7 +34,7 @@ export function createDriverSettlementGateway({authenticate,authorize,resolveRec
 }
 
 export async function settleThroughCoordinator(input,env){
- const response=await env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).fetch(new Request('https://coordinator.internal/standard-settlement',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(input)}));
+ const response=await env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).fetch(new Request('https://coordinator.internal/'+(input.rideKind==='excursion'?'excursion-settlement':'standard-settlement'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(input)}));
  if(!response.ok)throw Error('Settlement requires review');
  return response.json();
 }
