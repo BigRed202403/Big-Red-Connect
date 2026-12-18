@@ -21,10 +21,26 @@ export class BookingCoordinator extends ReservationLock {
   this.projectionTask=projectPending(this.sql,this.env.BOOKING_PROJECTION_KV).finally(()=>{this.projectionTask=null;});
   return this.projectionTask;
  }
+ async scheduleProjection(){
+  if(!this.env.BOOKING_PROJECTION_KV)return;
+  const when=Date.now()+60000;
+  const existing=await this.storage.getAlarm();
+  if(existing===null||existing>when)await this.storage.setAlarm(when);
+ }
+ async alarm(){
+  if(!this.env.BOOKING_PROJECTION_KV)return;
+  // Arm the next attempt before I/O, so a restart cannot strand the queue.
+  await this.storage.setAlarm(Date.now()+60000);
+  await this.flushProjection();
+  // A periodic alarm is intentionally retained while the projection binding
+  // is enabled; this avoids a lost wakeup during concurrent booking updates.
+ }
  async fetch(request){
   if(request.method!=='POST')return new Response('Method not allowed',{status:405});
   let c;try{c=await request.json()}catch{return Response.json({ok:false,error:'invalid JSON'},{status:400})}
   try{
+   // Ensure recovery is armed before committing any booking with projection enabled.
+   if(this.env.BOOKING_PROJECTION_KV)await this.scheduleProjection();
    const result=this.execute(c,Date.now());
    if(result.ok&&this.env.BOOKING_PROJECTION_KV){
     // A committed booking must not be reported as failed because KV is unavailable.
