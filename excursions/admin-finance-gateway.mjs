@@ -1,3 +1,4 @@
+import {DRIVER_LOCK_KEY} from './bookings-adapter.mjs';
 // Admin-only read gateway. The host Worker must supply verified session authentication.
 // The Durable Object binding is private; never expose its internal URL to browsers.
 export function createAdminFinanceGateway({authenticate}={}){
@@ -16,7 +17,7 @@ export function createAdminFinanceGateway({authenticate}={}){
     [...url.searchParams.keys()].some(k=>!['after','limit'].includes(k))||
     ['after','limit'].some(k=>url.searchParams.getAll(k).length>1))return json({error:'invalid page'},400);
   try{
-   const stub=env.BOOKING_COORDINATOR.getByName('BIG_RED');
+   const stub=env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY);
    const internal=new URL('https://coordinator.internal/finance');
    internal.searchParams.set('after',after);internal.searchParams.set('limit',raw);
    const response=await stub.fetch(new Request(internal,{method:'GET'}));
