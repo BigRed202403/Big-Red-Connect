@@ -375,3 +375,33 @@ test('standard payment write failure rolls back receipt, booking and projection'
  f.db.exec('DROP TRIGGER fail_standard');
  assert.equal(c.recordStandardTender(input,pickup+21*m).booking.paymentStatus,'paid');
 });
+
+test('verified rider creation binds immutable ownership atomically and rejects cross-account replay',t=>{
+ const {storage,db}=fixture(t),c=new BookingCoordinator({storage});
+ const command={id:'owned',commandId:'owned-create',action:'request',expectedRevision:0,input:{...request,riderId:'victim'}};
+ const owner={id:'real-rider',role:'rider'},other={id:'victim',role:'rider'};
+ assert.equal(c.executeForRider(command,owner,now).ok,true);
+ assert.equal(c.readOwnedContext('owned',owner).riderId,owner.id);
+ assert.equal(c.readOwnedContext('owned',other),null);
+ assert.equal(c.executeForRider(command,other,now).ok,false);
+ assert.equal(c.executeForRider(command,owner,now).ok,true);
+ assert.equal(c.executeForRider({...command,action:'approve',expectedRevision:1},owner,now).ok,false);
+ assert.equal(c.executeForRider({...command,id:'other',commandId:'other-create'},{id:'x',role:'admin'},now).ok,false);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM booking_rider_owners').get().n,1);
+ assert.equal(c.execute({id:'owned',commandId:'approve-owned',action:'approve',expectedRevision:1,input:approval},now).ok,true);
+ assert.equal(c.readOwnedContext('owned',owner).booking.status,'awaiting_payment');
+});
+test('legacy bookings cannot be claimed by rider identifier or matching command replay',t=>{
+ const {storage,cmd}=fixture(t),c=new BookingCoordinator({storage});
+ assert.equal(cmd('legacy','request',0,request).ok,true);
+ const actor={id:'rider',role:'rider'};
+ assert.equal(c.readOwnedContext('legacy',actor),null);
+ assert.equal(c.executeForRider({id:'legacy',commandId:'legacy-request',action:'request',expectedRevision:0,input:request},actor,now).ok,false);
+});
+test('ownership write failure rolls back booking and command',t=>{
+ const {storage,db}=fixture(t),c=new BookingCoordinator({storage});
+ db.exec("CREATE TRIGGER fail_owner BEFORE INSERT ON booking_rider_owners BEGIN SELECT RAISE(ABORT,'injected failure'); END");
+ assert.throws(()=>c.executeForRider({id:'owned',commandId:'owned-create',action:'request',expectedRevision:0,input:request},{id:'real',role:'rider'},now));
+ assert.equal(db.prepare('SELECT count(*) AS n FROM booking_state').get().n,0);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM booking_commands').get().n,0);
+});

@@ -23,6 +23,7 @@ export class BookingCoordinator extends ReservationLock {
   this.projectionTask=null;
   this.sql.exec('CREATE TABLE IF NOT EXISTS excursion_balance_settlements (booking_id TEXT PRIMARY KEY, reference TEXT NOT NULL UNIQUE, method TEXT NOT NULL, amount_cents INTEGER NOT NULL, settled_ms INTEGER NOT NULL, confirmed_by TEXT)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_state (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, record TEXT NOT NULL)');
+  this.sql.exec('CREATE TABLE IF NOT EXISTS booking_rider_owners (booking_id TEXT PRIMARY KEY, rider_id TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_commands (command_id TEXT PRIMARY KEY, payload TEXT NOT NULL, result TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_projection (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, record TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS payment_references (reference TEXT PRIMARY KEY, booking_id TEXT NOT NULL)');
@@ -245,6 +246,26 @@ export class BookingCoordinator extends ReservationLock {
    this.sql.exec("UPDATE refund_queue SET state='completed' WHERE booking_id=?",bookingId);
    return {ok:true};
   });
+ }
+ // Private only: ownership is created atomically with a new booking, never
+ // inferred from historical client claims or changed by later lifecycle commands.
+ executeForRider(c,actor,now){
+  if(actor?.role!=='rider'||!nonempty(actor.id)||actor.id.trim()!==actor.id||c?.action!=='request'||c.expectedRevision!==0||!nonempty(c.id)||!nonempty(c.commandId))return {ok:false,error:'invalid rider request'};
+  return this.storage.transactionSync(()=>{
+   const existing=this.sql.exec('SELECT rider_id FROM booking_rider_owners WHERE booking_id=?',c.id).toArray()[0];
+   const booking=this.sql.exec('SELECT id FROM booking_state WHERE id=?',c.id).toArray()[0];
+   if((booking&&!existing)||(existing&&(!booking||existing.rider_id!==actor.id)))return {ok:false,error:'booking unavailable'};
+   const result=this.commit(c,now);
+   if(result.ok&&!existing)this.sql.exec('INSERT INTO booking_rider_owners VALUES (?,?)',c.id,actor.id);
+   return result;
+  });
+ }
+ readOwnedContext(id,actor){
+  if(!nonempty(id)||actor?.role!=='rider'||!nonempty(actor.id))return null;
+  const owner=this.sql.exec('SELECT rider_id FROM booking_rider_owners WHERE booking_id=?',id).toArray()[0];
+  if(owner?.rider_id!==actor.id)return null;
+  const row=this.sql.exec('SELECT record FROM booking_state WHERE id=?',id).toArray()[0];
+  return row?{booking:JSON.parse(row.record),riderId:owner.rider_id}:null;
  }
  execute(c,now){
   if(!c||!nonempty(c.id)||!nonempty(c.commandId)||!Number.isSafeInteger(c.expectedRevision)||c.expectedRevision<0)return {ok:false,error:'invalid command'};
