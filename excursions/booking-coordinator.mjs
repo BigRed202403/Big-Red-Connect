@@ -101,7 +101,7 @@ export class BookingCoordinator extends ReservationLock {
    const previous=this.sql.exec('SELECT * FROM reservation_payment_dispositions WHERE booking_id=?',bookingId).toArray()[0];
    if(previous){
     if(previous.reference!==paymentReference||previous.attempt_id!==attemptId)fail();
-    return {confirmed:previous.disposition==='confirmed',refundPending:previous.disposition==='refund_pending'};
+    return {confirmed:previous.disposition==='confirmed',refundPending:previous.disposition==='refund_pending'&&this.sql.exec('SELECT state FROM refund_queue WHERE booking_id=?',bookingId).toArray()[0]?.state!=='completed'};
    }
    const row=this.sql.exec('SELECT * FROM booking_state WHERE id=?',bookingId).toArray()[0];
    if(!row)fail();
@@ -203,7 +203,7 @@ export class BookingCoordinator extends ReservationLock {
   const row=this.sql.exec('SELECT * FROM booking_state WHERE id=?',bookingId).toArray()[0];
   const b=row?JSON.parse(row.record):null;
   if(!b)return null;
-  const failed=disposition.disposition==='refund_pending';
+  const failed=disposition.disposition==='refund_pending'&&b.refundStatus!=='completed';
   const cancelled=disposition.disposition==='confirmed'&&b.status==='cancelled'&&b.paymentMethod==='square'&&b.reservationReference===paid.reference&&b.refundDueCents===6000&&b.refundStatus==='pending';
   return failed||cancelled?{bookingId,paymentId:paid.reference,amountCents:6000,authorized:true}:null;
  }
@@ -231,6 +231,7 @@ export class BookingCoordinator extends ReservationLock {
    const revision=row.revision+1,record=JSON.stringify(next);
    this.sql.exec('UPDATE booking_state SET revision=?,record=? WHERE id=?',revision,record,bookingId);
    this.sql.exec('INSERT INTO booking_projection VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record',bookingId,revision,record);
+   this.sql.exec("UPDATE reservation_payment_dispositions SET disposition='refunded' WHERE booking_id=? AND disposition='refund_pending'",bookingId);
    this.sql.exec("UPDATE refund_queue SET state='completed' WHERE booking_id=?",bookingId);
    return {ok:true};
   });
