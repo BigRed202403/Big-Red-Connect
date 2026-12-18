@@ -45,6 +45,17 @@ export class BookingCoordinator extends ReservationLock {
   // is enabled; this avoids a lost wakeup during concurrent booking updates.
  }
  async fetch(request){
+  // Private binding only: authenticated gateway resolves the receipt and actor.
+  if(request.method==='POST'&&new URL(request.url).pathname==='/standard-settlement'){
+   try{
+    const c=await request.json();
+    if(!whole(c.expectedRevision))throw Error('Revision required');
+    if(this.env.BOOKING_PROJECTION_KV)await this.scheduleProjection();
+    const result=c.method==='square'?this.finalizeStandardSquare({bookingId:c.bookingId,paymentReference:c.reference,expectedRevision:c.expectedRevision},Date.now()):this.recordStandardTender(c,Date.now());
+    if(this.env.BOOKING_PROJECTION_KV){try{await this.flushProjection()}catch{}}
+    return Response.json({ok:true,revision:result.revision},{headers:{'Cache-Control':'no-store'}});
+   }catch{return Response.json({error:'settlement requires review'},{status:409})}
+  }
   if(request.method==='GET'&&new URL(request.url).pathname==='/driver-payment'){
    try{
     const view=readDriverPayment(this.sql,new URL(request.url).searchParams.get('id'));
