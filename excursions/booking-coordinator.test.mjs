@@ -41,7 +41,7 @@ test('coordinator rolls back lock when booking write fails',t=>{
 });
 test('coordinator protects verified payment and tracks projection revision',t=>{
  const {db,cmd}=fixture(t);
- cmd('a','request',0,request);cmd('a','approve',1,approval);
+ cmd('a','request',0,{...request,highDemand:true});cmd('a','approve',1,approval);
  assert.equal(cmd('a','confirm',2,{payment:{...payment,verified:false}},now+m).ok,false);
  assert.equal(cmd('a','confirm',2,{payment},now+m).ok,true);
  assert.equal(cmd('a','start',3,{driverPresentMs:pickup},pickup).ok,true);
@@ -55,4 +55,15 @@ test('coordinator disallows reusing payment reference across bookings',t=>{
  cmd('a','request',0,request);cmd('a','approve',1,approval);cmd('a','confirm',2,{payment},now+m);
  cmd('b','request',0,{...request,pickupMs:pickup+180*m});cmd('b','approve',1,approval);
  assert.equal(cmd('b','confirm',2,{payment},now+m).ok,false);
+});
+
+test('standard two-hour booking finished at one hour charges normal minimum',t=>{
+ const {cmd}=fixture(t);
+ assert.equal(cmd('a','request',0,request).ok,true);
+ assert.equal(cmd('a','approve',1,approval).ok,true);
+ assert.equal(cmd('a','confirm',2,{payment},now+m).ok,true);
+ assert.equal(cmd('a','start',3,{driverPresentMs:pickup},pickup).ok,true);
+ const result=cmd('a','finish',4,{},pickup+60*m);
+ assert.equal(result.booking.finalFare.totalCents,6000);
+ assert.equal(result.booking.status,'completed');
 });
