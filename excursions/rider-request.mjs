@@ -20,6 +20,7 @@ export const riderTerms=Object.freeze([
  'A $60 electronic reservation payment is requested only after driver review and is credited toward the fare.',
  'Billing begins at scheduled pickup if the driver is present, otherwise when the driver is available, and ends at final drop-off.',
  'Traffic, queues, waiting and stops are billable. Admission and parking are the rider’s responsibility. Any applicable pickup fee is shown separately.',
+ 'Big Red Connect absorbs card processing fees; no separate card processing surcharge applies.',
  'Extensions require driver approval and dispatch availability.',
  'Cancel at least 24 hours before pickup for a full reservation refund. Later cancellations or no-shows forfeit the reservation payment. Driver cancellation receives a full refund.',
  'A no-show may be declared after 15 minutes of waiting.'
