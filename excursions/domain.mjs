@@ -42,11 +42,11 @@ export function reservationRefund({reason,scheduledMs,cancelledMs,paidCents}) {
 // All arguments below must come from authenticated server-side records, never client assertions.
 // This predicate does not replace atomic conflict checks, payment verification, or authorization.
 export function confirmationEligible({driverApproved,dispatchClear,holdExpiresMs,nowMs,
-  reservationPaidCents,paymentVerified,method,cardAuthorization,establishedCustomer,alternateApproved}) {
+  reservationPaidCents,paymentVerified,method,cardAuthorization,establishedCustomer,goodPaymentStanding,alternateApproved}) {
   if(!Number.isSafeInteger(holdExpiresMs)||!Number.isSafeInteger(nowMs)||nowMs>=holdExpiresMs) return false;
   if(driverApproved!==true||dispatchClear!==true||paymentVerified!==true||reservationPaidCents!==POLICY.reservationCents) return false;
   return method==="square" ? cardAuthorization===true :
-    ["cashapp","venmo"].includes(method)&&establishedCustomer===true&&alternateApproved===true;
+    ["cashapp","venmo"].includes(method)&&establishedCustomer===true&&goodPaymentStanding===true&&alternateApproved===true;
 }
 export function protectedWindow({pickupMs,durationMinutes,repositionMinutes,bufferMinutes}) {
   integer(pickupMs,"pickupMs"); integer(durationMinutes,"durationMinutes",1);
