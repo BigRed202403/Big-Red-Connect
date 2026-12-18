@@ -1,12 +1,16 @@
 // Read-only Admin Mode panel. Host mounts only after authenticated Admin session.
 // No credentials in URLs, no persistent browser storage, no collection/refund buttons.
 const money=n=>Number.isSafeInteger(n)&&n>=0?new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(n/100):'Unavailable';
+const feeMoney=n=>Number.isSafeInteger(n)?new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(n/100):'Unavailable';
 const labels={not_due:'Not due',untracked:'Not tracked',refund_pending:'Refund pending',refunded:'Refunded',balance_due:'Balance due',reservation_due:'Reservation due',paid:'Paid',retained_payment:'Payment retained',deposit_received:'Deposit received',review_required:'Review required'};
 const methods={square:'Square',cash:'Cash',cash_app:'Cash App',venmo:'Venmo'};
 const metrics=[['Recorded receipts','recordedReceiptsCents'],['Recorded refunds','recordedRefundsCents'],['Refunds due','refundDueCents'],['Recorded outstanding balances','recordedOutstandingCents'],['Reservations due','reservationDueCents'],['Verified payments not yet applied','unappliedVerifiedCents']];
 export function financePanelModel(page){
  if(!Array.isArray(page?.items)||page.items.length>100||!page.pageTotals||!(page.nextCursor===null||typeof page.nextCursor==='string'&&page.nextCursor.length>0&&page.nextCursor.length<=200))throw Error('Invalid financial page');
  const totals=metrics.map(([label,key])=>({label,value:money(page.pageTotals[key])}));
+ const feeCount=page.pageTotals.verifiedSquarePaymentCount,missing=page.pageTotals.missingFeeCount;
+ totals.push({label:'Known Square processing fees',value:feeCount>missing?feeMoney(page.pageTotals.knownFeeCents):feeCount===0?'$0.00':'Unavailable'});
+ totals.push({label:'Verified payments awaiting fee data',value:Number.isSafeInteger(missing)&&missing>=0?String(missing):'Unavailable'});
  const review=page.pageTotals.reviewCount;
  totals.push({label:'Records requiring review',value:Number.isSafeInteger(review)&&review>=0?String(review):'Unavailable'});
  const items=page.items.map(b=>({
@@ -17,6 +21,8 @@ export function financePanelModel(page){
   fare:money(b.finalFareCents),received:money(b.recordedReceiptsCents),refunded:money(b.recordedRefundsCents),
   refundDue:money(b.refundDueCents),outstanding:money(b.recordedOutstandingCents),reservationDue:money(b.reservationDueCents),
   unapplied:money(b.unappliedVerifiedCents),
+  fees:b.verifiedSquarePaymentCount>b.missingFeeCount?feeMoney(b.knownFeeCents):b.verifiedSquarePaymentCount===0?'Not applicable':'Unavailable',
+  missingFees:Number.isSafeInteger(b.missingFeeCount)?String(b.missingFeeCount):'Unavailable',
   issues:Array.isArray(b.issues)?b.issues.map(s=>String(s).replaceAll('_',' ')):[]
  }));
  return {totals,items,nextCursor:page.nextCursor};
@@ -37,7 +43,7 @@ export function mountAdminFinancePanel(container,{loadPage}={}){
    const model=financePanelModel(await loadPage({after:cursor,limit:25}));
    if(disposed||current!==generation)return;
    const section=base();
-   section.append(element('p','Current page only. Recorded amounts are not bank deposits or accounting revenue. Review uncertain payments before collecting.'));
+   section.append(element('p','Current page only. Recorded amounts are not bank deposits or accounting revenue. Fee totals include only provider-reported snapshots; missing fees are not zero. Review uncertain payments before collecting.'));
    const totals=element('dl',undefined,'brc-finance-totals');
    for(const t of model.totals)pair(totals,t.label,t.value);
    section.append(totals);
@@ -46,7 +52,7 @@ export function mountAdminFinancePanel(container,{loadPage}={}){
     const card=element('article',undefined,'brc-finance-record');
     card.append(element('h3',item.kind+' · '+item.id),element('p',item.status,item.reviewRequired?'brc-finance-review':''));
     const dl=element('dl');
-    for(const [label,value] of [['Payment method',item.method],['Final fare',item.fare],['Recorded receipts',item.received],['Recorded refunds',item.refunded],['Refund due',item.refundDue],['Recorded outstanding',item.outstanding],['Reservation due',item.reservationDue],['Verified unapplied',item.unapplied]])pair(dl,label,value);
+    for(const [label,value] of [['Payment method',item.method],['Final fare',item.fare],['Recorded receipts',item.received],['Recorded refunds',item.refunded],['Refund due',item.refundDue],['Recorded outstanding',item.outstanding],['Reservation due',item.reservationDue],['Verified unapplied',item.unapplied],['Known Square fees',item.fees],['Payments awaiting fee data',item.missingFees]])pair(dl,label,value);
     card.append(dl);
     if(item.reviewRequired){card.append(element('p','Review before collecting or refunding.'));const ul=element('ul');for(const issue of item.issues)ul.append(element('li',issue));card.append(ul)}
     section.append(card);
