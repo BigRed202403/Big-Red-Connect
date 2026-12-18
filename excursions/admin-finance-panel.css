@@ -1,0 +1,12 @@
+/* Scoped to Admin Mode; does not change Driver Mode or Discover. */
+.brc-admin-finance { color:inherit; display:grid; gap:1rem; min-width:0; }
+.brc-admin-finance h2,.brc-admin-finance h3,.brc-admin-finance p { margin:0; overflow-wrap:anywhere; }
+.brc-admin-finance dl { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.55rem 1rem; margin:0; }
+.brc-admin-finance dd { margin:0; text-align:right; font-variant-numeric:tabular-nums; }
+.brc-admin-finance dt { overflow-wrap:anywhere; }
+.brc-finance-totals,.brc-finance-record { border:1px solid #666; border-radius:.75rem; padding:1rem; }
+.brc-finance-record { display:grid; gap:.75rem; }
+.brc-finance-review { font-weight:700; border-inline-start:3px solid #dc2626; padding-inline-start:.5rem; }
+.brc-finance-navigation { display:flex; flex-wrap:wrap; gap:.5rem; }
+.brc-finance-navigation button { min-height:44px; flex:1 1 6rem; }
+.brc-finance-navigation button:focus-visible { outline:2px solid currentColor; outline-offset:3px; }
