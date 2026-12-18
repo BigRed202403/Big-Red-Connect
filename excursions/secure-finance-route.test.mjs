@@ -45,3 +45,37 @@ test('other protected routes still work without finance enabled',async()=>{
  assert.equal(res.status,200);assert.match(res.headers.get('content-type'),/text\/html/);
  assert.equal(calls.length,0);
 });
+
+const driverRequest=(suffix='',method='GET')=>new Request('https://example.invalid/secure-admin/driver/payment'+suffix,{method,headers:{'X-Role':'driver'}});
+function driverSetup(flag='true'){
+ const calls=[];
+ const view={bookingId:'ride-1',revision:3,rideKind:'standard',status:'balance_due',recordedOutstandingCents:1000};
+ const env={EXCURSION_FINANCE_ENABLED:flag,RESERVATION_LOCK:{getByName(name){assert.equal(name,'BIG_RED');return {fetch(r){calls.push(r);return new URL(r.url).searchParams.get('id')===view.bookingId?Response.json(view):Response.json({error:'not found'},{status:404})}}}}};
+ return {calls,env,view};
+}
+test('driver payment route rejects unauthenticated, non-owner and disabled requests',async()=>{
+ const {env,calls}=driverSetup();
+ assert.equal((await gateway.fetch(driverRequest('?id=ride-1'),env,{})).status,401);
+ assert.equal((await gateway.fetch(driverRequest('?id=ride-1'),env,other)).status,403);
+ for(const flag of ['false',true,undefined]){
+  const e={...env,EXCURSION_FINANCE_ENABLED:flag};
+  assert.equal((await gateway.fetch(driverRequest('?id=ride-1'),e,owner)).status,404);
+ }
+ assert.equal(calls.length,0);
+});
+test('driver payment is one booking only and exposes no request headers to coordinator',async()=>{
+ const {env,calls,view}=driverSetup();
+ const res=await gateway.fetch(driverRequest('?id=ride-1'),env,owner);
+ assert.equal(res.status,200);assert.equal(res.headers.get('cache-control'),'no-store');
+ assert.deepEqual(await res.json(),view);
+ assert.equal(calls.length,1);assert.equal(calls[0].url,'https://coordinator.internal/driver-payment?id=ride-1');
+ assert.equal(calls[0].method,'GET');assert.equal(calls[0].headers.get('X-Role'),null);
+ assert.equal((await gateway.fetch(driverRequest('?id=missing'),env,owner)).status,404);
+});
+test('driver payment cannot mutate balances or forward unsupported parameters',async()=>{
+ const {env,calls}=driverSetup();
+ for(const q of ['','?id=','?id=ride-1&id=ride-2','?id=ride-1&amount=100'])assert.equal((await gateway.fetch(driverRequest(q),env,owner)).status,400);
+ for(const method of ['POST','PUT','DELETE'])assert.equal((await gateway.fetch(driverRequest('?id=ride-1',method),env,owner)).status,405);
+ assert.equal(calls.length,0);
+ assert.equal((await gateway.fetch(driverRequest('?id=ride-1'),{EXCURSION_FINANCE_ENABLED:'true'},owner)).status,503);
+});
