@@ -86,3 +86,20 @@ test('owner-only host rejects cross-origin and verifies signed inbound through s
  await f.deliver(f.event(b.message));const signed=await post('/inbound/finish',proof);assert.equal(signed.status,200);assert.match(signed.headers.get('Set-Cookie'),/HttpOnly/);
  assert.equal((await post('/inbound/finish',proof)).status,401);
 });
+test('existing private fixture composition admits only configured owner test phone and keeps webhook gated',async()=>{
+ const {createInboundFixture,routeInboundFixture,routeQuoStagingIngress,INBOUND_OBJECT}=await import('./inbound-phone-staging.mjs');
+ const db=new DatabaseSync(':memory:'),sql={exec:(query,...args)=>{const rows=db.prepare(query).all(...args);return {toArray:()=>rows}}};
+ const storage={sql,transactionSync:fn=>{db.exec('BEGIN');try{const r=fn();db.exec('COMMIT');return r}catch(e){db.exec('ROLLBACK');throw e}}};
+ const env={EXCURSION_ENVIRONMENT:'staging',PHONE_FIXTURE_ENABLED:'true',PHONE_INBOUND_ENABLED:'true',PHONE_FIXTURE_ORIGIN:origin,EXCURSION_STAGING_ORIGIN:'https://staging.example.test',PHONE_INBOUND_TEST_PHONE:phone,QUO_BUSINESS_PHONE:businessPhone,EXCURSION_ADMIN_ENABLED:'true',EXCURSION_OWNER_EMAIL:'owner@example.test',EXCURSION_ACCESS_AUD:'test-aud'};
+ const f=await createInboundFixture({ctx:{storage},env,now:()=>Date.parse('2026-12-19T22:00:00Z')});
+ env.PHONE_FIXTURE_PRIVATE={getByName:n=>{assert.equal(n,INBOUND_OBJECT);return {fetch:f.fetch}}};
+ const ownerCtx={access:{aud:'test-aud',getIdentity:async()=>({email:'owner@example.test'})}};
+ const post=(path,data)=>new Request(origin+path,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(data)});
+ assert.equal((await routeInboundFixture(post('/inbound/begin',{phone}),env,{})).status,404);
+ assert.equal((await routeInboundFixture(post('/inbound/begin',{phone:other}),env,ownerCtx)).status,401);
+ const b=await (await routeInboundFixture(post('/inbound/begin',{phone}),env,ownerCtx)).json();assert.equal(b.recipient,businessPhone);
+ assert.equal(await f.acceptVerifiedMessage({phone:other,message:b.message,eventAt:Date.parse('2026-12-19T22:00:00Z')}),false);
+ assert.equal(await f.acceptVerifiedMessage({phone,message:b.message,eventAt:Date.parse('2026-12-19T22:00:00Z')}),true);
+ const result=await routeInboundFixture(post('/inbound/finish',{phone,browserToken:b.browserToken}),env,ownerCtx);assert.equal(result.status,200);
+ assert.equal((await routeQuoStagingIngress(new Request('https://staging.example.test/webhooks/quo/inbound-verification',{method:'POST'}),env)).status,404);
+});

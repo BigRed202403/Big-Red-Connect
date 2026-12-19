@@ -51,11 +51,13 @@ export class StagingRiderSessionStore extends DurableObject {
  pruneExpired(...args){return this.impl.pruneExpired(...args)}
 }
 
+import {routeQuoStagingIngress} from './inbound-phone-staging.mjs';
 const hidden=()=>Response.json({error:'not found'},{status:404,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 export default {
  async scheduled(controller,env){await dispatchScheduledAudit(env,controller.scheduledTime);await dispatchScheduledFees(env,controller.scheduledTime)},
  async fetch(request,env,ctx){
   if(env?.EXCURSION_ENVIRONMENT!=='staging')return hidden();
+  if(new URL(request.url).pathname==='/webhooks/quo/inbound-verification')return routeQuoStagingIngress(request,env);
   if(new URL(request.url).pathname.startsWith('/secure-admin/'))return handleStagingAdmin(request,env,ctx);
   if(env.EXCURSION_RIDER_ENABLED!=='true')return hidden();
   const origin=env.EXCURSION_STAGING_ORIGIN;
