@@ -21,7 +21,7 @@ test('fixture enrollment requires independent gate, real owner context, exact or
  const cookie=login.headers.get('Set-Cookie').split(';')[0];
  assert.equal((await call('session',{proof})).status,401);
  assert.equal((await call('payment',undefined,origin,cookie)).status,404);
- const preview=await call('preview',{durationMinutes:120,passengers:2},origin,cookie);assert.equal(preview.status,200);const v=await preview.json();assert.equal(v.estimatedTotalCents,12000);assert.equal(v.estimatedAfterReservationCents,6000);assert.equal(v.bookingCreated,false);assert.equal(v.paymentCreated,false);
+ const preview=await call('preview',{durationMinutes:120,passengers:2},origin,cookie);assert.equal(preview.status,200);const v=await preview.json();assert.equal(v.estimatedTotalCents,12000);assert.equal(v.estimatedAfterReservationCents,6000);assert.equal(v.bookingCreated,false);assert.equal(v.policyVersion,'2026-12-17');assert.equal(v.paymentCreated,false);
  assert.equal((await call('preview',{durationMinutes:120,passengers:2,pickupFeeCents:0},origin,cookie)).status,400);
  assert.equal((await call('preview',{durationMinutes:120,passengers:5},origin,cookie)).status,400);
  assert.equal((await call('preview',{durationMinutes:120,passengers:2},'https://evil.example',cookie)).status,403);
@@ -40,6 +40,6 @@ test('fixture page requires owner and gate, renders no credentials and valid cli
  assert.equal((await handleStagingAdmin(req(),{...env,EXCURSION_RIDER_FIXTURE_ENABLED:'false'},ctx)).status,404);
  assert.equal((await handleStagingAdmin(new Request(origin+base,{method:'POST'}),env,ctx)).status,405);
  const r=await handleStagingAdmin(req(),env,ctx);assert.equal(r.status,200);assert.equal(r.headers.get('Cache-Control'),'no-store');assert.match(r.headers.get('Content-Security-Policy'),/frame-ancestors 'none'/);
- const html=await r.text();assert.match(html,/Create test credential/);assert.match(html,/Sign out/);assert.match(html,/Calculate estimate/);assert.match(html,/id="preview-result" hidden/);assert.match(html,/Actual pickup fee and high-demand minimum require driver review/);assert.doesNotMatch(html,/owner@example|localStorage|sessionStorage/);
+ const html=await r.text();assert.match(html,/Create test credential/);assert.match(html,/Sign out/);assert.match(html,/Calculate estimate/);assert.match(html,/id="ack" disabled/);assert.match(html,/data-action="request" disabled/);assert.match(html,/acknowledged:true/);assert.match(html,/id="preview-result" hidden/);assert.match(html,/Actual pickup fee and high-demand minimum require driver review/);assert.doesNotMatch(html,/owner@example|localStorage|sessionStorage/);
  const script=html.match(/<script nonce="[^"]+">([\s\S]+)<\/script>/)[1];assert.doesNotThrow(()=>new Function(script));
 });
