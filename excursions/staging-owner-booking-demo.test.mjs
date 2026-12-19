@@ -120,3 +120,28 @@ test('guided owner workflow recommends only available actions and preserves expl
  assert.equal(nextDemoStep({status:'review_required',allowed:['create']}).action,'status');
  assert.equal(nextDemoStep({bookingStatus:'confirmed',allowed:[]}).action,'status');
 });
+
+import {runFixtureRequest,REQUEST_FIXTURE_ID,submitFixtureRequest} from './staging-rider-request.mjs';
+import {POLICY} from './domain.mjs';
+test('authenticated request creates one owned pending fixture, rejects changes and never touches existing booking or payment',async t=>{
+ const f=fixture(t);await f.run('request');const actor={role:'rider',id:'brc-owner-sandbox-rider-v1'},draft={durationMinutes:135,passengers:3,acknowledged:true,policyVersion:POLICY.version};
+ const active={...env,EXCURSION_RIDER_FIXTURE_ENABLED:'true'};
+ const run=(patch={})=>runFixtureRequest({env:active,ctx:{id:'BIG_RED'},coordinator:f.coordinator,draft,actor,now:60000000,...patch});
+ for(const patch of [{actor:{role:'rider',id:'other'}},{ctx:{id:'other'}},{env:{...active,EXCURSION_RIDER_ENABLED:'true'}},{draft:{...draft,acknowledged:false}},{draft:{...draft,pickupFeeCents:0}}])assert.throws(()=>run(patch));
+ assert.equal(run().bookingStatus,'requested');assert.equal(run({now:60001000}).status,'existing');assert.equal(run({draft:{...draft,passengers:4}}).status,'conflict');
+ assert.equal(f.db.prepare('SELECT count(*) n FROM booking_state').get().n,2);
+ assert.equal(f.coordinator.readOwnedContext(REQUEST_FIXTURE_ID,actor).booking.paidCents,0);
+ assert.equal(f.coordinator.readOwnedContext(REQUEST_FIXTURE_ID,{role:'rider',id:'other'}),null);
+ assert.equal(f.coordinator.readOwnedContext(DEMO_BOOKING_ID,actor).booking.durationMinutes,120);
+ assert.deepEqual(f.counts(),{creates:0,reads:0});
+});
+test('request HTTP adapter rejects untrusted session, pricing and missing acknowledgement before RPC',async()=>{
+ const actor={role:'rider',id:'brc-owner-sandbox-rider-v1'},draft={durationMinutes:120,passengers:2,acknowledged:true,policyVersion:POLICY.version};let calls=0;
+ const active={...env,EXCURSION_RIDER_FIXTURE_ENABLED:'true',RESERVATION_LOCK:{getByName(n){assert.equal(n,'BIG_RED');return {submitFixtureRequest(d,a){calls++;assert.deepEqual(d,draft);assert.deepEqual(a,actor);return {status:'requested',bookingStatus:'requested',durationMinutes:120,passengers:2}}}}}};
+ const req=(d,from=origin)=>new Request(origin+'/secure-admin/rider-fixture/request',{method:'POST',headers:{Origin:from,'Content-Type':'application/json'},body:JSON.stringify(d)});
+ assert.equal((await submitFixtureRequest(req(draft),null,active)).status,401);
+ assert.equal((await submitFixtureRequest(req(draft,'https://evil.example'),actor,active)).status,403);
+ assert.equal((await submitFixtureRequest(req({...draft,acknowledged:false}),actor,active)).status,400);
+ assert.equal((await submitFixtureRequest(req({...draft,bookingId:'other'}),actor,active)).status,400);
+ assert.equal(calls,0);const r=await submitFixtureRequest(req(draft),actor,active);assert.equal(r.status,200);assert.equal((await r.json()).paymentCreated,false);assert.equal(calls,1);
+});

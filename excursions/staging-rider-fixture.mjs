@@ -2,6 +2,7 @@ import {createStagingOwnerAuthenticator} from './staging-owner-auth.mjs';
 import {createStagingRiderAuth} from './staging-rider-auth.mjs';
 import {DEMO_BOOKING_ID} from './staging-owner-booking-demo.mjs';
 import {fixtureFarePreview} from './staging-rider-preview.mjs';
+import {submitFixtureRequest} from './staging-rider-request.mjs';
 import {riderFixturePage} from './staging-rider-fixture-page.mjs';
 export const riderFixturePath='/secure-admin/rider-fixture';
 export const riderFixtureEnabled=env=>env?.EXCURSION_ENVIRONMENT==='staging'&&env.EXCURSION_ADMIN_ENABLED==='true'&&env.EXCURSION_RIDER_ENABLED==='false'&&env.EXCURSION_RIDER_FIXTURE_ENABLED==='true';
@@ -11,7 +12,7 @@ const riderId='brc-owner-sandbox-rider-v1';
 // identity or booking selection, no public enrollment, no payment mutation.
 export async function handleRiderFixture(request,env,ctx,isEmptyPost){
  const u=new URL(request.url),origin=env?.EXCURSION_STAGING_ORIGIN;
- const routes={preview:'/secure-rider/preview',enroll:'/secure-admin/rider-enrollment',session:'/secure-rider/session',logout:'/secure-rider/logout',payment:'/secure-rider/payment'};
+ const routes={request:'/secure-rider/request',preview:'/secure-rider/preview',enroll:'/secure-admin/rider-enrollment',session:'/secure-rider/session',logout:'/secure-rider/logout',payment:'/secure-rider/payment'};
  const isPage=u.pathname===riderFixturePath;
  const action=u.pathname.slice(riderFixturePath.length+1);
  if(!riderFixtureEnabled(env)||!origin||!origin.startsWith('https://')||u.origin!==origin||(!isPage&&(u.search||!Object.hasOwn(routes,action)||u.pathname!==riderFixturePath+'/'+action)))return json({error:'not found'},404);
@@ -26,6 +27,7 @@ export async function handleRiderFixture(request,env,ctx,isEmptyPost){
   // Explicit private composition only. The Worker public gate stays false.
   const scopedEnv={EXCURSION_ENVIRONMENT:'staging',EXCURSION_RIDER_ENABLED:'true',RIDER_PROOFS:env.RIDER_PROOFS,RIDER_SESSIONS:env.RIDER_SESSIONS,RESERVATION_LOCK:env.RESERVATION_LOCK};
   const auth=createStagingRiderAuth({env:scopedEnv,origin,authenticateOwner,fixtureOnly:true});
+  if(action==='request')return submitFixtureRequest(request,await auth.authenticateFixture(request),env);
   if(action==='preview')return fixtureFarePreview(request,await auth.authenticateFixture(request),riderId);
   const target=new URL(routes[action],origin);
   if(action==='payment')target.searchParams.set('id',DEMO_BOOKING_ID);
