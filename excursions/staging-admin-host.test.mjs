@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {handleStagingAdmin} from './staging-admin-host.mjs';
-import {verifySquareSandboxLocation} from './staging-square-probe.mjs';
+import {verifySquareSandboxLocation,diagnoseSquareSandboxLocation} from './staging-square-probe.mjs';
 const origin='https://isolated.example',env={EXCURSION_ENVIRONMENT:'staging',EXCURSION_ADMIN_ENABLED:'true',EXCURSION_STAGING_ORIGIN:origin,EXCURSION_OWNER_EMAIL:'owner@example.test',EXCURSION_ACCESS_AUD:'stage-aud',EXCURSION_SQUARE_SANDBOX_CHECK:'true',SQUARE_SANDBOX_API_VERSION:'2026-01-22',SQUARE_SANDBOX_ACCESS_TOKEN:'fake-token',SQUARE_SANDBOX_LOCATION_ID:'location'};
 const ctx=(aud='stage-aud',identity={email:'owner@example.test'})=>({access:{aud,async getIdentity(){return identity}}});
 const request=(path='/secure-admin/staging-health',method='GET',site=origin,from=origin,body)=>new Request(site+path,{method,headers:{Origin:from,'Cf-Access-Authenticated-User-Email':'owner@example.test','Cf-Access-Jwt-Assertion':'forged','X-Role':'owner'},...(body===undefined?{}:{body})});
@@ -48,4 +48,14 @@ test('Square location check uses only read-only Sandbox URL and exact returned c
  assert.equal(calls,1);
  for(const patch of [{id:'another'},{currency:'CAD'},{status:'INACTIVE'},{capabilities:[]}])assert.equal(await verifySquareSandboxLocation(env,async()=>Response.json({location:{...location,...patch}})),false);
  assert.equal(await verifySquareSandboxLocation(env,async()=>{throw Error('secret provider error')}),false);
+});
+
+test('Square diagnostics return only allowlisted reasons, never response or credentials',async()=>{
+ for(const [status,reason] of [[401,'SQUARE_AUTH'],[403,'SQUARE_AUTH'],[404,'SQUARE_NOT_FOUND'],[429,'SQUARE_RATE_LIMIT'],[400,'SQUARE_REQUEST_REJECTED'],[500,'SQUARE_UNAVAILABLE']]){
+  const r=await diagnoseSquareSandboxLocation(env,async()=>Response.json({secret:'do-not-expose'},{status}));assert.deepEqual(r,{ok:false,reason});
+ }
+ assert.deepEqual(await diagnoseSquareSandboxLocation(env,async()=>Response.json({location:{id:'location',status:'ACTIVE',currency:'USD',capabilities:[]}})),{ok:false,reason:'LOCATION_CAPABILITY'});
+ assert.deepEqual(await diagnoseSquareSandboxLocation({...env,SQUARE_SANDBOX_ACCESS_TOKEN:''}),{ok:false,reason:'TOKEN_MISSING'});
+ const req=request('/secure-admin/square-sandbox-check','POST');
+ const result=await handleStagingAdmin(req,env,ctx(),{probe:async()=>({ok:false,reason:'private raw error'})});assert.deepEqual(await result.json(),{ok:false,environment:'sandbox',reason:'UNKNOWN'});
 });
