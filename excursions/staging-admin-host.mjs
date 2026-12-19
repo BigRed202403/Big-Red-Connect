@@ -1,6 +1,24 @@
 import {createStagingOwnerAuthenticator} from './staging-owner-auth.mjs';
 import {diagnoseSquareSandboxLocation,sandboxFailureCodes} from './staging-square-probe.mjs';
 const json=(body,status)=>Response.json(body,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'}});
+// Some HTTP runtimes represent an empty POST as a stream rather than null.
+async function isEmptyPost(request){
+ const length=request.headers.get('Content-Length');
+ if(length!==null&&length!=='0')return false;
+ if(request.body===null)return true;
+ let reader;
+ try{
+  reader=request.body.getReader();
+  // Fail closed on any payload, stream anomaly, or excessive empty chunks.
+  for(let i=0;i<4;i++){
+   const {done,value}=await reader.read();
+   if(done)return true;
+   if(!(value instanceof Uint8Array)||value.byteLength!==0)return false;
+  }
+  return false;
+ }catch{return false}
+ finally{if(reader){try{await reader.cancel()}catch{}reader.releaseLock()}}
+}
 function sandboxTestPage(enabled){
  const nonce=crypto.randomUUID();
  const html=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Big Red Connect — Square Sandbox</title><style nonce="${nonce}">body{margin:0;padding:24px;background:#111;color:#fff;font:18px/1.5 system-ui,sans-serif}main{max-width:36rem;margin:0 auto}h1{font-size:1.7rem}button{background:#ba2026;color:white;font:inherit;padding:14px 20px;border:0;border-radius:8px;width:100%;font-weight:700}button:disabled{opacity:.6}#result{min-height:3em}</style></head><body><main><h1>Square Sandbox connectivity</h1><p>Administrator verified. This read-only test does not make a payment or create a customer.</p><button id="check" type="button" ${enabled?'':'disabled'}>Test Square Sandbox</button><p id="result" role="status" aria-live="polite">${enabled?'Ready to test.':'Test disabled.'}</p></main><script nonce="${nonce}">const button=document.getElementById('check'),result=document.getElementById('result');button.addEventListener('click',async()=>{button.disabled=true;result.textContent='Checking…';try{const r=await fetch('/secure-admin/square-sandbox-check',{method:'POST',credentials:'same-origin',redirect:'error',cache:'no-store'});const data=await r.json();result.textContent=r.ok&&data.ok===true&&data.environment==='sandbox'?'PASS — Square Sandbox connected.':'FAIL — '+(r.status===503&&typeof data.reason==='string'&&/^[A-Z_]+$/.test(data.reason)?data.reason:'HTTP '+r.status)}catch{result.textContent='FAIL — Connection could not be verified.'}finally{button.disabled=false}});</script></body></html>`;
@@ -22,8 +40,8 @@ export async function handleStagingAdmin(request,env,ctx,{probe=diagnoseSquareSa
  }
  if(request.method!=='POST')return json({error:'method not allowed'},405);
  if(request.headers.get('Origin')!==origin)return json({error:'forbidden'},403);
- if(request.body!==null)return json({error:'unexpected body'},400);
  if(env.EXCURSION_SQUARE_SANDBOX_CHECK!=='true')return json({error:'not found'},404);
+ if(!await isEmptyPost(request))return json({error:'unexpected body'},400);
  try{
   const outcome=await probe(env);
   if(outcome===true||outcome?.ok===true)return json({ok:true,environment:'sandbox'},200);
