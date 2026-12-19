@@ -31,6 +31,9 @@ export class StagingRiderSessionStore extends DurableObject {
 const hidden=()=>Response.json({error:'not found'},{status:404,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 export default {
  async fetch(request,env,ctx){
+  // Temporary staging-only route diagnosis. Never log URLs, headers, identity or tokens.
+  const routeUrl=new URL(request.url);
+  console.log(JSON.stringify({event:'excursion-staging-route-check',environmentOk:env?.EXCURSION_ENVIRONMENT==='staging',adminEnabled:env?.EXCURSION_ADMIN_ENABLED==='true',expectedOriginConfigured:typeof env?.EXCURSION_STAGING_ORIGIN==='string'&&env.EXCURSION_STAGING_ORIGIN.startsWith('https://'),originMatches:routeUrl.origin===env?.EXCURSION_STAGING_ORIGIN,healthPath:routeUrl.pathname==='/secure-admin/staging-health',adminPath:routeUrl.pathname.startsWith('/secure-admin/'),rootPath:routeUrl.pathname==='/',hasQuery:!!routeUrl.search,methodGet:request.method==='GET',accessContextPresent:!!ctx?.access,audienceMatches:!!ctx?.access&&ctx.access.aud===env?.EXCURSION_ACCESS_AUD}));
   if(env?.EXCURSION_ENVIRONMENT!=='staging')return hidden();
   if(new URL(request.url).pathname.startsWith('/secure-admin/'))return handleStagingAdmin(request,env,ctx);
   if(env.EXCURSION_RIDER_ENABLED!=='true')return hidden();
