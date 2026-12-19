@@ -26,7 +26,7 @@ test('owner-only fixture denies every route, including assets, without authentic
 test('disabled, production, shared origin, cross-site, wrong host and unknown routes deny before storage',async t=>{
  const f=await fixture(t);
  for(const override of [{PHONE_FIXTURE_ENABLED:'false'},{EXCURSION_ENVIRONMENT:'production'},{EXCURSION_STAGING_ORIGIN:origin},{EXCURSION_ADMIN_ENABLED:'false'},{PHONE_FIXTURE_ORIGIN:''}])assert.equal((await f.send('/',{},access,override)).status,404);
- for(const [p,o] of [['/',{from:'https://other.example'}],['/',{site:'https://other.example'}],['/',{headers:{'Sec-Fetch-Site':'cross-site'}}],['/?x=y',{}],['/secure-admin/rider-identity-review',{}]])assert.equal((await f.send(p,o)).status,404);
+ for(const [p,o] of [['/',{from:'https://other.example'}],['/',{site:'https://other.example'}],['/',{headers:{'Sec-Fetch-Site':'cross-site'}}],['/login.js?x=y',{}],['/secure-admin/rider-identity-review',{}]])assert.equal((await f.send(p,o)).status,404);
  assert.equal(f.called(),0);
 });
 test('mobile page and assets are no-store, same-origin and have no external provider scripts',async t=>{
@@ -67,4 +67,15 @@ test('expired challenge and cookie do not authenticate; fresh fixture session re
  const r=await f.send('/verify',{body:{phone:FIXTURE_PHONE,challenge,code:FIXTURE_CODE}});assert.equal(r.status,200);
  const cookie=r.headers.get('Set-Cookie').split(';')[0];f.advance(900001);
  assert.equal((await f.send('/secure-rider/notification-identity',{cookie})).status,401);
+});
+
+test('owner-authenticated root query is discarded with a fixed redirect, never forwarded to private storage',async t=>{
+ const f=await fixture(t),query='/?test=ignored&next=https%3A%2F%2Fother.example';
+ const r=await f.send(query,{headers:{'Sec-Fetch-Site':'cross-site','Sec-Fetch-Mode':'navigate'}});
+ assert.equal(r.status,303);assert.equal(r.headers.get('Location'),'/');assert.match(r.headers.get('Cache-Control'),/no-store/);assert.equal(await r.text(),'');
+ assert.equal((await f.send(query,{},{})).status,404);
+ assert.equal((await f.send(query,{from:'https://other.example'})).status,404);
+ assert.equal((await f.send(query,{body:{}})).status,404);
+ for(const p of ['/login.js','/login.css','/begin','/verify','/logout','/secure-rider/notification-identity'])assert.equal((await f.send(p+'?test=ignored')).status,404);
+ assert.equal(f.called(),0);assert.equal((await f.send('/')).status,200);
 });
