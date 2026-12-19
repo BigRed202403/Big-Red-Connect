@@ -1,0 +1,52 @@
+{
+  "main_module": "synthetic-phone-fixture-worker.mjs",
+  "compatibility_date": "2025-01-01",
+  "bindings": [
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_ENVIRONMENT",
+      "text": "staging"
+    },
+    {
+      "type": "plain_text",
+      "name": "PHONE_FIXTURE_ENABLED",
+      "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "PHONE_FIXTURE_ORIGIN",
+      "text": ""
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_STAGING_ORIGIN",
+      "text": ""
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_ADMIN_ENABLED",
+      "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_ACCESS_AUD",
+      "text": ""
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_OWNER_EMAIL",
+      "text": ""
+    },
+    {
+      "type": "durable_object_namespace",
+      "name": "PHONE_FIXTURE_PRIVATE",
+      "class_name": "SyntheticPhoneFixture"
+    }
+  ],
+  "migrations": {
+    "new_tag": "synthetic-phone-v1",
+    "new_sqlite_classes": [
+      "SyntheticPhoneFixture"
+    ]
+  }
+}

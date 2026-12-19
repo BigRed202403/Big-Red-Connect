@@ -53,3 +53,18 @@ test('actual runtime rejects forged owner headers when Access context is absent 
  const probe=await mf.dispatchFetch(origin+'/secure-admin/square-sandbox-check',{method:'POST',headers:{Origin:origin,'Cf-Access-Authenticated-User-Email':'owner@example.test'}});
  assert.equal(probe.status,403);
 });
+
+test('separate synthetic phone Worker runtime defaults deny and requires actual Access, with no existing excursion binding',async t=>{
+ const config=JSON.parse(await readFile(new URL('./synthetic-phone-fixture-upload.json',import.meta.url),'utf8'));
+ assert.deepEqual(config.bindings.filter(b=>b.type==='durable_object_namespace').map(b=>b.name),['PHONE_FIXTURE_PRIVATE']);
+ assert.equal(config.bindings.some(b=>b.script_name||b.namespace_id||b.type==='secret_text'),false);
+ const vars=Object.fromEntries(config.bindings.filter(b=>b.type==='plain_text').map(b=>[b.name,b.text]));
+ assert.equal(vars.PHONE_FIXTURE_ENABLED,'false');
+ const make=bindings=>new Miniflare({modules:true,scriptPath:fileURLToPath(new URL('./'+config.main_module,import.meta.url)),compatibilityDate:config.compatibility_date,bindings,durableObjects:{PHONE_FIXTURE_PRIVATE:{className:'SyntheticPhoneFixture',useSQLite:true}}});
+ const disabled=make(vars),enabled=make({...vars,PHONE_FIXTURE_ENABLED:'true',PHONE_FIXTURE_ORIGIN:origin,EXCURSION_STAGING_ORIGIN:'https://other.example',EXCURSION_ADMIN_ENABLED:'true',EXCURSION_ACCESS_AUD:'mock-aud',EXCURSION_OWNER_EMAIL:'owner@example.test'});
+ t.after(async()=>{await disabled.dispose();await enabled.dispose()});
+ for(const mf of [disabled,enabled])for(const path of ['/','/login.js','/secure-rider/notification-identity','/begin','/verify','/logout']){
+  const response=await mf.dispatchFetch(origin+path,{headers:{'Cf-Access-Jwt-Assertion':'forged','Cf-Access-Authenticated-User-Email':'owner@example.test','X-Role':'owner'}});
+  assert.equal(response.status,404);
+ }
+});
