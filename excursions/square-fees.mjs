@@ -19,7 +19,10 @@ export class SquareFeeLedger{
   if(![paymentId,bookingId].every(x=>typeof x==='string'&&x.trim()&&x.length<=200)||!['reservation','balance'].includes(purpose)||!Number.isSafeInteger(providerUpdatedMs)||providerUpdatedMs<0||!Number.isSafeInteger(feeCents))throw Error('Invalid fee snapshot');
   return this.storage.transactionSync(()=>{
    const row=this.sql.exec('SELECT * FROM charge_intents WHERE booking_id=? AND purpose=?',bookingId,purpose).toArray()[0];
-   if(row?.state!=='verified'||row.reference!==paymentId)throw Error('Verified payment required');
+   const table=purpose==='reservation'?'hosted_checkout_intents':'hosted_balance_intents';
+   const hosted=this.sql.exec(`SELECT state,payment_id FROM ${table} WHERE booking_id=?`,bookingId).toArray()[0];
+   if(row&&hosted)throw Error('Conflicting payment channels');
+   if(!(row?.state==='verified'&&row.reference===paymentId)&&!(hosted?.state==='verified'&&hosted.payment_id===paymentId))throw Error('Verified payment required');
    const old=this.sql.exec('SELECT * FROM square_fee_snapshots WHERE payment_id=?',paymentId).toArray()[0];
    if(old&&(old.booking_id!==bookingId||old.purpose!==purpose))throw Error('Fee ownership conflict');
    if(old&&old.provider_updated_ms>providerUpdatedMs)return false;

@@ -13,15 +13,26 @@ export class FeeSync{
  }
  async drain(now,limit){
   const {sql}=this.c;
-  const rows=sql.exec("SELECT i.booking_id,i.purpose,COALESCE(s.failures,0) AS failures FROM charge_intents i LEFT JOIN square_fee_sync s ON s.booking_id=i.booking_id AND s.purpose=i.purpose WHERE i.state='verified' AND COALESCE(s.next_ms,0)<=? ORDER BY COALESCE(s.next_ms,0),i.booking_id,i.purpose LIMIT ?",now,limit).toArray();
+  const rows=sql.exec("SELECT i.booking_id,i.purpose,i.channel,COALESCE(s.failures,0) AS failures FROM (SELECT booking_id,purpose,state,'saved' AS channel FROM charge_intents UNION ALL SELECT booking_id,'reservation',state,'hosted' FROM hosted_checkout_intents UNION ALL SELECT booking_id,'balance',state,'hosted' FROM hosted_balance_intents) i LEFT JOIN square_fee_sync s ON s.booking_id=i.booking_id AND s.purpose=i.purpose WHERE i.state='verified' AND COALESCE(s.next_ms,0)<=? ORDER BY COALESCE(s.next_ms,0),i.booking_id,i.purpose LIMIT ?",now,limit).toArray();
   const summary={checked:0,updated:0,unchanged:0,failed:0};
   for(const row of rows){
    let failures=0,delay=3600000;
    try{
-    const updated=await refreshSquareFee({ledger:this.c.squareFees,intents:this.c.paymentIntents,square:this.square,bookingId:row.booking_id,purpose:row.purpose});
+    const saved=this.c.paymentIntents.get(row.booking_id,row.purpose);
+    const hosted=(row.purpose==='reservation'?this.c.hostedCheckout:this.c.hostedBalance).get(row.booking_id);
+    if(saved&&hosted)throw Error('Conflicting payment channels');
+    let updated,reference;
+    if(row.channel==='hosted'){
+     if(hosted?.state!=='verified')throw Error('Verified hosted payment required');
+     reference=hosted.paymentReference;
+     const fee=await this.square.readHostedProcessingFees(reference,{orderId:hosted.checkout.orderId,locationId:hosted.checkout.locationId,amountCents:hosted.intent.amountCents});
+     updated=fee!==null&&this.c.squareFees.record({paymentId:reference,bookingId:row.booking_id,purpose:row.purpose,...fee});
+    }else{
+     updated=await refreshSquareFee({ledger:this.c.squareFees,intents:this.c.paymentIntents,square:this.square,bookingId:row.booking_id,purpose:row.purpose});
+     reference=saved.reference;
+    }
     summary[updated?'updated':'unchanged']++;
-    const intent=this.c.paymentIntents.get(row.booking_id,row.purpose);
-    const snapshot=sql.exec('SELECT payment_id FROM square_fee_snapshots WHERE payment_id=?',intent.reference).toArray()[0];
+    const snapshot=sql.exec('SELECT payment_id FROM square_fee_snapshots WHERE payment_id=?',reference).toArray()[0];
     // Revisit known fees daily for adjustments, missing fees hourly.
     if(snapshot)delay=86400000;
    }catch{

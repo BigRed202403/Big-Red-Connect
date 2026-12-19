@@ -31,6 +31,16 @@ export function createSquareSandbox({accessToken,locationId,apiVersion,fetcher=f
   const providerUpdatedMs=Date.parse(p.updated_at);if(!Number.isSafeInteger(providerUpdatedMs)||providerUpdatedMs<0)throw Error('Invalid provider timestamp');
   return {feeCents,providerUpdatedMs};
  }
+ // Hosted payments have an authoritative verified order identity instead of
+ // a saved-card customer identity. Refunds do not invalidate original receipts.
+ async function readHostedProcessingFees(paymentId,{orderId,amountCents,locationId:checkoutLocation}={}){
+  if(![paymentId,orderId].every(nonempty)||checkoutLocation!==locationId||!Number.isSafeInteger(amountCents)||amountCents<=0)throw Error('Invalid hosted fee request');
+  const {payment:p}=await call('/payments/'+encodeURIComponent(paymentId));
+  if(p?.id!==paymentId||p.status!=='COMPLETED'||p.location_id!==locationId||p.order_id!==orderId||p.amount_money?.amount!==amountCents||p.amount_money?.currency!=='USD'||p.total_money?.amount!==amountCents||p.total_money?.currency!=='USD')throw Error('Hosted payment not verified');
+  const feeCents=normalizeSquareFees(p);if(feeCents===null)return null;
+  const providerUpdatedMs=Date.parse(p.updated_at);if(!Number.isSafeInteger(providerUpdatedMs)||providerUpdatedMs<0)throw Error('Invalid provider timestamp');
+  return {feeCents,providerUpdatedMs};
+ }
  // Caller must persist a unique immutable intent per booking and purpose.
  async function chargeSavedCard(intent){
   const {idempotencyKey,cardId,customerId,amountCents,bookingReference,authorized,purpose}=intent;
@@ -62,5 +72,5 @@ export function createSquareSandbox({accessToken,locationId,apiVersion,fetcher=f
   if(!nonempty(refund?.id))throw Error('Refund outcome unknown; reconcile before retry');
   return readRefund(refund.id,{paymentId,amountCents});
  }
- return Object.freeze({readCard,readPayment,readProcessingFees,chargeSavedCard,createCard,readRefund,refundReservation});
+ return Object.freeze({readCard,readPayment,readProcessingFees,readHostedProcessingFees,chargeSavedCard,createCard,readRefund,refundReservation});
 }

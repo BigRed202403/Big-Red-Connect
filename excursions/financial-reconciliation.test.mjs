@@ -314,3 +314,20 @@ test('owner reads persisted scheduled audit without triggering it or exposing cu
  assert.deepEqual(readReconciliationAudit(args),{status:'executed',...result});
  assert.deepEqual(readReconciliationAudit(args),{status:'executed',...result});
 });
+
+test('hosted fee synchronization verifies original order and preserves refunded payment fee adjustments',async t=>{
+ const f=fixture(t);const id='hosted-fee';
+ f.db.prepare("INSERT INTO hosted_checkout_intents (booking_id,booking_reference,idempotency_key,intent,state,link_id,order_id,location_id,url,payment_id) VALUES (?,?,?,?,?,?,?,?,?,?)").run(id,'ref','key',JSON.stringify({amountCents:6000}),'verified','link','order','loc','https://sandbox.square.link/u/test','payment');
+ let fee=180,stamp=now,calls=0;
+ const square=createSquareSandbox({accessToken:'test',locationId:'loc',apiVersion:'2026-01-22',fetcher:async(url,o)=>{
+  assert.equal(o.method,'GET');assert.equal(new URL(url).pathname,'/v2/payments/payment');calls++;
+  return Response.json({payment:{id:'payment',order_id:'order',location_id:'loc',status:'COMPLETED',amount_money:{amount:6000,currency:'USD'},total_money:{amount:6000,currency:'USD'},refunded_money:{amount:6000,currency:'USD'},updated_at:new Date(stamp).toISOString(),processing_fee:[{type:'INITIAL',effective_at:new Date(stamp).toISOString(),amount_money:{amount:fee,currency:'USD'}}]}});
+ }});
+ const sync=new FeeSync({coordinator:f.c,square});
+ assert.deepEqual(await sync.run({now}),{checked:1,updated:1,unchanged:0,failed:0});
+ assert.equal(f.db.prepare('SELECT fee_cents FROM square_fee_snapshots').get().fee_cents,180);
+ assert.equal((await sync.run({now:now+1})).checked,0);
+ fee=0;stamp+=86400000;assert.equal((await sync.run({now:stamp})).updated,1);
+ assert.equal(f.db.prepare('SELECT fee_cents FROM square_fee_snapshots').get().fee_cents,0);assert.equal(calls,2);
+ await assert.rejects(square.readHostedProcessingFees('payment',{orderId:'wrong',locationId:'loc',amountCents:6000}));
+});
