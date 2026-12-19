@@ -1,4 +1,4 @@
-import {handleFixtureReview,handleFixtureApproval,handleFixtureDriverPage} from './staging-rider-request.mjs';
+import {handleFixtureReview,handleFixtureApproval,handleFixtureDriverPage,handleFixtureTrip} from './staging-rider-request.mjs';
 import {createStagingOwnerAuthenticator} from './staging-owner-auth.mjs';
 import {diagnoseSquareSandboxLocation,sandboxFailureCodes} from './staging-square-probe.mjs';
 import {SMOKE_NAME,smokeEnabled} from './staging-hosted-smoke.mjs';
@@ -42,6 +42,7 @@ function hostedSmokePage(){
 }
 export async function handleStagingAdmin(request,env,ctx,{probe=diagnoseSquareSandboxLocation}={}){
  const u=new URL(request.url),origin=env?.EXCURSION_STAGING_ORIGIN;
+ if(u.pathname.startsWith('/secure-admin/excursion-trip-'))return handleFixtureTrip(request,env,ctx,createStagingOwnerAuthenticator({ctx,env}),isEmptyPost);
  if(u.pathname==='/secure-admin/excursion-request-driver')return handleFixtureDriverPage(request,env,createStagingOwnerAuthenticator({ctx,env}));
  if(u.pathname==='/secure-admin/excursion-request-approve')return handleFixtureApproval(request,env,ctx,createStagingOwnerAuthenticator({ctx,env}),isEmptyPost);
  if(u.pathname==='/secure-admin/excursion-request-review')return handleFixtureReview(request,env,ctx,createStagingOwnerAuthenticator({ctx,env}));
