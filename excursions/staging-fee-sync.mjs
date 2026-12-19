@@ -26,3 +26,14 @@ export async function dispatchScheduledFees(env,now){
  if(!feeSyncEnabled(env))return {status:'disabled'};
  return env.RESERVATION_LOCK.get(env.RESERVATION_LOCK.idFromName(DRIVER_LOCK_KEY)).runScheduledFees(now);
 }
+
+export function readFeeCheckpoint({env,ctx,coordinator,actor}={}){
+ if(!auditEnabled(env)||typeof env.EXCURSION_OWNER_EMAIL!=='string'||!env.EXCURSION_OWNER_EMAIL.trim()||actor?.role!=='owner'||actor.id!==env.EXCURSION_OWNER_EMAIL.toLowerCase()||ctx.id.toString()!==env.RESERVATION_LOCK.idFromName(DRIVER_LOCK_KEY).toString())throw Error('Unavailable');
+ if(!feeSyncEnabled(env))return {status:'disabled'};
+ const sql=coordinator.sql;
+ const exists=sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='fee_sync_checkpoint'").toArray()[0];
+ const row=exists?sql.exec('SELECT summary FROM fee_sync_checkpoint WHERE id=1').toArray()[0]:null;
+ if(!row)return {status:'awaiting_first_run'};
+ const s=JSON.parse(row.summary);
+ return {status:'executed',...Object.fromEntries(['checked','updated','unchanged','failed','checkedAtMs'].map(k=>[k,s[k]]))};
+}

@@ -97,3 +97,12 @@ test('audit checkpoint HTTP route is owner-only, read-only and gated',async()=>{
  assert.equal((await handleStagingAdmin(req('POST'),active,ctx)).status,405);
  assert.equal(calls,0);const r=await handleStagingAdmin(req(),active,ctx);assert.equal(r.status,200);assert.equal(r.headers.get('Cache-Control'),'no-store');assert.deepEqual(await r.json(),{status:'executed',scanned:2});assert.equal(calls,1);
 });
+
+test('financial automation page is read-only owner-only and distinguishes pending from zero',async()=>{
+ const p='/secure-admin/financial-automation';let calls=0;
+ const active={...env,EXCURSION_RECONCILIATION_AUDIT_ENABLED:'true',RESERVATION_LOCK:{idFromName:n=>n,get(){return {async readReconciliationAudit(){calls++;return {status:'executed',scanned:2,reviewCount:0}},async readFeeCheckpoint(){calls++;return {status:'awaiting_first_run'}}}}}};
+ const ctx={access:{aud:'test-aud',getIdentity:async()=>({email:owner.id})}};
+ assert.equal((await handleStagingAdmin(new Request(origin+p),active,{})).status,403);
+ assert.equal((await handleStagingAdmin(new Request(origin+p,{method:'POST'}),active,ctx)).status,405);assert.equal(calls,0);
+ const r=await handleStagingAdmin(new Request(origin+p),active,ctx);assert.equal(r.status,200);assert.equal(r.headers.get('Cache-Control'),'no-store');const html=await r.text();assert.match(html,/Awaiting first run/);assert.match(html,/Needs review<\/dt><dd>0/);assert.match(html,/Payments checked<\/dt><dd>—/);assert.doesNotMatch(html,/<script|owner@example/);assert.equal(calls,2);
+});
