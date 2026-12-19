@@ -8,7 +8,7 @@ const actor={role:'owner',id:'owner@example.test'},ctx={id:DRIVER_LOCK_KEY};
 const env={EXCURSION_ENVIRONMENT:'staging',EXCURSION_ADMIN_ENABLED:'true',EXCURSION_RIDER_ENABLED:'false',EXCURSION_SQUARE_BALANCE_ENABLED:'true',EXCURSION_OWNER_EMAIL:actor.id,RESERVATION_LOCK:{idFromName:n=>n}};
 function fixture(t){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
- const storage={sql:{exec(q,...args){const s=db.prepare(q);if(/^SELECT\\b/i.test(q))return {toArray:()=>s.all(...args)};s.run(...args);return {toArray:()=>[]}}},transactionSync(fn){db.exec('BEGIN IMMEDIATE');try{const r=fn();db.exec('COMMIT');return r}catch(e){db.exec('ROLLBACK');throw e}}};
+ const storage={sql:{exec(q,...args){const s=db.prepare(q);if(/^SELECT\b/i.test(q))return {toArray:()=>s.all(...args)};s.run(...args);return {toArray:()=>[]}}},transactionSync(fn){db.exec('BEGIN IMMEDIATE');try{const r=fn();db.exec('COMMIT');return r}catch(e){db.exec('ROLLBACK');throw e}}};
  const ledger=new HostedCheckoutIntents(storage,{purpose:'balance'});
  const intent={bookingId:'booking',bookingReference:'balance-reference',idempotencyKey:'balance-key',purpose:'balance',amountCents:6000,authorized:true};
  const checkout={linkId:'link',orderId:'order',locationId:'location',url:'https://sandbox.square.link/u/test'};
