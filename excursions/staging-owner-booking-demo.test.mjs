@@ -204,12 +204,19 @@ test('rider reservation requires both actors and a live hold, exact Sandbox amou
  runFixtureRequest({env:active,ctx,coordinator:f.coordinator,actor:rider,draft:{durationMinutes:120,passengers:2,acknowledged:true,policyVersion:POLICY.version},now});
  assert.equal((await run('create')).status,'review_required');
  const approved=approveFixtureRequest({env:active,ctx,coordinator:f.coordinator,actor:owner,now});
- assert.deepEqual((await run('status')).allowed,['create']);assert.deepEqual(f.counts(),{creates:0,reads:0});
+ assert.equal((await run('status')).summary,null);assert.deepEqual((await run('status')).allowed,['create']);assert.deepEqual(f.counts(),{creates:0,reads:0});
  assert.equal((await run('create')).url,'https://sandbox.square.link/u/test');
  assert.equal((await run('create')).status,'created');assert.equal(f.counts().creates,1);
  assert.equal((await run('reconcile')).status,'pending_review');
  assert.equal(f.coordinator.readOwnedContext(REQUEST_FIXTURE_ID,rider).booking.paidCents,0);
  f.pay();const confirmed=await run('reconcile');assert.equal(confirmed.status,'confirmed');assert.equal(confirmed.bookingStatus,'confirmed');assert.equal(confirmed.paidCents,6000);
+ assert.equal(confirmed.holdExpiresMs,null);
+ const before=f.counts(),status=await run('status');
+ const driver=readFixtureRequest({env:active,ctx,coordinator:f.coordinator,actor:owner,now});
+ assert.deepEqual(status.summary,{pickupMs:now+86400000,durationMinutes:120,passengers:2,estimatedTotalCents:12000,estimatedRemainingCents:6000});
+ assert.deepEqual(driver.summary,status.summary);assert.equal(driver.holdExpiresMs,null);assert.deepEqual(f.counts(),before);
+ assert.equal(f.coordinator.readOwnedContext(REQUEST_FIXTURE_ID,rider).booking.holdExpiresMs,approved.holdExpiresMs);
+ assert.doesNotMatch(JSON.stringify(status.summary),/payment|reference|Synthetic pickup|owner@example/);
  assert.equal((await run('create')).status,'review_required');assert.equal(f.counts().creates,1);
  assert.equal(approved.holdExpiresMs,now+3600000);
 });
@@ -254,4 +261,16 @@ test('unresolved prior checkout stays selected even after expiry; no fresh booki
  assert.equal(f.coordinator.readOwnedContext(REQUEST_FIXTURE_ID,rider),null);
  assert.equal((await run('create')).status,'review_required');
  f.pay();assert.equal((await run('reconcile')).status,'refund_pending');
+});
+
+test('driver summary hides historical hold only after confirmation and renders matching estimates',async()=>{
+ const active={...env,EXCURSION_RIDER_FIXTURE_ENABLED:'true'};
+ const ctx={access:{aud:'test-aud',getIdentity:async()=>({email:owner.id})}};
+ const page=await handleStagingAdmin(new Request(origin+'/secure-admin/excursion-request-driver'),active,ctx);
+ const html=await page.text(),script=html.match(/<script[^>]*>([\s\S]*?)<\/script>/)[1].replace("run(false);","return {run};");
+ const nodes=new Map(),node=id=>{if(!nodes.has(id))nodes.set(id,{hidden:false,disabled:false,textContent:'',addEventListener(){}});return nodes.get(id)};
+ let confirmed=false;const data=()=>({status:'recorded',bookingStatus:confirmed?'confirmed':'awaiting_payment',pickupMs:Date.now()+86400000,durationMinutes:120,passengers:2,paidCents:confirmed?6000:0,holdExpiresMs:confirmed?null:Date.now()+3600000,summary:confirmed?{estimatedTotalCents:12000,estimatedRemainingCents:6000}:null});
+ const ui=new Function('document','fetch',script)({getElementById:node,querySelectorAll:()=>['estimated-total','estimated-remaining','estimate-label'].map(node)},async(url,opts)=>{assert.equal(opts.method,'GET');return Response.json(data())});
+ await ui.run(false);assert.equal(node('hold-label').hidden,false);assert.equal(node('estimated-total').hidden,true);
+ confirmed=true;await ui.run(false);assert.equal(node('hold-label').hidden,true);assert.equal(node('hold').hidden,true);assert.equal(node('estimated-total').hidden,false);assert.equal(node('estimated-total').textContent,'$120.00');assert.equal(node('estimated-remaining').textContent,'$60.00');assert.equal(node('approve').disabled,true);
 });
