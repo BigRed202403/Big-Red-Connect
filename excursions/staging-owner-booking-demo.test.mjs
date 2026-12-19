@@ -1,0 +1,62 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {BookingCoordinator} from './booking-coordinator.mjs';
+import {runOwnerBookingDemo,DEMO_BOOKING_ID} from './staging-owner-booking-demo.mjs';
+import {createSquareHostedCheckout} from './square-hosted-checkout.mjs';
+import {handleStagingAdmin} from './staging-admin-host.mjs';
+const owner={role:'owner',id:'owner@example.test'},origin='https://staging.example';
+const env={EXCURSION_ENVIRONMENT:'staging',EXCURSION_RIDER_ENABLED:'false',EXCURSION_ADMIN_ENABLED:'true',EXCURSION_OWNER_BOOKING_TEST_ENABLED:'true',EXCURSION_SQUARE_BOOKING_ENABLED:'true',EXCURSION_OWNER_EMAIL:owner.id,EXCURSION_ACCESS_AUD:'test-aud',EXCURSION_STAGING_ORIGIN:origin,RESERVATION_LOCK:{idFromName:n=>n}};
+function fixture(t){
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ const storage={sql:{exec(q,...args){const s=db.prepare(q);if(/^SELECT\b/i.test(q))return {toArray:()=>s.all(...args)};s.run(...args);return {toArray:()=>[]}}},transactionSync(fn){db.exec('BEGIN IMMEDIATE');try{const r=fn();db.exec('COMMIT');return r}catch(e){db.exec('ROLLBACK');throw e}}};
+ const coordinator=new BookingCoordinator({storage});let time=60000000,creates=0,reads=0,order,receipt;
+ const fetcher=async(url,o)=>{
+  assert.equal(new URL(url).origin,'https://connect.squareupsandbox.com');const path=new URL(url).pathname;
+  if(path==='/v2/online-checkout/payment-links'&&o.method==='POST'){
+   creates++;const v=JSON.parse(o.body);assert.equal(v.order.line_items[0].base_price_money.amount,6000);
+   order={id:'order',reference_id:v.order.reference_id,location_id:'loc',total_money:{amount:6000,currency:'USD'},state:'OPEN'};
+   return Response.json({payment_link:{id:'link',order_id:'order',url:'https://sandbox.square.link/u/test'}});
+  }
+  if(path==='/v2/online-checkout/payment-links/link'&&o.method==='DELETE'){order={...order,state:'CANCELED'};return Response.json({id:'link',cancelled_order_id:'order'})}
+  assert.equal(o.method,'GET');reads++;
+  if(path==='/v2/orders/order')return Response.json({order});if(path==='/v2/payments/payment')return Response.json({payment:receipt});throw Error('Unexpected request');
+ };
+ const square=createSquareHostedCheckout({accessToken:'test-token',locationId:'loc',apiVersion:'2026-01-22',fetcher});
+ const run=(action,patch={})=>runOwnerBookingDemo({env,ctx:{id:'BIG_RED'},actor:owner,coordinator,action,now:()=>time,square,...patch});
+ return {db,coordinator,run,setTime:x=>{time=x},counts:()=>({creates,reads}),pay(){order={...order,state:'COMPLETED',tenders:[{payment_id:'payment',amount_money:{amount:6000,currency:'USD'}}]};receipt={id:'payment',order_id:'order',location_id:'loc',status:'COMPLETED',amount_money:{amount:6000,currency:'USD'},total_money:{amount:6000,currency:'USD'}}}};
+}
+test('fixed synthetic owner booking lifecycle runs real coordinator + verified adapter',async t=>{
+ const f=fixture(t);
+ assert.deepEqual((await f.run('status')).allowed,['request']);assert.deepEqual(f.counts(),{creates:0,reads:0});
+ assert.equal((await f.run('create')).status,'review_required');
+ assert.equal((await f.run('request')).bookingStatus,'requested');assert.equal((await f.run('request')).status,'existing');
+ assert.equal(f.db.prepare('SELECT count(*) n FROM booking_state').get().n,1);
+ assert.equal((await f.run('approve')).bookingStatus,'awaiting_payment');
+ assert.equal((await f.run('create')).url,'https://sandbox.square.link/u/test');
+ await f.run('create');assert.equal(f.counts().creates,1);
+ assert.equal((await f.run('reconcile')).bookingStatus,'awaiting_payment');
+ f.pay();const confirmed=await f.run('reconcile');assert.equal(confirmed.bookingStatus,'confirmed');assert.equal(confirmed.paidCents,6000);assert.equal(confirmed.checkoutStatus,'verified');
+ assert.equal(f.db.prepare('SELECT state FROM reservations WHERE id=?').get(DEMO_BOOKING_ID).state,'confirmed');
+ assert.equal((await f.run('reconcile')).status,'confirmed');
+ assert.equal(f.db.prepare('SELECT count(*) n FROM reservation_payment_dispositions').get().n,1);
+ assert.doesNotMatch(JSON.stringify(confirmed),/test-token|owner@example|Synthetic pickup|paymentReference|orderId/);
+});
+test('expired/cancelled fixture cannot return checkout and unpaid link can be closed',async t=>{
+ const f=fixture(t);await f.run('request');const approved=await f.run('approve');await f.run('create');f.setTime(approved.holdExpiresMs+1);
+ assert.equal((await f.run('status')).bookingStatus,'hold_expired');assert.equal((await f.run('create')).status,'review_required');
+ assert.equal((await f.run('expire')).bookingStatus,'expired');assert.equal((await f.run('close')).status,'cancelled_no_tender');assert.equal(f.counts().creates,1);
+});
+test('fixture rejects forged actor, wrong coordinator and disabled gates',async t=>{
+ const f=fixture(t);
+ for(const patch of [{actor:{role:'owner',id:'different@example.test'}},{ctx:{id:'smoke'}},{env:{...env,EXCURSION_RIDER_ENABLED:'true'}},{env:{...env,EXCURSION_ENVIRONMENT:'production'}},{env:{...env,EXCURSION_OWNER_BOOKING_TEST_ENABLED:'false'}},{env:{...env,EXCURSION_SQUARE_BOOKING_ENABLED:'false'}},{action:'arbitrary'}])await assert.rejects(f.run('request',patch));
+ assert.equal(f.db.prepare('SELECT count(*) n FROM booking_state').get().n,0);assert.deepEqual(f.counts(),{creates:0,reads:0});
+});
+test('owner HTTP page validates exact authority and empty same-origin actions, never takes customer fields',async()=>{
+ const p='/secure-admin/excursion-booking-test';let calls=0;const active={...env,RESERVATION_LOCK:{idFromName:n=>n,get(id){assert.equal(id,'BIG_RED');return {async runOwnerBookingDemo(action,actor){calls++;assert.equal(action,'status');assert.deepEqual(actor,owner);return {status:'ready'}}}}}};
+ const ctx={access:{aud:'test-aud',getIdentity:async()=>({email:owner.id})}};
+ const req=(path,method='GET',from=origin,body)=>new Request(origin+path,{method,headers:{Origin:from},...(body===undefined?{}:{body})});
+ const page=await handleStagingAdmin(req(p),active,ctx);assert.equal(page.status,200);const html=await page.text();assert.match(html,/Create synthetic booking/);assert.match(page.headers.get('Content-Security-Policy'),/frame-ancestors 'none'/);assert.equal(page.headers.get('Cache-Control'),'no-store');assert.doesNotMatch(html,/owner@example.test/);assert.doesNotThrow(()=>new Function(html.match(/<script[^>]*>([\s\S]*?)<\/script>/)[1]));assert.equal(calls,0);
+ for(const [r,e,c,status] of [[req(p),active,{},403],[req(p),{...active,EXCURSION_OWNER_BOOKING_TEST_ENABLED:'false'},ctx,404],[req(p+'/status','GET'),active,ctx,405],[req(p+'/status?id=x','POST'),active,ctx,404],[req(p+'/status','POST','https://evil.example'),active,ctx,403],[req(p+'/status','POST',origin,'{"bookingId":"anything"}'),active,ctx,400],[req(p+'/unknown','POST'),active,ctx,404]])assert.equal((await handleStagingAdmin(r,e,c)).status,status);
+ assert.equal(calls,0);assert.equal((await handleStagingAdmin(req(p+'/status','POST'),active,ctx)).status,200);assert.equal(calls,1);
+});
