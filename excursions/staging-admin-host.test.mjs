@@ -15,12 +15,20 @@ test('staging admin denies disabled, production, cross-host and unrecognized rou
  for(const e of [{...env,EXCURSION_ENVIRONMENT:'production'},{...env,EXCURSION_ADMIN_ENABLED:'false'}])assert.equal((await handleStagingAdmin(request(),e,ctx())).status,404);
  assert.equal((await handleStagingAdmin(request('/secure-admin/staging-health','GET','https://evil.example'),env,ctx())).status,404);
  assert.equal((await handleStagingAdmin(request('/secure-admin/rider-enrollment','POST'),env,ctx())).status,404);
- assert.equal((await handleStagingAdmin(request('/secure-admin/staging-health?token=x'),env,ctx())).status,404);
+ assert.equal((await handleStagingAdmin(request('/secure-admin/staging-health?token=x','POST'),env,ctx())).status,404);
+});
+test('health GET ignores query parameters without granting or reflecting authority',async()=>{
+ const p='/secure-admin/staging-health?cf_access_test=opaque&token=x&role=owner';
+ for(const context of [{},ctx('live-aud'),ctx('stage-aud',{email:'other@example.test'})])assert.equal((await handleStagingAdmin(request(p),env,context)).status,403);
+ const res=await handleStagingAdmin(request(p),env,ctx());assert.equal(res.status,200);assert.deepEqual(await res.json(),{ok:true,environment:'staging',ownerAuthenticated:true,squareProbeEnabled:true});
+ assert.equal(res.headers.get('Cache-Control'),'no-store');assert.equal(res.headers.get('Referrer-Policy'),'no-referrer');
+ assert.equal((await handleStagingAdmin(request(p,'GET','https://evil.example'),env,ctx())).status,404);
+ assert.equal((await handleStagingAdmin(request(p),{...env,EXCURSION_ADMIN_ENABLED:'false'},ctx())).status,404);
 });
 test('Square probe requires owner, explicit gate, same origin and empty POST without credential disclosure',async()=>{
  let calls=0;const probe=async()=>{calls++;return true};
  const p='/secure-admin/square-sandbox-check';
- for(const [req,e,context,status] of [[request(p,'GET'),env,ctx(),405],[request(p,'POST',origin,'https://wrong.example'),env,ctx(),403],[request(p,'POST',origin,origin,'{}'),env,ctx(),400],[request(p,'POST'),{...env,EXCURSION_SQUARE_SANDBOX_CHECK:'false'},ctx(),404],[request(p,'POST'),env,{},403]])assert.equal((await handleStagingAdmin(req,e,context,{probe})).status,status);
+ for(const [req,e,context,status] of [[request(p+'?token=x','POST'),env,ctx(),404],[request(p,'GET'),env,ctx(),405],[request(p,'POST',origin,'https://wrong.example'),env,ctx(),403],[request(p,'POST',origin,origin,'{}'),env,ctx(),400],[request(p,'POST'),{...env,EXCURSION_SQUARE_SANDBOX_CHECK:'false'},ctx(),404],[request(p,'POST'),env,{},403]])assert.equal((await handleStagingAdmin(req,e,context,{probe})).status,status);
  assert.equal(calls,0);
  const res=await handleStagingAdmin(request(p,'POST'),env,ctx(),{probe});assert.equal(res.status,200);assert.deepEqual(await res.json(),{ok:true,environment:'sandbox'});assert.equal(calls,1);
 });
