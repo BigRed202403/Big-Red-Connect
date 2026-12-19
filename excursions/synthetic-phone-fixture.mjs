@@ -22,14 +22,14 @@ export function fixtureOrigin(env){
   return origin;
  }catch{return null}
 }
-export function eligibleRequest(req,env){
+export function eligibleRequest(req,env,allowRootQuery=false){
  const origin=fixtureOrigin(env),u=new URL(req.url),site=req.headers.get('Sec-Fetch-Site'),from=req.headers.get('Origin');
- return !!origin&&u.origin===origin&&!u.search&&paths.has(u.pathname)&&(site!=='cross-site'||(req.method==='GET'&&u.pathname==='/'&&req.headers.get('Sec-Fetch-Mode')==='navigate'))&&(from===null||from===origin);
+ return !!origin&&u.origin===origin&&(!u.search||(allowRootQuery&&req.method==='GET'&&u.pathname==='/'))&&paths.has(u.pathname)&&(site!=='cross-site'||(req.method==='GET'&&u.pathname==='/'&&req.headers.get('Sec-Fetch-Mode')==='navigate'))&&(from===null||from===origin);
 }
 // All public entry points, including assets and logout, require actual Access context.
 export async function routeSyntheticPhoneFixture(req,env,ctx){
  const hidden=()=>json({error:'not found'},404);
- if(!eligibleRequest(req,env)){
+ if(!eligibleRequest(req,env,true)){
   const origin=fixtureOrigin(env),u=new URL(req.url);
   console.warn('phone-fixture: eligibility',!origin?'configuration':u.origin!==origin?'origin':u.search?'query':!paths.has(u.pathname)?'path':'navigation');
   return hidden();
@@ -39,6 +39,9 @@ export async function routeSyntheticPhoneFixture(req,env,ctx){
   console.warn('phone-fixture: authorization',!ctx?.access?'missing-context':ctx.access.aud!==env.EXCURSION_ACCESS_AUD?'audience':'identity');
   return hidden();
  }
+ // Access redirects can arrive with a query string. Never consume or relay it.
+ // Only the authenticated root GET can redirect to the fixed canonical path.
+ if(new URL(req.url).search)return new Response(null,{status:303,headers:{...headers,Location:'/'}});
  if(!env.PHONE_FIXTURE_PRIVATE){console.warn('phone-fixture: missing-private-binding');return hidden()}
  try{const result=await env.PHONE_FIXTURE_PRIVATE.getByName('synthetic-phone-v1').fetch(req);if(result.status===404)console.warn('phone-fixture: private-404');return result}catch{console.warn('phone-fixture: private-dispatch');return hidden()}
 }
