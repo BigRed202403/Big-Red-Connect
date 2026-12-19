@@ -1,0 +1,25 @@
+# Manual deployment configuration for the isolated synthetic phone fixture only.
+# Run from a trusted checkout of feature/hourly-private-excursions.
+# Never use this configuration to update an existing production Worker.
+name = "bigred-phone-login-staging"
+main = "synthetic-phone-fixture-worker.mjs"
+compatibility_date = "2025-01-01"
+workers_dev = false
+preview_urls = false
+
+[vars]
+EXCURSION_ENVIRONMENT = "staging"
+PHONE_FIXTURE_ENABLED = "false"
+PHONE_FIXTURE_ORIGIN = ""
+EXCURSION_STAGING_ORIGIN = ""
+EXCURSION_ADMIN_ENABLED = "false"
+EXCURSION_ACCESS_AUD = ""
+EXCURSION_OWNER_EMAIL = ""
+
+[[durable_objects.bindings]]
+name = "PHONE_FIXTURE_PRIVATE"
+class_name = "SyntheticPhoneFixture"
+
+[[migrations]]
+tag = "synthetic-phone-v1"
+new_sqlite_classes = ["SyntheticPhoneFixture"]
