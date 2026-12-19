@@ -313,3 +313,27 @@ test('trip HTTP mutation requires explicit staging gate, verified owner, exact a
  const page=await handleStagingAdmin(new Request(origin+'/secure-admin/excursion-request-driver'),active,ctx);const html=await page.text();assert.match(html,/Simulate scheduled arrival/);assert.match(html,/Advance to planned end/);assert.doesNotThrow(()=>new Function(html.match(/<script[^>]*>([\s\S]*?)<\/script>/)[1]));
  assert.equal((await handleStagingAdmin(req(),active,ctx)).status,200);assert.equal(calls,1);
 });
+
+test('authenticated rider final balance uses separate verified payment, credits reservation and exposes receipt summary exactly once',async t=>{
+ const f=fixture(t),active={...env,EXCURSION_RIDER_FIXTURE_ENABLED:'true',EXCURSION_RIDER_RESERVATION_ENABLED:'true',EXCURSION_RIDER_TRIP_SIMULATION_ENABLED:'true',EXCURSION_RIDER_BALANCE_ENABLED:'true',EXCURSION_SQUARE_BALANCE_ENABLED:'true'},rider={role:'rider',id:'brc-owner-sandbox-rider-v1'},ctx={id:'BIG_RED'},now=60000000;
+ let order,payment,creates=0,reads=0;
+ const balanceSquare=createSquareHostedCheckout({accessToken:'fake',locationId:'loc',apiVersion:'2026-01-22',purpose:'balance',fetcher:async(url,options)=>{
+  const u=new URL(url);assert.equal(u.origin,'https://connect.squareupsandbox.com');
+  if(u.pathname==='/v2/online-checkout/payment-links'&&options.method==='POST'){creates++;const d=JSON.parse(options.body);assert.equal(d.order.line_items[0].base_price_money.amount,6000);order={id:'balance-order',reference_id:d.order.reference_id,location_id:'loc',total_money:{amount:6000,currency:'USD'},state:'OPEN'};return Response.json({payment_link:{id:'balance-link',order_id:'balance-order',url:'https://sandbox.square.link/u/balance'}})}
+  assert.equal(options.method,'GET');reads++;if(u.pathname==='/v2/orders/balance-order')return Response.json({order});if(u.pathname==='/v2/payments/balance-payment')return Response.json({payment});throw Error('unexpected');
+ }});
+ const run=(action,patch={})=>runFixtureReservation({env:active,ctx,coordinator:f.coordinator,owner,rider,action,now:()=>now,square:f.square,balanceSquare,...patch});
+ assert.equal((await run('balance-create')).status,'review_required');
+ runFixtureRequest({env:active,ctx,coordinator:f.coordinator,actor:rider,draft:{durationMinutes:120,passengers:2,acknowledged:true,policyVersion:POLICY.version},now});approveFixtureRequest({env:active,ctx,coordinator:f.coordinator,actor:owner,now});
+ await run('create');f.pay();await run('reconcile');assert.equal((await run('balance-create')).status,'review_required');
+ for(const action of ['arrive','start','advance','finish'])runFixtureTrip({env:active,ctx,coordinator:f.coordinator,actor:owner,action,now});
+ const status=await run('status');assert.deepEqual(status.balance,{totalCents:12000,receivedCents:6000,balanceDueCents:6000,receiptAvailable:false,allowed:['create']});assert.equal(creates,0);assert.equal(reads,0);
+ await assert.rejects(run('balance-create',{rider:{role:'rider',id:'other'}}));await assert.rejects(run('balance-create',{owner:rider}));await assert.rejects(run('balance-create',{env:{...active,EXCURSION_RIDER_BALANCE_ENABLED:'false'}}));await assert.rejects(run('balance-create',{ctx:{id:'other'}}));
+ const first=await run('balance-create');assert.equal(first.url,'https://sandbox.square.link/u/balance');assert.equal((await run('balance-create')).url,first.url);assert.equal(creates,1);
+ const pending=await run('balance-reconcile');assert.equal(pending.bookingStatus,'awaiting_balance');assert.equal(pending.paidCents,6000);assert.equal(pending.balance.receiptAvailable,false);
+ order={...order,state:'COMPLETED',tenders:[{payment_id:'balance-payment',amount_money:{amount:6000,currency:'USD'}}]};payment={id:'balance-payment',order_id:'balance-order',location_id:'loc',status:'COMPLETED',amount_money:{amount:6000,currency:'USD'},total_money:{amount:6000,currency:'USD'}};
+ const done=await run('balance-reconcile');assert.equal(done.status,'settled');assert.equal(done.bookingStatus,'completed');assert.equal(done.paidCents,12000);assert.deepEqual(done.balance,{totalCents:12000,receivedCents:12000,balanceDueCents:0,receiptAvailable:true,allowed:[]});
+ assert.equal((await run('balance-create')).status,'review_required');assert.equal((await run('balance-reconcile')).status,'review_required');assert.equal(creates,1);assert.equal(f.db.prepare('SELECT count(*) n FROM excursion_balance_settlements').get().n,1);
+ assert.deepEqual((await run('status')).balance,done.balance);assert.deepEqual(readFixtureRequest({env:active,ctx,coordinator:f.coordinator,actor:owner,now}).balance,done.balance);
+ assert.doesNotMatch(JSON.stringify(done.balance),/balance-payment|balance-order|owner@example|brc-rider/);
+});
