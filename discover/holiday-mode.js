@@ -280,8 +280,9 @@
       const current = state.rounds[state.round];
       const [question, answers, correct] = current.item;
       let finished = false;
-      let remaining = 15;
-      const deadline = Date.now() + 15000;
+      const questionDurationMs = 15000;
+      let remaining = questionDurationMs / 1000;
+      const deadline = Date.now() + questionDurationMs;
 
       gameContent.innerHTML = `
         <div class="holiday-game-label">${meta.emoji} ${escapeHtml(meta.label.toUpperCase())} TRIVIA</div>
@@ -293,6 +294,7 @@
           <div class="game-status-pill">Time <strong id="holidayTriviaTime">${remaining}s</strong></div>
         </div>
         <h2 class="game-title">${escapeHtml(meta.label)} Trivia</h2>
+        <div class="timer-track holiday-trivia-timer" aria-hidden="true"><div id="holidayTriviaTimerFill" class="timer-fill"></div></div>
         <div class="game-prompt">${escapeHtml(question)}</div>
         <div id="holidayTriviaReview" hidden style="flex:0 0 auto; align-items:center; justify-content:center; flex-wrap:wrap; gap:6px; margin:0 auto; width:100%;">
           <div id="holidayTriviaResult" class="result-text" aria-live="polite"></div>
@@ -310,6 +312,10 @@
       const result = document.getElementById("holidayTriviaResult");
       const next = document.getElementById("holidayTriviaNext");
       const review = document.getElementById("holidayTriviaReview");
+      const timerFill = document.getElementById("holidayTriviaTimerFill");
+      function updateTimerBar(msLeft) {
+        timerFill.style.transform = `scaleX(${Math.max(0, Math.min(1, msLeft / questionDurationMs))})`;
+      }
       let advanced = false;
       let reviewDeadline = 0;
       function advance() {
@@ -323,6 +329,7 @@
       function finish(choice) {
         if (finished) return;
         finished = true;
+        updateTimerBar(choice === -1 ? 0 : deadline - Date.now());
         reviewDeadline = Date.now() + 1800;
         buttons.forEach((button,index) => {
           button.disabled = true;
@@ -359,6 +366,7 @@
         if (finished) { if (Date.now() >= reviewDeadline) advance(); return; }
         const msLeft = Math.max(0, deadline - Date.now());
         remaining = Math.ceil(msLeft / 1000);
+        updateTimerBar(msLeft);
         const clock = document.getElementById("holidayTriviaTime");
         if (clock) clock.textContent = `${remaining}s`;
         if (msLeft <= 0) finish(-1);

@@ -223,3 +223,9 @@ body.holiday-newyear .panel-card {
 @media (min-width: 600px) {
   #gamePanel:has(#holidayTriviaReview) .answer-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
 }
+
+/* Compact Word Scramble-style countdown, scoped to seasonal trivia. */
+#gamePanel #gameContent:has(#holidayTriviaReview) .holiday-trivia-timer {
+  width: min(720px, 100%); height: 6px; min-height: 6px;
+  margin: 0 auto; flex: 0 0 6px !important;
+}
