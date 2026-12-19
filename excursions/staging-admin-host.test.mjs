@@ -40,6 +40,23 @@ test('Square probe requires owner, explicit gate, same origin and empty POST wit
  assert.equal(calls,0);
  const res=await handleStagingAdmin(request(p,'POST'),env,ctx(),{probe});assert.equal(res.status,200);assert.deepEqual(await res.json(),{ok:true,environment:'sandbox'});assert.equal(calls,1);
 });
+test('Square probe accepts zero-byte POST streams but rejects actual payloads',async()=>{
+ const p='/secure-admin/square-sandbox-check';let calls=0;const probe=async()=>{calls++;return true};
+ for(const body of ['',new Uint8Array(0)]){
+  const req=request(p,'POST',origin,origin,body);assert.notEqual(req.body,null);
+  assert.equal((await handleStagingAdmin(req,env,ctx(),{probe})).status,200);
+ }
+ const stream=new ReadableStream({start(c){c.close()}});
+ const empty=new Request(origin+p,{method:'POST',headers:{Origin:origin,'Content-Length':'0'},body:stream,duplex:'half'});
+ assert.equal((await handleStagingAdmin(empty,env,ctx(),{probe})).status,200);
+ for(const body of [' ','{}',new Uint8Array([0])]){
+  const req=new Request(origin+p,{method:'POST',headers:{Origin:origin,'Content-Length':'0'},body});
+  assert.equal((await handleStagingAdmin(req,env,ctx(),{probe})).status,400);
+ }
+ const nonemptyLength=new Request(origin+p,{method:'POST',headers:{Origin:origin,'Content-Length':'1'}});
+ assert.equal((await handleStagingAdmin(nonemptyLength,env,ctx(),{probe})).status,400);
+ assert.equal(calls,3);
+});
 test('Square location check uses only read-only Sandbox URL and exact returned capability',async()=>{
  const location={id:'location',status:'ACTIVE',currency:'USD',capabilities:['CREDIT_CARD_PROCESSING'],name:'private'};
  let calls=0;const fetcher=async(u,o)=>{calls++;assert.equal(u,'https://connect.squareupsandbox.com/v2/locations/location');assert.equal(o.method,'GET');assert.equal(o.redirect,'error');assert.equal(o.headers.Authorization,'Bearer fake-token');return Response.json({location})};
