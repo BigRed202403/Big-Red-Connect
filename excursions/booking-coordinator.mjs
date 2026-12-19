@@ -373,8 +373,14 @@ export class BookingCoordinator extends ReservationLock {
   const row=this.sql.exec('SELECT record FROM booking_state WHERE id=?',id).toArray()[0];
   return row?{booking:JSON.parse(row.record),riderId:owner.rider_id}:null;
  }
+ // Private operational timing boundary. Upstream must authenticate the operator
+ // and authorize this exact booking; no browser-provided timestamps are accepted.
+ executeOperationalTiming(c,actor,now=Date.now()){
+  if(!c||!['arrive','start','finish','no_show'].includes(c.action)||!nonempty(c.id)||!nonempty(c.commandId)||!whole(c.expectedRevision)||!whole(now)||!nonempty(actor?.id)||!['owner','admin','driver'].includes(actor?.role)||Object.keys(c).some(k=>!['action','id','commandId','expectedRevision'].includes(k)))return {ok:false,error:'invalid timing command'};
+  return this.storage.transactionSync(()=>this.commit({id:c.id,action:'operational_'+c.action,commandId:c.commandId,expectedRevision:c.expectedRevision,input:{operatorId:actor.id}},now));
+ }
  execute(c,now){
-  if(!c||!nonempty(c.id)||!nonempty(c.commandId)||!Number.isSafeInteger(c.expectedRevision)||c.expectedRevision<0)return {ok:false,error:'invalid command'};
+  if(!c||String(c.action).startsWith('operational_')||!nonempty(c.id)||!nonempty(c.commandId)||!Number.isSafeInteger(c.expectedRevision)||c.expectedRevision<0)return {ok:false,error:'invalid command'};
   return this.storage.transactionSync(()=>{
    if(c.action==='confirm'&&(c.input?.payment?.hostedCheckoutVerified===true||this.hostedCheckout.get(c.id)||this.paymentAttempts.get(c.id)||this.paymentIntents.get(c.id,'reservation')))return {ok:false,error:'dedicated financial operation required'};
    if(c.action==='settle'&&(this.hostedBalance.get(c.id)||this.paymentIntents.get(c.id,'balance')))return {ok:false,error:'dedicated financial operation required'};
@@ -426,7 +432,23 @@ export class BookingCoordinator extends ReservationLock {
     }else if(c.action==='confirm'){
      next=lifecycle.confirm(old,{nowMs:now,dispatchClear:true,payment:input.payment});
      lock={action:'confirm',id:c.id};
+    }else if(c.action==='operational_arrive'){
+     const slot=sql.exec('SELECT * FROM reservations WHERE id=?',c.id).toArray()[0];
+     if(old.status!=='confirmed'||old.driverPresentMs!==undefined||slot?.state!=='confirmed'||!whole(now)||now<slot.start_ms||now>=slot.end_ms||sql.exec("SELECT id FROM reservations WHERE id<>? AND (state='active' OR (state='buffer' AND end_ms>?)) LIMIT 1",c.id,now).toArray().length)return fail('arrival unavailable');
+     next={...old,timingMode:'operational',driverPresentMs:now};
+    }else if(c.action==='operational_start'){
+     if(old.timingMode!=='operational'||!whole(old.driverPresentMs)||now<old.driverPresentMs||now>=old.window.endMs)return fail('arrival or protected window required');
+     next=lifecycle.start(old,{driverPresentMs:old.driverPresentMs,nowMs:now});
+     lock={action:'start',id:c.id};
+    }else if(c.action==='operational_finish'){
+     if(old.timingMode!=='operational')return fail('operational start required');
+     next=lifecycle.finish(old,now);lock={action:'finish',id:c.id};
+    }else if(c.action==='operational_no_show'){
+     if(old.timingMode!=='operational'||!whole(old.driverPresentMs))return fail('arrival required');
+     next=lifecycle.cancel(old,{reason:'no_show',nowMs:now,driverPresentMs:old.driverPresentMs});
+     lock={action:'cancel',id:c.id};
     }else if(c.action==='start'){
+     if(old.timingMode==='operational')return fail('operational timing required');
      next=lifecycle.start(old,{driverPresentMs:input.driverPresentMs,nowMs:now});
      lock={action:'start',id:c.id};
     }else if(c.action==='extend'){
@@ -438,10 +460,12 @@ export class BookingCoordinator extends ReservationLock {
      next={...old,durationMinutes,window:{...old.window,endMs}};
      lock={action:'extend',id:c.id,endMs};
     }else if(c.action==='finish'){
+     if(old.timingMode==='operational')return fail('operational timing required');
      next=lifecycle.finish(old,now);lock={action:'finish',id:c.id};
     }else if(c.action==='settle'){
      next=lifecycle.settle(old,input);
     }else if(c.action==='cancel'){
+     if(old.timingMode==='operational'&&input.reason==='no_show')return fail('operational timing required');
      next=lifecycle.cancel(old,{...input,nowMs:now});
      if(old.status==='confirmed'||(old.status==='awaiting_payment'&&now<old.holdExpiresMs))lock={action:'cancel',id:c.id};
     }else if(c.action==='expire'){

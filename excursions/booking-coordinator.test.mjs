@@ -11,7 +11,7 @@ function fixture(t){
  const storage={sql:{exec(q,...args){const stmt=db.prepare(q);if(/^SELECT\b/i.test(q))return {toArray:()=>stmt.all(...args)};stmt.run(...args);return {toArray:()=>[]};}},transactionSync(fn){db.exec('BEGIN IMMEDIATE');try{const v=fn();db.exec('COMMIT');return v}catch(e){db.exec('ROLLBACK');throw e}}};
  const lock=new BookingCoordinator({storage});
  const cmd=(id,action,expectedRevision,input={},at=now,commandId=id+'-'+action)=>lock.execute({id,action,expectedRevision,input,commandId},at);
- return {db,cmd,storage};
+ return {db,cmd,storage,lock};
 }
 test('coordinator persists booking and slot together; rejects overlapping approval',t=>{
  const {db,cmd}=fixture(t);
@@ -425,4 +425,39 @@ test('owned booking cannot be confirmed or settled by generic execute even with 
  assert.equal(db.prepare('SELECT count(*) AS n FROM payment_references').get().n,0);
  const verified=verifiedReservation(storage,'a');
  assert.equal(verified.coordinator.finalizeReservationPayment(verified.input,now+m).confirmed,true);
+});
+
+// Real operator timing is independent of the staging fixture's simulated clock.
+const operator={id:'driver-a',role:'driver'};
+function ready(t){const f=fixture(t);f.cmd('real','request',0,request);f.cmd('real','approve',1,approval);assert.equal(f.cmd('real','confirm',2,{payment},now+m).ok,true);return {...f,timing:(action,expectedRevision,at,extra={},actor=operator)=>f.lock.executeOperationalTiming({id:'real',action,expectedRevision,commandId:'real-'+action,...extra},actor,at)}}
+test('operational early arrival uses scheduled start, actual finish, and exact 15-minute rounding',t=>{
+ const f=ready(t);
+ assert.equal(f.timing('arrive',3,pickup-16*m).ok,false);
+ const arrival=f.timing('arrive',3,pickup-10*m);assert.equal(arrival.ok,true);assert.equal(arrival.booking.driverPresentMs,pickup-10*m);
+ assert.deepEqual(f.timing('arrive',3,pickup-9*m),arrival);
+ assert.equal(f.timing('start',4,pickup-m).ok,false);
+ assert.equal(f.cmd('real','start',4,{driverPresentMs:pickup-100*m},pickup).ok,false);
+ const start=f.timing('start',4,pickup+5*m);assert.equal(start.booking.startMs,pickup);
+ const finish=f.timing('finish',5,pickup+61*m);assert.equal(finish.booking.endMs,pickup+61*m);assert.equal(finish.booking.finalFare.billableMinutes,75);assert.equal(finish.booking.finalFare.balanceCents,1500);
+ assert.deepEqual(f.timing('finish',5,pickup+62*m),finish);
+});
+test('operational late arrival begins at recorded availability; no client time injection or generic bypass',t=>{
+ const f=ready(t);
+ assert.equal(f.timing('start',3,pickup+20*m).ok,false);
+ assert.equal(f.timing('arrive',3,pickup+20*m,{driverPresentMs:pickup}).ok,false);
+ assert.equal(f.timing('arrive',3,pickup+20*m,{}, {id:'rider-a',role:'rider'}).ok,false);
+ assert.equal(f.cmd('real','operational_arrive',3,{},pickup+20*m).ok,false);
+ assert.equal(f.timing('arrive',3,pickup+20*m).ok,true);
+ assert.equal(f.timing('start',4,pickup+25*m).booking.startMs,pickup+20*m);
+ assert.equal(f.cmd('real','finish',5,{},pickup+100*m).ok,false);
+ assert.equal(f.timing('finish',5,pickup+19*m).ok,false);
+ const result=f.timing('finish',5,pickup+80*m);assert.equal(result.booking.finalFare.totalCents,6000);assert.equal(result.booking.status,'completed');
+});
+test('operational no-show uses recorded driver arrival and required waiting period',t=>{
+ const f=ready(t);
+ assert.equal(f.timing('no_show',3,pickup+30*m).ok,false);
+ assert.equal(f.timing('arrive',3,pickup+5*m).ok,true);
+ assert.equal(f.cmd('real','cancel',4,{reason:'no_show',driverPresentMs:pickup},pickup+16*m).ok,false);
+ assert.equal(f.timing('no_show',4,pickup+19*m).ok,false);
+ const result=f.timing('no_show',4,pickup+20*m);assert.equal(result.ok,true);assert.equal(result.booking.status,'cancelled');assert.equal(result.booking.refundDueCents,0);
 });
