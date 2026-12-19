@@ -6,13 +6,14 @@ import {createStagingRiderAuth} from './staging-rider-auth.mjs';
 import {runHostedSmoke} from './staging-hosted-smoke.mjs';
 import {runHostedReservation} from './staging-hosted-reservation.mjs';
 import {runOwnerBookingDemo} from './staging-owner-booking-demo.mjs';
-import {runReconciliationAudit,dispatchScheduledAudit} from './staging-reconciliation-audit.mjs';
+import {runReconciliationAudit,dispatchScheduledAudit,readReconciliationAudit} from './staging-reconciliation-audit.mjs';
 import {handleStagingAdmin} from './staging-admin-host.mjs';
 
 // Separate Worker-local SQLite namespaces. No production bindings or public
 // pass-through to coordinator, proof or session storage.
 export class StagingBookingCoordinator extends DurableObject {
  constructor(ctx,env){super(ctx,env);this.impl=new BookingCoordinator(ctx,{});this.smokeCtx=ctx;this.smokeEnv=env}
+ readReconciliationAudit(actor){return readReconciliationAudit({env:this.smokeEnv,ctx:this.smokeCtx,coordinator:this.impl,actor})}
  runReconciliationAudit(now){return runReconciliationAudit({env:this.smokeEnv,ctx:this.smokeCtx,coordinator:this.impl,now})}
  runOwnerBookingDemo(action,actor){return runOwnerBookingDemo({ctx:this.smokeCtx,env:this.smokeEnv,coordinator:this.impl,action,actor})}
  runHostedReservation(action,bookingId,actor){return runHostedReservation({ctx:this.smokeCtx,env:this.smokeEnv,coordinator:this.impl,action,bookingId,actor})}

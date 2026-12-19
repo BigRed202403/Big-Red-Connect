@@ -2,6 +2,9 @@ import {createStagingOwnerAuthenticator} from './staging-owner-auth.mjs';
 import {diagnoseSquareSandboxLocation,sandboxFailureCodes} from './staging-square-probe.mjs';
 import {SMOKE_NAME,smokeEnabled} from './staging-hosted-smoke.mjs';
 import {demoPath,handleOwnerBookingDemo} from './staging-owner-booking-page.mjs';
+import {auditEnabled} from './staging-reconciliation-audit.mjs';
+import {DRIVER_LOCK_KEY} from './bookings-adapter.mjs';
+const auditPath='/secure-admin/reconciliation-audit';
 const smokePath='/secure-admin/square-hosted-smoke';
 const smokeActions=['create','inspect','recover'];
 const json=(body,status)=>Response.json(body,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'}});
@@ -36,6 +39,13 @@ function hostedSmokePage(){
 export async function handleStagingAdmin(request,env,ctx,{probe=diagnoseSquareSandboxLocation}={}){
  const u=new URL(request.url),origin=env?.EXCURSION_STAGING_ORIGIN;
  if(u.pathname===demoPath||u.pathname.startsWith(demoPath+'/'))return handleOwnerBookingDemo(request,env,ctx,isEmptyPost);
+ if(u.pathname===auditPath){
+  if(!auditEnabled(env)||!origin||!origin.startsWith('https://')||u.origin!==origin)return json({error:'not found'},404);
+  const owner=await createStagingOwnerAuthenticator({ctx,env})(request);
+  if(owner?.role!=='owner')return json({error:'forbidden'},403);
+  if(request.method!=='GET')return json({error:'method not allowed'},405);
+  try{return json(await env.RESERVATION_LOCK.get(env.RESERVATION_LOCK.idFromName(DRIVER_LOCK_KEY)).readReconciliationAudit(owner),200)}catch{return json({error:'unavailable'},503)}
+ }
  const smokeAction=smokeActions.find(a=>u.pathname===smokePath+'-'+a);
  if(u.pathname===smokePath||smokeAction){
   if(!smokeEnabled(env)||!origin||!origin.startsWith('https://')||u.origin!==origin||(smokeAction&&u.search))return json({error:'not found'},404);

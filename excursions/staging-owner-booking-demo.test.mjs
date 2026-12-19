@@ -86,3 +86,14 @@ test('separate refund fixture cannot alter original booking and requires explici
  const done=await run('submit-refund',{refundSquare});assert.equal(done.refundedCents,6000);assert.equal(done.refundDetail,'refunded');
  await run('submit-refund',{refundSquare});assert.equal(submits,1);assert.equal(f.db.prepare('SELECT record FROM booking_state WHERE id=?').get(DEMO_BOOKING_ID).record,original);
 });
+
+test('audit checkpoint HTTP route is owner-only, read-only and gated',async()=>{
+ const p='/secure-admin/reconciliation-audit';let calls=0;
+ const active={...env,EXCURSION_RECONCILIATION_AUDIT_ENABLED:'true',RESERVATION_LOCK:{idFromName:n=>n,get(id){assert.equal(id,'BIG_RED');return {async readReconciliationAudit(actor){calls++;assert.deepEqual(actor,owner);return {status:'executed',scanned:2}}}}}};
+ const ctx={access:{aud:'test-aud',getIdentity:async()=>({email:owner.id})}};
+ const req=(method='GET')=>new Request(origin+p,{method});
+ assert.equal((await handleStagingAdmin(req(),active,{})).status,403);
+ assert.equal((await handleStagingAdmin(req(),{...active,EXCURSION_RECONCILIATION_AUDIT_ENABLED:'false'},ctx)).status,404);
+ assert.equal((await handleStagingAdmin(req('POST'),active,ctx)).status,405);
+ assert.equal(calls,0);const r=await handleStagingAdmin(req(),active,ctx);assert.equal(r.status,200);assert.equal(r.headers.get('Cache-Control'),'no-store');assert.deepEqual(await r.json(),{status:'executed',scanned:2});assert.equal(calls,1);
+});

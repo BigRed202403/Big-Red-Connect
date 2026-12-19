@@ -303,3 +303,14 @@ test('audit scans at most 25 bookings, resumes and wraps; disabled gate never in
  let calls=0;const env={...auditEnv,RESERVATION_LOCK:{idFromName:n=>n,get:id=>{assert.equal(id,DRIVER_LOCK_KEY);return {runReconciliationAudit:at=>{calls++;return run(at)}}}}};
  assert.equal((await dispatchScheduledAudit(env,pickup+3)).scanned,2);assert.equal(calls,1);
 });
+
+import {readReconciliationAudit} from './staging-reconciliation-audit.mjs';
+test('owner reads persisted scheduled audit without triggering it or exposing cursor',t=>{
+ const f=fixture(t),env={...auditEnv,EXCURSION_OWNER_EMAIL:'owner@example.test'},ctx={id:DRIVER_LOCK_KEY},actor={role:'owner',id:env.EXCURSION_OWNER_EMAIL};
+ const args={env,ctx,actor,coordinator:f.c};
+ assert.deepEqual(readReconciliationAudit(args),{status:'awaiting_first_run'});
+ assert.throws(()=>readReconciliationAudit({...args,actor:{role:'owner',id:'wrong'}}));
+ const result=runReconciliationAudit({...args,now:pickup});
+ assert.deepEqual(readReconciliationAudit(args),{status:'executed',...result});
+ assert.deepEqual(readReconciliationAudit(args),{status:'executed',...result});
+});
