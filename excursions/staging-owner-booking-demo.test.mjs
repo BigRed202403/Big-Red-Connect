@@ -106,3 +106,17 @@ test('financial automation page is read-only owner-only and distinguishes pendin
  assert.equal((await handleStagingAdmin(new Request(origin+p,{method:'POST'}),active,ctx)).status,405);assert.equal(calls,0);
  const r=await handleStagingAdmin(new Request(origin+p),active,ctx);assert.equal(r.status,200);assert.equal(r.headers.get('Cache-Control'),'no-store');const html=await r.text();assert.match(html,/Awaiting first run/);assert.match(html,/Needs review<\/dt><dd>0/);assert.match(html,/Payments checked<\/dt><dd>—/);assert.doesNotMatch(html,/<script|owner@example/);assert.equal(calls,2);
 });
+
+import {nextDemoStep} from './staging-owner-booking-page.mjs';
+test('guided owner workflow recommends only available actions and preserves explicit payment steps',()=>{
+ assert.equal(nextDemoStep({bookingStatus:'not_created',allowed:['request']}).action,'request');
+ assert.equal(nextDemoStep({bookingStatus:'awaiting_payment',checkoutStatus:'created',allowed:['create','reconcile']},true).action,'link');
+ assert.equal(nextDemoStep({bookingStatus:'awaiting_payment',checkoutStatus:'created',allowed:['create','reconcile']}).action,'reconcile');
+ assert.equal(nextDemoStep({bookingStatus:'confirmed',allowed:['reconcile','simulate-trip']}).action,'simulate-trip');
+ assert.equal(nextDemoStep({bookingStatus:'confirmed',allowed:['cancel','reconcile']},false,true).action,'cancel');
+ assert.equal(nextDemoStep({bookingStatus:'awaiting_balance',balanceStatus:'created',allowed:['balance-create','balance-reconcile']}).action,'balance-reconcile');
+ assert.equal(nextDemoStep({bookingStatus:'completed',allowed:['balance-reconcile']}).action,'status');
+ assert.equal(nextDemoStep({refundDetail:'refund_due',allowed:['submit-refund']},false,true).action,'submit-refund');
+ assert.equal(nextDemoStep({status:'review_required',allowed:['create']}).action,'status');
+ assert.equal(nextDemoStep({bookingStatus:'confirmed',allowed:[]}).action,'status');
+});
