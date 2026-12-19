@@ -274,3 +274,42 @@ test('driver summary hides historical hold only after confirmation and renders m
  await ui.run(false);assert.equal(node('hold-label').hidden,false);assert.equal(node('estimated-total').hidden,true);
  confirmed=true;await ui.run(false);assert.equal(node('hold-label').hidden,true);assert.equal(node('hold').hidden,true);assert.equal(node('estimated-total').hidden,false);assert.equal(node('estimated-total').textContent,'$120.00');assert.equal(node('estimated-remaining').textContent,'$60.00');assert.equal(node('approve').disabled,true);
 });
+
+import {runFixtureTrip} from './staging-rider-request.mjs';
+test('driver simulation uses fixed verified rider booking and durable server-owned clock without payments',async t=>{
+ const f=fixture(t),active={...env,EXCURSION_RIDER_FIXTURE_ENABLED:'true',EXCURSION_RIDER_RESERVATION_ENABLED:'true',EXCURSION_RIDER_TRIP_SIMULATION_ENABLED:'true'},rider={role:'rider',id:'brc-owner-sandbox-rider-v1'},ctx={id:'BIG_RED'},now=60000000;
+ const trip=(action,patch={})=>runFixtureTrip({env:active,ctx,coordinator:f.coordinator,actor:owner,action,now,...patch});
+ const run=action=>runFixtureReservation({env:active,ctx,coordinator:f.coordinator,owner,rider,action,now:()=>now,square:f.square});
+ assert.equal(trip('arrive').tripAction,'review_required');
+ runFixtureRequest({env:active,ctx,coordinator:f.coordinator,actor:rider,draft:{durationMinutes:120,passengers:2,acknowledged:true,policyVersion:POLICY.version},now});
+ approveFixtureRequest({env:active,ctx,coordinator:f.coordinator,actor:owner,now});
+ assert.equal(trip('start').tripAction,'review_required');
+ await run('create');f.pay();await run('reconcile');
+ assert.throws(()=>trip('arrive',{actor:rider}));assert.throws(()=>trip('arrive',{env:{...active,EXCURSION_RIDER_TRIP_SIMULATION_ENABLED:'false'}}));assert.throws(()=>trip('arrive',{ctx:{id:'wrong'}}));
+ const before=f.counts(),pickup=now+86400000;
+ assert.equal(trip('finish').tripAction,'review_required');
+ const arrival=trip('arrive');assert.equal(arrival.trip.arrivalMs,pickup);assert.equal(arrival.bookingStatus,'confirmed');assert.deepEqual(arrival.trip.allowed,['start']);
+ assert.equal(trip('arrive').tripAction,'review_required');
+ const started=trip('start');assert.equal(started.bookingStatus,'active');assert.equal(started.trip.startMs,pickup);assert.equal(started.trip.elapsedMinutes,0);assert.equal(started.trip.fareCents,6000);assert.equal(started.trip.balanceCents,0);
+ assert.equal(trip('start').tripAction,'review_required');
+ const advanced=trip('advance');assert.equal(advanced.trip.elapsedMinutes,120);assert.equal(advanced.trip.fareCents,12000);assert.equal(advanced.trip.balanceCents,6000);assert.equal(trip('advance').tripAction,'review_required');
+ const riderStatus=await run('status');assert.equal(riderStatus.trip.fareCents,12000);assert.equal(riderStatus.trip.allowed,undefined);assert.equal(riderStatus.trip.blocked,undefined);
+ const done=trip('finish');assert.equal(done.bookingStatus,'awaiting_balance');assert.equal(done.trip.balanceCents,6000);assert.equal(done.paidCents,6000);assert.equal(done.trip.endMs,pickup+120*60000);assert.equal(done.holdExpiresMs,null);assert.equal(trip('finish').tripAction,'review_required');assert.deepEqual(f.counts(),before);
+ const persisted=readFixtureRequest({env:active,ctx,coordinator:f.coordinator,actor:owner,now});assert.equal(persisted.trip.balanceCents,6000);assert.equal(persisted.trip.elapsedMinutes,120);assert.equal(f.coordinator.hostedBalance.get(REQUEST_FIXTURE_ID),null);
+});
+test('driver simulation blocks other live staging holds before clock movement',async t=>{
+ const f=fixture(t),active={...env,EXCURSION_RIDER_FIXTURE_ENABLED:'true',EXCURSION_RIDER_RESERVATION_ENABLED:'true',EXCURSION_RIDER_TRIP_SIMULATION_ENABLED:'true'},rider={role:'rider',id:'brc-owner-sandbox-rider-v1'},ctx={id:'BIG_RED'},now=60000000;
+ runFixtureRequest({env:active,ctx,coordinator:f.coordinator,actor:rider,draft:{durationMinutes:120,passengers:2,acknowledged:true,policyVersion:POLICY.version},now});approveFixtureRequest({env:active,ctx,coordinator:f.coordinator,actor:owner,now});
+ const run=action=>runFixtureReservation({env:active,ctx,coordinator:f.coordinator,owner,rider,action,now:()=>now,square:f.square});await run('create');f.pay();await run('reconcile');
+ assert.equal(f.coordinator.execute({id:'other',commandId:'other-reserve',action:'standard_reserve',expectedRevision:0,input:{startMs:now+60000,endMs:now+3600000,bufferMs:0}},now).ok,true);
+ const before=f.db.prepare('SELECT * FROM reservations').all();const v=runFixtureTrip({env:active,ctx,coordinator:f.coordinator,actor:owner,action:'arrive',now});assert.equal(v.tripAction,'review_required');assert.equal(v.trip.blocked,true);assert.deepEqual(f.db.prepare('SELECT * FROM reservations').all(),before);
+});
+test('trip HTTP mutation requires explicit staging gate, verified owner, exact action, same origin and empty POST',async()=>{
+ let calls=0;const active={...env,EXCURSION_RIDER_FIXTURE_ENABLED:'true',EXCURSION_RIDER_RESERVATION_ENABLED:'true',EXCURSION_RIDER_TRIP_SIMULATION_ENABLED:'true',RESERVATION_LOCK:{idFromName:n=>n,get(n){assert.equal(n,'BIG_RED');return {runFixtureTrip(a,o){assert.equal(a,'arrive');assert.deepEqual(o,owner);calls++;return {tripAction:'arrived'}}}}}};
+ const ctx={access:{aud:'test-aud',getIdentity:async()=>({email:owner.id})}},url=origin+'/secure-admin/excursion-trip-arrive';
+ const req=(method='POST',from=origin,body,path=url)=>new Request(path,{method,headers:{Origin:from},...(body===undefined?{}:{body})});
+ assert.equal((await handleStagingAdmin(req(),{...active,EXCURSION_RIDER_TRIP_SIMULATION_ENABLED:'false'},ctx)).status,404);assert.equal((await handleStagingAdmin(req(),active,{})).status,403);assert.equal((await handleStagingAdmin(req('GET'),active,ctx)).status,405);
+ assert.equal((await handleStagingAdmin(req('POST','https://evil.example'),active,ctx)).status,403);assert.equal((await handleStagingAdmin(req('POST',origin,'{"clock":1}'),active,ctx)).status,400);assert.equal((await handleStagingAdmin(req('POST',origin,undefined,url+'?bookingId=other'),active,ctx)).status,404);assert.equal(calls,0);
+ const page=await handleStagingAdmin(new Request(origin+'/secure-admin/excursion-request-driver'),active,ctx);const html=await page.text();assert.match(html,/Simulate scheduled arrival/);assert.match(html,/Advance to planned end/);assert.doesNotThrow(()=>new Function(html.match(/<script[^>]*>([\s\S]*?)<\/script>/)[1]));
+ assert.equal((await handleStagingAdmin(req(),active,ctx)).status,200);assert.equal(calls,1);
+});
