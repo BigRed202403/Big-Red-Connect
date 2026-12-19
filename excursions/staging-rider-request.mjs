@@ -1,5 +1,6 @@
 import {DRIVER_LOCK_KEY} from './bookings-adapter.mjs';
 import {POLICY} from './domain.mjs';
+import {runHostedReservation,hostedReservationEnabled} from './staging-hosted-reservation.mjs';
 export const REQUEST_FIXTURE_ID='brc-rider-request-fixture-v1';
 const RIDER='brc-owner-sandbox-rider-v1';
 const enabled=e=>e?.EXCURSION_ENVIRONMENT==='staging'&&e.EXCURSION_ADMIN_ENABLED==='true'&&e.EXCURSION_RIDER_ENABLED==='false'&&e.EXCURSION_RIDER_FIXTURE_ENABLED==='true';
@@ -67,4 +68,34 @@ export async function handleFixtureDriverPage(request,env,authenticateOwner){
  const nonce=crypto.randomUUID();
  const html=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Excursion driver review</title><style nonce="${nonce}">*{box-sizing:border-box}body{background:#111;color:#eee;font:16px/1.5 system-ui;margin:0}main{max-width:38rem;margin:auto;padding:20px}section{border:1px solid #444;border-radius:10px;padding:16px}button{width:100%;padding:14px;margin:8px 0;border:1px solid #555;border-radius:8px;background:#262626;color:white;font:inherit;font-weight:600}#approve{background:#b51e25}button:disabled{opacity:.45}dt{color:#bbb}dd{margin:0 0 12px;font-weight:600}small{color:#bbb}</style></head><body><main><small>BIG RED CONNECT · OWNER-ONLY SANDBOX</small><h1>Excursion request review</h1><p>One synthetic request. Approval checks the staging schedule and creates a payment hold, not a charge. Test travel and buffer: 15 minutes each.</p><p id="status" role="status" aria-live="polite">Loading…</p><section id="details" hidden><dl><dt>Booking status</dt><dd id="booking"></dd><dt>Pickup (Central time)</dt><dd id="pickup"></dd><dt>Duration</dt><dd id="duration"></dd><dt>Passengers</dt><dd id="passengers"></dd><dt>Payment received</dt><dd id="paid"></dd><dt>Hold expires (Central time)</dt><dd id="hold"></dd></dl><button id="approve" disabled>Approve test request</button></section><button id="refresh">Refresh request</button></main><script nonce="${nonce}">const el=id=>document.getElementById(id),approve=el('approve'),refresh=el('refresh');let busy=false;const date=n=>Number.isSafeInteger(n)?new Intl.DateTimeFormat('en-US',{timeZone:'America/Chicago',dateStyle:'medium',timeStyle:'short'}).format(n):'Not established';async function run(action){if(busy)return;busy=true;approve.disabled=true;refresh.disabled=true;let allowed=false;try{const r=await fetch('/secure-admin/excursion-request-'+(action?'approve':'review'),{method:action?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error'});if(!r.ok)throw Error();const d=await r.json();el('details').hidden=d.status!=='recorded';if(d.status!=='recorded'){el('status').textContent='No test request recorded.';return}for(const [id,v] of [['booking',d.bookingStatus],['pickup',date(d.pickupMs)],['duration',d.durationMinutes+' minutes'],['passengers',d.passengers],['paid',Number.isSafeInteger(d.paidCents)?new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(d.paidCents/100):'Unavailable'],['hold',date(d.holdExpiresMs)]])el(id).textContent=v;allowed=d.bookingStatus==='requested'&&Number.isSafeInteger(d.pickupMs)&&Date.now()<d.pickupMs;el('status').textContent=d.approval==='review_required'?'Approval blocked. Review scheduling or request eligibility.':d.approval==='hold_expired'?'Payment hold expired.':d.bookingStatus==='awaiting_payment'?(Date.now()>=d.holdExpiresMs?'Payment hold expired.':'Approved — awaiting reservation payment. No charge initiated.'):'Request retrieved.'}catch{el('details').hidden=true;el('status').textContent='Unable to verify request. Refresh to retry.'}finally{busy=false;approve.disabled=!allowed;refresh.disabled=false}}approve.addEventListener('click',()=>{if(confirm('Approve this synthetic request and establish a payment hold? No payment will be initiated.'))run(true)});refresh.addEventListener('click',()=>run(false));run(false);</script></body></html>`;
  return new Response(html,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Content-Security-Policy':`default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`}});
+}
+
+// Fixed rider-owned reservation only; both independently authenticated actors
+// are required at the Worker boundary and checked again at the canonical DO.
+export const riderReservationEnabled=env=>enabled(env)&&hostedReservationEnabled(env)&&env.EXCURSION_RIDER_RESERVATION_ENABLED==='true';
+const sandboxUrl=value=>{try{const u=new URL(value);return u.origin==='https://sandbox.square.link'&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/u\/[a-zA-Z0-9_-]+$/.test(u.pathname)?u.href:null}catch{return null}};
+export async function runFixtureReservation({env,ctx,coordinator,owner,rider,action,now=Date.now,square}){
+ if(!riderReservationEnabled(env)||!authorized(rider)||owner?.role!=='owner'||owner.id!==env.EXCURSION_OWNER_EMAIL?.toLowerCase()||ctx.id.toString()!==env.RESERVATION_LOCK.idFromName(DRIVER_LOCK_KEY).toString()||!['status','create','recover','reconcile'].includes(action))throw Error('Unavailable');
+ const id=REQUEST_FIXTURE_ID;
+ const view=()=>{
+  const b=coordinator.readOwnedContext(id,rider)?.booking;
+  if(!b)return {bookingStatus:'not_submitted',allowed:[]};
+  const row=coordinator.hostedCheckout.get(id);
+  const live=b.status==='awaiting_payment'&&b.driverApproved===true&&b.paidCents===0&&Number.isSafeInteger(b.holdExpiresMs)&&now()<b.holdExpiresMs;
+  const allowed=[];
+  if(live&&!row?.closeState&&(!row||['prepared','created'].includes(row.state)))allowed.push('create');
+  if(live&&row?.state==='submitted'&&!row.closeState)allowed.push('recover');
+  if(row&&['created','verified'].includes(row.state))allowed.push('reconcile');
+  return {bookingStatus:b.status==='awaiting_payment'&&!live?'hold_expired':b.status,holdExpiresMs:b.holdExpiresMs??null,paidCents:b.paidCents,reservationCents:POLICY.reservationCents,allowed};
+ };
+ const before=view();
+ if(action==='status')return {status:'ready',...before};
+ if(!before.allowed.includes(action))return {status:'review_required',...before};
+ const result=await runHostedReservation({env,ctx,coordinator,actor:owner,bookingId:id,action,now,square});
+ const after=view();
+ if(result.status==='created'){
+  const url=sandboxUrl(result.url);
+  return url&&after.allowed.includes('create')?{status:'created',url,...after}:{status:'review_required',...after};
+ }
+ return {status:result.status,...after};
 }
