@@ -2,7 +2,7 @@ import {DRIVER_LOCK_KEY} from './bookings-adapter.mjs';
 import {createOperationalTimingGateway,dispatchOperationalTiming} from './operational-timing-gateway.mjs';
 const json=(body,status)=>Response.json(body,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 const valid=id=>typeof id==='string'&&id.trim()===id&&id.length>0&&id.length<=200;
-const enabled=env=>env?.EXCURSION_OPERATIONAL_TIMING_ENABLED==='true';
+const enabled=env=>env?.EXCURSION_OPERATIONAL_TIMING_ENABLED==='true'&&(env.EXCURSION_ENVIRONMENT!=='production'||env.EXCURSION_SHARED_DISPATCH_READY==='true');
 const canonical=env=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY);
 export function createOperationalAdminHost({origin,authenticateOwner,readBoard=(env,actor)=>canonical(env).readOperationalBoard(actor),dispatch=dispatchOperationalTiming}={}){
  if(!origin?.startsWith('https://')||new URL(origin).origin!==origin||typeof authenticateOwner!=='function')throw Error('Trusted owner service required');

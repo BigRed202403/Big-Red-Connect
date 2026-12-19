@@ -481,3 +481,14 @@ test('general rider submission records terms acknowledgement once with authorita
  assert.deepEqual(lock.executeGeneralRiderRequest(c,actor,now+m),result);
  assert.equal(lock.executeGeneralRiderRequest({...c,id:'past',commandId:'past-request'},actor,pickup).ok,false);
 });
+
+test('standard reschedule atomically replaces only a confirmed dispatch slot and rejects excursion conflicts',t=>{
+ const {cmd,db}=fixture(t);
+ assert.equal(cmd('standard','standard_reserve',0,{startMs:pickup,endMs:pickup+30*m,bufferMs:5*m}).ok,true);
+ cmd('excursion','request',0,{...request,pickupMs:pickup+90*m});assert.equal(cmd('excursion','approve',1,approval).ok,true);
+ assert.equal(cmd('standard','standard_reschedule',1,{startMs:pickup+90*m,endMs:pickup+120*m,bufferMs:5*m}).ok,false);
+ assert.equal(db.prepare("SELECT start_ms FROM reservations WHERE id='standard'").get().start_ms,pickup);
+ assert.equal(cmd('standard','standard_reschedule',1,{startMs:pickup+15*m,endMs:pickup+45*m,bufferMs:5*m}).ok,true);
+ assert.equal(cmd('standard','standard_start',2,{},pickup+15*m).ok,true);
+ assert.equal(cmd('standard','standard_reschedule',3,{startMs:pickup+20*m,endMs:pickup+60*m,bufferMs:5*m}).ok,false);
+});

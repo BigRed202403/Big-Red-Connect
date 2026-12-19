@@ -21,7 +21,7 @@ export function createGeneralRiderRequestHost({origin,sessions,resolvePricing,di
  if(!origin?.startsWith('https://')||new URL(origin).origin!==origin||typeof sessions?.authenticate!=='function'||[resolvePricing,dispatch,clock].some(f=>typeof f!=='function'))throw Error('Verified identity and trusted pricing services required');
  return async(request,env)=>{
   const u=new URL(request.url),quotePath='/secure-rider/excursions/quote',submitPath='/secure-rider/excursions/request';
-  if(env?.EXCURSION_RIDER_ENABLED!=='true'||env.EXCURSION_GENERAL_REQUEST_ENABLED!=='true'||u.origin!==origin||u.search||![quotePath,submitPath].includes(u.pathname))return json({error:'not found'},404);
+  if((env?.EXCURSION_ENVIRONMENT==='production'&&env.EXCURSION_SHARED_DISPATCH_READY!=='true')||env?.EXCURSION_RIDER_ENABLED!=='true'||env.EXCURSION_GENERAL_REQUEST_ENABLED!=='true'||u.origin!==origin||u.search||![quotePath,submitPath].includes(u.pathname))return json({error:'not found'},404);
   if(request.method!=='POST')return json({error:'method not allowed'},405);
   if(request.headers.get('Origin')!==origin)return json({error:'forbidden'},403);
   let actor;try{actor=await sessions.authenticate(request)}catch{return json({error:'unauthorized'},401)}

@@ -428,16 +428,23 @@ export class BookingCoordinator extends ReservationLock {
     }
     lock={action:'reserve',id:c.id,startMs,endMs,bufferMs};
    }else if(old?.kind==='standard'){
-    const allowed={standard_start:['confirmed','active','start'],standard_finish:['active','completed','finish'],standard_cancel:['confirmed','cancelled','cancel']};
+    if(c.action==='standard_reschedule'){
+     const {startMs,endMs,bufferMs}=input;
+     if(old.status!=='confirmed'||![startMs,endMs,bufferMs].every(whole))return fail('invalid standard reschedule');
+     next={...old,window:{startMs,endMs},bufferMs};
+     lock={action:'reschedule',id:c.id,startMs,endMs,bufferMs};
+    }else{
+    const allowed={standard_start:['confirmed','active','start'],standard_finish:['active','completed','finish'],standard_cancel:['confirmed','cancelled','cancel'],standard_abort:['active','cancelled','finish'],standard_close:['confirmed','completed','cancel']};
     const rule=allowed[c.action];
     if(!rule||old.status!==rule[0])return fail('invalid standard transition');
     next={...old,status:rule[1]};
-    if(c.action==='standard_finish'&&old.fareCents!==undefined){
+    if(['standard_finish','standard_close'].includes(c.action)&&old.fareCents!==undefined){
      const fare=paymentQuote({rideKind:'standard',fareCents:old.fareCents});
      next={...next,finalFare:fare,paymentStatus:fare.totalCents===0?'paid':'awaiting_payment'};
     }
-    if(c.action==='standard_cancel'&&old.fareCents!==undefined)next.paymentStatus='not_due';
+    if(['standard_cancel','standard_abort'].includes(c.action)&&old.fareCents!==undefined)next.paymentStatus='not_due';
     lock={action:rule[2],id:c.id};
+    }
    }else if(c.action==='request'){
     if(old)return fail('booking exists');
     next=lifecycle.requestExcursion({...input,id:c.id,capacity:4});
