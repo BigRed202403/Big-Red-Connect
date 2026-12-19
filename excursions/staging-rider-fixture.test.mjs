@@ -6,7 +6,7 @@ test('fixture enrollment requires independent gate, real owner context, exact or
  const maps=new Map();
  const ns={getByName(name){if(!maps.has(name))maps.set(name,new Map());const m=maps.get(name);return {async create(k,v){m.set(k,v)},async consume(k,t){const v=m.get(k);m.delete(k);return v?.expiresAt>t?v:null},async get(k){return m.get(k)??null},async delete(k){m.delete(k)}}}};
  let reservationCalls=0;
- const env={EXCURSION_ENVIRONMENT:'staging',EXCURSION_ADMIN_ENABLED:'true',EXCURSION_RIDER_ENABLED:'false',EXCURSION_RIDER_FIXTURE_ENABLED:'true',EXCURSION_STAGING_ORIGIN:origin,EXCURSION_ACCESS_AUD:'aud',EXCURSION_OWNER_EMAIL:'owner@example.test',RIDER_PROOFS:ns,RIDER_SESSIONS:ns,RESERVATION_LOCK:{getByName(){return {async runFixtureReservation(action,owner,rider){reservationCalls++;assert.equal(action,'create');assert.deepEqual(owner,{role:'owner',id:'owner@example.test'});assert.deepEqual(rider,{role:'rider',id:'brc-owner-sandbox-rider-v1'});return {status:'created',url:'https://sandbox.square.link/u/test'}},async fetch(u,o){const b=JSON.parse(o.body);assert.equal(b.id,'brc-owner-sandbox-excursion-v1');assert.equal(b.actor.id,'brc-owner-sandbox-rider-v1');return new Response(null,{status:404})}}}}};
+ const env={EXCURSION_ENVIRONMENT:'staging',EXCURSION_ADMIN_ENABLED:'true',EXCURSION_RIDER_ENABLED:'false',EXCURSION_RIDER_FIXTURE_ENABLED:'true',EXCURSION_STAGING_ORIGIN:origin,EXCURSION_ACCESS_AUD:'aud',EXCURSION_OWNER_EMAIL:'owner@example.test',RIDER_PROOFS:ns,RIDER_SESSIONS:ns,RESERVATION_LOCK:{getByName(){return {async runFixtureReservation(action,owner,rider){reservationCalls++;assert.ok(['create','balance-create'].includes(action));assert.deepEqual(owner,{role:'owner',id:'owner@example.test'});assert.deepEqual(rider,{role:'rider',id:'brc-owner-sandbox-rider-v1'});return {status:'created',url:'https://sandbox.square.link/u/test'}},async fetch(u,o){const b=JSON.parse(o.body);assert.equal(b.id,'brc-owner-sandbox-excursion-v1');assert.equal(b.actor.id,'brc-owner-sandbox-rider-v1');return new Response(null,{status:404})}}}}};
  const ctx={access:{aud:'aud',getIdentity:async()=>({email:'owner@example.test'})}};
  const req=(a,body,from=origin,cookie)=>new Request(origin+base+'/'+a,{method:a==='payment'?'GET':'POST',headers:{Origin:from,'Content-Type':'application/json',...(cookie?{Cookie:cookie}:{})},...(body===undefined?{}:{body:JSON.stringify(body)})});
  const call=(a,body,from,cookie)=>handleStagingAdmin(req(a,body,from,cookie),env,ctx);
@@ -27,6 +27,14 @@ test('fixture enrollment requires independent gate, real owner context, exact or
  assert.equal((await handleStagingAdmin(req('reservation-create',undefined,'https://evil.example',cookie),enabled,ctx)).status,403);
  assert.equal(reservationCalls,0);
  assert.equal((await handleStagingAdmin(req('reservation-create',undefined,origin,cookie),enabled,ctx)).status,200);assert.equal(reservationCalls,1);
+ const balanceEnabled={...enabled,EXCURSION_RIDER_TRIP_SIMULATION_ENABLED:'true',EXCURSION_RIDER_BALANCE_ENABLED:'true',EXCURSION_SQUARE_BALANCE_ENABLED:'true'};
+ assert.equal((await handleStagingAdmin(req('reservation-balance-create',undefined,origin,cookie),enabled,ctx)).status,404);
+ assert.equal((await handleStagingAdmin(req('reservation-balance-create'),balanceEnabled,ctx)).status,401);
+ assert.equal((await handleStagingAdmin(req('reservation-balance-create',{amount:1},origin,cookie),balanceEnabled,ctx)).status,400);
+ assert.equal((await handleStagingAdmin(req('reservation-balance-create',undefined,'https://evil.example',cookie),balanceEnabled,ctx)).status,403);
+ assert.equal((await handleStagingAdmin(req('reservation-balance-create',undefined,origin,cookie),balanceEnabled,{})).status,403);
+ assert.equal(reservationCalls,1);
+ assert.equal((await handleStagingAdmin(req('reservation-balance-create',undefined,origin,cookie),balanceEnabled,ctx)).status,200);assert.equal(reservationCalls,2);
  assert.equal((await call('session',{proof})).status,401);
  assert.equal((await call('payment',undefined,origin,cookie)).status,404);
  const preview=await call('preview',{durationMinutes:120,passengers:2},origin,cookie);assert.equal(preview.status,200);const v=await preview.json();assert.equal(v.estimatedTotalCents,12000);assert.equal(v.estimatedAfterReservationCents,6000);assert.equal(v.bookingCreated,false);assert.equal(v.policyVersion,'2026-12-17');assert.equal(v.paymentCreated,false);
@@ -96,4 +104,29 @@ test('confirmed rider summary displays schedule and estimates, hides form and pa
  assert.equal(node('preview').hidden,true);for(const a of ['create','recover','reconcile'])assert.equal(button('reservation-'+a).disabled,true);
  await ui.run('reservation-status');assert.equal(mutations,0);
  await ui.run('logout');assert.equal(node('confirmed-summary').hidden,true);assert.equal(node('confirmed-total').textContent,'');assert.equal(node('reservation-panel').hidden,true);
+});
+
+test('balance UI presents final amount, Sandbox link and paid receipt status, no repeated collection after settlement',async()=>{
+ const html=await riderFixturePage(true,true).text();assert.match(html,/Open final balance payment/);assert.doesNotMatch(await riderFixturePage(true).text(),/id="balance-panel"/);
+ const script=html.match(/<script nonce="[^"]+">([\s\S]+)<\/script>/)[1].replace("state();run('payment');","state();return {run,state};");
+ const nodes=new Map(),node=id=>{if(!nodes.has(id))nodes.set(id,{value:'',checked:false,hidden:false,disabled:false,textContent:'',addEventListener(){},removeAttribute(k){delete this[k]}});return nodes.get(id)};
+ const actions=['enroll','session','payment','logout','preview','request','reservation-status','reservation-create','reservation-recover','reservation-reconcile','reservation-balance-create','reservation-balance-recover','reservation-balance-reconcile'];
+ const buttons=actions.map(action=>({...node(action),dataset:{action}})),button=a=>buttons.find(b=>b.dataset.action===a);
+ let paid=false,signed=true,created=false,calls=0;
+ const view=()=>({bookingStatus:paid?'completed':'awaiting_balance',paidCents:paid?12000:6000,reservationCents:6000,allowed:[],trip:{elapsedMinutes:120,fareCents:12000,balanceCents:paid?0:6000},balance:{totalCents:12000,receivedCents:paid?12000:6000,balanceDueCents:paid?0:6000,receiptAvailable:paid,allowed:paid?[]:created?['create','reconcile']:['create']}});
+ const fetch=async(url,options)=>{
+  const action=url.split('/').at(-1);
+  if(action==='payment')return Response.json({status:'paid'},{status:signed?200:401});
+  if(action==='logout'){signed=false;return Response.json({ok:true})}
+  if(action==='reservation-status'){assert.equal(options.method,'GET');return Response.json({status:'ready',...view()})}
+  assert.equal(options.method,'POST');assert.equal(options.body,undefined);calls++;
+  if(action==='reservation-balance-create'){created=true;return Response.json({status:'created',url:'https://sandbox.square.link/u/balance',...view()})}
+  if(action==='reservation-balance-reconcile'){paid=true;return Response.json({status:'settled',...view()})}
+  throw Error('unexpected action');
+ };
+ const ui=new Function('document','fetch',script)({getElementById:node,querySelectorAll:()=>buttons},fetch);
+ await ui.run('payment');assert.equal(node('balance-panel').hidden,false);assert.equal(node('balance-due').textContent,'$60.00');assert.equal(button('reservation-balance-create').disabled,false);assert.equal(button('reservation-create').disabled,true);assert.equal(calls,0);
+ await ui.run('reservation-balance-create');assert.equal(node('balance-link').href,'https://sandbox.square.link/u/balance');assert.equal(node('balance-link').hidden,false);
+ await ui.run('reservation-balance-reconcile');assert.equal(node('balance-due').textContent,'$0.00');assert.equal(node('balance-received').textContent,'$120.00');assert.match(node('balance-receipt').textContent,/Available/);assert.equal(node('balance-link').hidden,true);assert.equal(button('reservation-balance-create').disabled,true);assert.equal(button('reservation-balance-reconcile').disabled,true);assert.equal(calls,2);
+ await ui.run('logout');assert.equal(node('balance-panel').hidden,true);assert.equal(node('balance-receipt').textContent,'');
 });
