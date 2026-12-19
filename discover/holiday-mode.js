@@ -177,6 +177,8 @@
   if (!gamesPanel || !gamePanel || !gameContent) return;
 
   let timer = null;
+  let reviewTimer = null;
+  function clearHolidayTimers() { clearInterval(timer); clearTimeout(reviewTimer); }
 
   function shuffledCopy(items) {
     const copy = [...items];
@@ -258,7 +260,7 @@
   }
 
   function startHolidayTrivia() {
-    clearInterval(timer);
+    clearHolidayTimers();
     const state = {
       rounds: buildRounds(),
       round: 0,
@@ -269,7 +271,7 @@
     };
 
     function renderRound() {
-      clearInterval(timer);
+      clearHolidayTimers();
       if (state.round >= 15) {
         renderResults(state);
         return;
@@ -292,28 +294,41 @@
         </div>
         <h2 class="game-title">${escapeHtml(meta.label)} Trivia</h2>
         <div class="game-prompt">${escapeHtml(question)}</div>
+        <div id="holidayTriviaReview" hidden style="flex:0 0 auto; align-items:center; justify-content:center; flex-wrap:wrap; gap:6px; margin:0 auto; width:100%;">
+          <div id="holidayTriviaResult" class="result-text" aria-live="polite"></div>
+          <button id="holidayTriviaNext" class="next-btn" type="button" style="min-height:44px; margin:0;">${state.round === 14 ? "See Results" : "Next Question"}</button>
+        </div>
         <div class="answer-grid">
           ${answers.map((answer,index) => `
             <button class="answer-btn" data-holiday-answer="${index}" type="button">${escapeHtml(answer)}</button>
           `).join("")}
         </div>
-        <div id="holidayTriviaResult" class="result-text" aria-live="polite"></div>
-        <div class="next-row">
-          <button id="holidayTriviaNext" class="next-btn" type="button" hidden>
-            ${state.round === 14 ? "See Results" : "Next Question"}
-          </button>
-        </div>
+
       `;
 
       const buttons = [...gameContent.querySelectorAll("[data-holiday-answer]")];
       const result = document.getElementById("holidayTriviaResult");
       const next = document.getElementById("holidayTriviaNext");
+      const review = document.getElementById("holidayTriviaReview");
+      let advanced = false;
+      let reviewDeadline = 0;
+      function advance() {
+        if (advanced || !finished || gamePanel.hidden || !next.isConnected) return;
+        advanced = true;
+        clearHolidayTimers();
+        state.round += 1;
+        renderRound();
+      }
 
       function finish(choice) {
         if (finished) return;
         finished = true;
-        clearInterval(timer);
-        buttons.forEach(button => button.disabled = true);
+        reviewDeadline = Date.now() + 1800;
+        buttons.forEach((button,index) => {
+          button.disabled = true;
+          if (index === correct) button.classList.add("correct");
+          if (index === choice && choice !== correct) button.classList.add("wrong");
+        });
 
         if (choice === correct) {
           state.correct += 1;
@@ -326,19 +341,22 @@
           result.textContent = `Answer: ${answers[correct]}`;
         }
 
-        next.hidden = false;
+        review.hidden = false;
+        review.style.display = "flex";
+        const clock = document.getElementById("holidayTriviaTime");
+        if (clock) clock.textContent = "Review";
+        reviewTimer = setTimeout(advance, 1800);
       }
 
       buttons.forEach(button => {
         button.addEventListener("click", () => finish(Number(button.dataset.holidayAnswer)));
       });
 
-      next.addEventListener("click", () => {
-        state.round += 1;
-        renderRound();
-      });
+      next.addEventListener("click", advance);
 
       timer = setInterval(() => {
+        if (gamePanel.hidden || !next.isConnected) { clearHolidayTimers(); return; }
+        if (finished) { if (Date.now() >= reviewDeadline) advance(); return; }
         const msLeft = Math.max(0, deadline - Date.now());
         remaining = Math.ceil(msLeft / 1000);
         const clock = document.getElementById("holidayTriviaTime");
@@ -377,7 +395,7 @@
   }, true);
 
   if (backToGamesBtn) {
-    backToGamesBtn.addEventListener("click", () => clearInterval(timer), true);
+    backToGamesBtn.addEventListener("click", clearHolidayTimers, true);
   }
 
   // The core Discover script loads after this module and may rewrite labels.
