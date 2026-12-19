@@ -22,8 +22,8 @@ export function approve(r,{nowMs,holdMinutes=POLICY.holdMinutes,repositionMinute
 export function confirm(r,{nowMs,dispatchClear,payment}) {
   requireThat(r.status==='awaiting_payment','not awaiting payment');
   requireThat(typeof payment.reference==='string'&&payment.reference.trim(),'payment reference required');
-  requireThat(confirmationEligible({driverApproved:r.driverApproved,dispatchClear,holdExpiresMs:r.holdExpiresMs,nowMs,reservationPaidCents:payment.amountCents,paymentVerified:payment.verified,method:payment.method,cardAuthorization:payment.cardAuthorization,establishedCustomer:payment.establishedCustomer,goodPaymentStanding:payment.goodPaymentStanding,alternateApproved:payment.alternateApproved}),'confirmation blocked');
-  return {...r,status:'confirmed',paidCents:payment.amountCents,paymentMethod:payment.method,reservationReference:payment.reference};
+  requireThat(confirmationEligible({driverApproved:r.driverApproved,dispatchClear,holdExpiresMs:r.holdExpiresMs,nowMs,reservationPaidCents:payment.amountCents,paymentVerified:payment.verified,method:payment.method,cardAuthorization:payment.cardAuthorization,hostedCheckoutVerified:payment.hostedCheckoutVerified,establishedCustomer:payment.establishedCustomer,goodPaymentStanding:payment.goodPaymentStanding,alternateApproved:payment.alternateApproved}),'confirmation blocked');
+  return {...r,status:'confirmed',paidCents:payment.amountCents,paymentMethod:payment.method,reservationReference:payment.reference,...(payment.hostedCheckoutVerified===true?{reservationChannel:'hosted_checkout'}:{})};
 }
 export function expire(r,nowMs) {
   requireThat(r.status==='awaiting_payment'&&whole(nowMs)&&nowMs>=r.holdExpiresMs,'hold not expired');

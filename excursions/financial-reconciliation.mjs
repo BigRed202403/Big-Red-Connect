@@ -111,7 +111,7 @@ const FINANCIAL_SELECT=`SELECT b.id,b.revision,b.record,
  s.reference AS settlement_ref,s.method AS settlement_method,s.amount_cents AS settlement_amount,
  d.reference AS disposition_ref,d.disposition,d.amount_cents AS disposition_amount,
  q.state AS refund_state,
- r.state AS reservation_state,r.reference AS reservation_ref,r.intent AS reservation_intent,
+ COALESCE(r.state,CASE WHEN h.state='created' THEN 'submitted' ELSE h.state END) AS reservation_state,COALESCE(r.reference,h.payment_id) AS reservation_ref,COALESCE(r.intent,h.intent) AS reservation_intent,
  p.state AS balance_state,p.reference AS balance_ref,p.intent AS balance_intent,
  rf.fee_cents AS reservation_fee,pf.fee_cents AS balance_fee
  FROM booking_state b
@@ -119,8 +119,9 @@ const FINANCIAL_SELECT=`SELECT b.id,b.revision,b.record,
  LEFT JOIN reservation_payment_dispositions d ON d.booking_id=b.id
  LEFT JOIN refund_queue q ON q.booking_id=b.id
  LEFT JOIN charge_intents r ON r.booking_id=b.id AND r.purpose='reservation'
+ LEFT JOIN hosted_checkout_intents h ON h.booking_id=b.id
  LEFT JOIN charge_intents p ON p.booking_id=b.id AND p.purpose='balance'
- LEFT JOIN square_fee_snapshots rf ON rf.payment_id=r.reference AND rf.booking_id=b.id AND rf.purpose='reservation'
+ LEFT JOIN square_fee_snapshots rf ON rf.payment_id=COALESCE(r.reference,h.payment_id) AND rf.booking_id=b.id AND rf.purpose='reservation'
  LEFT JOIN square_fee_snapshots pf ON pf.payment_id=p.reference AND pf.booking_id=b.id AND pf.purpose='balance'
 `;
 // Single booking only; caller must authorize access before reading.

@@ -3,6 +3,7 @@ import {SquareFeeLedger} from './square-fees.mjs';
 import {readFinancialPage,readDriverPayment,readRiderPayment} from './financial-reconciliation.mjs';
 import {paymentQuote} from './payment-policy.mjs';
 import {ReservationPaymentAttempts} from './reservation-payment-attempt.mjs';
+import {HostedCheckoutIntents} from './hosted-checkout-intents.mjs';
 import {PaymentIntents} from './payment-intents.mjs';
 import {ReservationLock} from './reservation-lock.mjs';
 import * as lifecycle from './lifecycle.mjs';
@@ -17,8 +18,13 @@ export class BookingCoordinator extends ReservationLock {
   this.env=env;
   this.sql.exec('CREATE TABLE IF NOT EXISTS reservation_payment_dispositions (reference TEXT PRIMARY KEY, booking_id TEXT NOT NULL UNIQUE, attempt_id TEXT NOT NULL, disposition TEXT NOT NULL, amount_cents INTEGER NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS refund_queue (booking_id TEXT PRIMARY KEY, payment_id TEXT NOT NULL UNIQUE, state TEXT NOT NULL)');
-  this.paymentAttempts=new ReservationPaymentAttempts(this.storage);
-  this.paymentIntents=new PaymentIntents(this.storage);
+  this.hostedCheckout=new HostedCheckoutIntents(this.storage,{
+   prepareGuard:id=>{if(this.paymentAttempts.get(id)||this.paymentIntents.get(id,'reservation'))throw Error('Saved-card attempt requires reconciliation')},
+   verifyGuard:reference=>{if(this.sql.exec('SELECT reference FROM charge_intents WHERE reference=?',reference).toArray().length)throw Error('Payment reference belongs to another intent')}
+  });
+  const savedGuard=id=>{if(this.hostedCheckout.get(id))throw Error('Hosted checkout requires reconciliation')};
+  this.paymentAttempts=new ReservationPaymentAttempts(this.storage,savedGuard);
+  this.paymentIntents=new PaymentIntents(this.storage,{reservationGuard:savedGuard,verifyGuard:reference=>{if(this.sql.exec('SELECT payment_id FROM hosted_checkout_intents WHERE payment_id=?',reference).toArray().length)throw Error('Payment reference belongs to hosted checkout')}});
   this.squareFees=new SquareFeeLedger(this.storage);
   this.projectionTask=null;
   this.sql.exec('CREATE TABLE IF NOT EXISTS excursion_balance_settlements (booking_id TEXT PRIMARY KEY, reference TEXT NOT NULL UNIQUE, method TEXT NOT NULL, amount_cents INTEGER NOT NULL, settled_ms INTEGER NOT NULL, confirmed_by TEXT)');
@@ -117,13 +123,52 @@ export class BookingCoordinator extends ReservationLock {
    return Response.json(result,{status:result.ok?200:409});
   }catch{return Response.json({ok:false,error:'transaction failed'},{status:503})}
  }
+ // Private entry point; upstream must independently authenticate owner.
+ async beginHostedReservation({bookingId,actor},now){
+  if(!nonempty(bookingId)||actor?.role!=='owner'||!nonempty(actor.id)||!whole(now))throw Error('Owner and valid booking required');
+  const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(['brc-hosted-reservation-v1',bookingId])));
+  const key=Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,'0')).join('');
+  const intent={bookingId,bookingReference:'brc-'+key.slice(0,36),idempotencyKey:'brc-hosted-'+key,purpose:'reservation',amountCents:6000,authorized:true};
+  return this.hostedCheckout.prepare(intent,()=>{
+   const row=this.sql.exec('SELECT record FROM booking_state WHERE id=?',bookingId).toArray()[0];
+   const b=row?JSON.parse(row.record):null;
+   const hold=this.sql.exec('SELECT * FROM reservations WHERE id=?',bookingId).toArray()[0];
+   if(!b||b.kind==='standard'||b.status!=='awaiting_payment'||b.driverApproved!==true||b.paidCents!==0||!whole(b.holdExpiresMs)||b.holdExpiresMs<=now||hold?.state!=='hold'||hold.expires_ms!==b.holdExpiresMs)throw Error('Reservation unavailable');
+  }).intent;
+ }
+ // Consume only the private, independently verified hosted checkout ledger.
+ finalizeHostedReservation({bookingId,paymentReference},now){
+  if(!whole(now))throw Error('Invalid clock');
+  return this.storage.transactionSync(()=>{
+   const paid=this.hostedCheckout.get(bookingId);
+   if(paid?.state!=='verified'||paid.paymentReference!==paymentReference||paid.intent.amountCents!==6000||this.paymentAttempts.get(bookingId)||this.paymentIntents.get(bookingId,'reservation'))throw Error('Verified exclusive checkout required');
+   const attemptId='hosted:'+paid.checkout.linkId;
+   const prior=this.sql.exec('SELECT * FROM reservation_payment_dispositions WHERE booking_id=?',bookingId).toArray()[0];
+   if(prior){
+    if(prior.reference!==paymentReference||prior.attempt_id!==attemptId)throw Error('Conflicting disposition');
+    return {confirmed:prior.disposition==='confirmed',refundPending:prior.disposition==='refund_pending'&&this.sql.exec('SELECT state FROM refund_queue WHERE booking_id=?',bookingId).toArray()[0]?.state!=='completed'};
+   }
+   const row=this.sql.exec('SELECT * FROM booking_state WHERE id=?',bookingId).toArray()[0];
+   if(!row||this.sql.exec('SELECT reference FROM payment_references WHERE reference=?',paymentReference).toArray().length)throw Error('Invalid payment disposition');
+   const b=JSON.parse(row.record);
+   let confirmed=false;
+   if(b.status==='awaiting_payment'){
+    const result=this.commit({id:bookingId,commandId:'hosted-finalize:'+paid.intent.idempotencyKey,expectedRevision:row.revision,action:'confirm',input:{payment:{reference:paymentReference,amountCents:6000,verified:true,method:'square',hostedCheckoutVerified:true}}},now);
+    confirmed=result.ok===true;
+   }
+   if(!confirmed)this.sql.exec('INSERT INTO payment_references VALUES (?,?)',paymentReference,bookingId);
+   this.sql.exec('INSERT INTO reservation_payment_dispositions VALUES (?,?,?,?,?)',paymentReference,bookingId,attemptId,confirmed?'confirmed':'refund_pending',6000);
+   if(!confirmed)this.enqueueRefund(bookingId,paymentReference);
+   return {confirmed,refundPending:!confirmed};
+  });
+ }
  // Internal only. Consume the authoritative verified ledger, not caller payment flags.
  finalizeReservationPayment({bookingId,attemptId,paymentReference},now){
   return this.storage.transactionSync(()=>{
    const fail=()=>{throw Error('Verified reservation payment required')};
    const attempt=this.paymentAttempts.get(bookingId);
    const paid=this.paymentIntents.get(bookingId,'reservation');
-   if(!attempt||attempt.attempt_id!==attemptId||!['payment_verified','confirmed'].includes(attempt.state)||attempt.payment_ref!==paymentReference||paid?.state!=='verified'||paid.reference!==paymentReference||paid.intent.amountCents!==6000||paid.intent.cardId!==attempt.card_id||paid.intent.consentId!==attempt.consent_id)fail();
+   if(this.hostedCheckout.get(bookingId)||!attempt||attempt.attempt_id!==attemptId||!['payment_verified','confirmed'].includes(attempt.state)||attempt.payment_ref!==paymentReference||paid?.state!=='verified'||paid.reference!==paymentReference||paid.intent.amountCents!==6000||paid.intent.cardId!==attempt.card_id||paid.intent.consentId!==attempt.consent_id)fail();
    const previous=this.sql.exec('SELECT * FROM reservation_payment_dispositions WHERE booking_id=?',bookingId).toArray()[0];
    if(previous){
     if(previous.reference!==paymentReference||previous.attempt_id!==attemptId)fail();
@@ -222,7 +267,9 @@ export class BookingCoordinator extends ReservationLock {
  // Internal refund eligibility resolver. Square refunds only; alternate payment
  // methods require administrative review outside this adapter.
  refundObligation(bookingId){
-  const paid=this.paymentIntents.get(bookingId,'reservation');
+  const saved=this.paymentIntents.get(bookingId,'reservation'),hosted=this.hostedCheckout.get(bookingId);
+  if(saved&&hosted)return null;
+  const paid=hosted?{state:hosted.state,intent:hosted.intent,reference:hosted.paymentReference}:saved;
   if(paid?.state!=='verified'||paid.intent.amountCents!==6000)return null;
   const disposition=this.sql.exec('SELECT * FROM reservation_payment_dispositions WHERE booking_id=?',bookingId).toArray()[0];
   if(!disposition||disposition.reference!==paid.reference)return null;
@@ -285,6 +332,7 @@ export class BookingCoordinator extends ReservationLock {
  execute(c,now){
   if(!c||!nonempty(c.id)||!nonempty(c.commandId)||!Number.isSafeInteger(c.expectedRevision)||c.expectedRevision<0)return {ok:false,error:'invalid command'};
   return this.storage.transactionSync(()=>{
+   if(c.action==='confirm'&&(c.input?.payment?.hostedCheckoutVerified===true||this.hostedCheckout.get(c.id)||this.paymentAttempts.get(c.id)||this.paymentIntents.get(c.id,'reservation')))return {ok:false,error:'dedicated financial operation required'};
    if(['confirm','settle'].includes(c.action)&&this.sql.exec('SELECT rider_id FROM booking_rider_owners WHERE booking_id=?',c.id).toArray().length)return {ok:false,error:'dedicated financial operation required'};
    return this.commit(c,now);
   });

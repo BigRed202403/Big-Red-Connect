@@ -3,7 +3,8 @@
 // Instantiate with the same SQLite storage as the authoritative coordinator.
 const valid=(x,max=200)=>typeof x==='string'&&x.trim().length>0&&x.length<=max;
 export class PaymentIntents{
- constructor(storage){
+ constructor(storage,{reservationGuard=()=>{},verifyGuard=()=>{}}={}){
+  this.reservationGuard=reservationGuard;this.verifyGuard=verifyGuard;
   this.storage=storage;this.sql=storage.sql;
   this.sql.exec('CREATE TABLE IF NOT EXISTS charge_intents (booking_id TEXT NOT NULL, purpose TEXT NOT NULL, intent TEXT NOT NULL, state TEXT NOT NULL, reference TEXT UNIQUE, PRIMARY KEY(booking_id,purpose))');
  }
@@ -12,6 +13,7 @@ export class PaymentIntents{
   if(![bookingId,cardId,customerId,consentId].every(x=>valid(x))||!valid(bookingReference,40)||!valid(idempotencyKey,45)||authorized!==true||!['reservation','balance'].includes(purpose)||!Number.isSafeInteger(amountCents)||amountCents<=0||(purpose==='reservation'&&amountCents!==6000))throw Error('Invalid charge intent');
   const intent={bookingId,purpose,cardId,customerId,amountCents,bookingReference,consentId,authorized,idempotencyKey};
   return this.storage.transactionSync(()=>{
+   if(purpose==='reservation')this.reservationGuard(bookingId);
    const existing=this.get(bookingId,purpose);
    if(existing){
     if(JSON.stringify(existing.intent)!==JSON.stringify(intent))throw Error('Existing charge intent must be reconciled');
@@ -37,6 +39,7 @@ export class PaymentIntents{
   return this.storage.transactionSync(()=>{
    const row=this.get(bookingId,purpose);
    if(!row||!['submitted','verified'].includes(row.state)||payment?.verified!==true||payment.method!=='square'||payment.amountCents!==row.intent.amountCents||!valid(payment.reference))throw Error('Payment not verified');
+   this.verifyGuard(payment.reference);
    if(row.state==='verified'&&row.reference!==payment.reference)throw Error('Conflicting payment reference');
    this.sql.exec("UPDATE charge_intents SET state='verified',reference=? WHERE booking_id=? AND purpose=?",payment.reference,bookingId,purpose);
    return this.get(bookingId,purpose);

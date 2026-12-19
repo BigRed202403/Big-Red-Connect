@@ -9,3 +9,6 @@ References:
 - https://developer.squareup.com/docs/checkout-api/optional-checkout-configurations
 - https://developer.squareup.com/reference/square/objects/Order
 - https://developer.squareup.com/reference/square/objects/Payment
+
+## Coordinator integration checkpoint
+Owner-only private beginHostedReservation claims an approved hold and deterministic booking-specific key in the same SQLite transaction as intent creation. Saved-card reservation attempts and hosted checkout exclude one another; generic confirmation cannot apply an outstanding hosted or saved-card attempt. Verified hosted receipts confirm without saved-card consent, or queue a full refund if confirmation is no longer possible. Finance reads include hosted receipts. The existing verified refund queue handles eligible cancellation and late payment. These are isolated code changes, not a remote Worker update. Hosted processing-fee discovery, link expiry/deletion and additional/reused-link payment reconciliation, actual provider testing, owner Access authentication, and balance collection without saved-card consent remain incomplete. No route or scheduled provider call enabled.

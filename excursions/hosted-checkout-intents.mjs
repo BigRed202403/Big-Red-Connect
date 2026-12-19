@@ -4,7 +4,8 @@ import {validateReservationCheckout} from './square-hosted-checkout.mjs';
 // It records verified receipts only; it cannot confirm or settle bookings.
 const valid=(x,max=200)=>typeof x==='string'&&x.length>0&&x.length<=max&&x.trim()===x;
 export class HostedCheckoutIntents {
- constructor(storage){
+ constructor(storage,{prepareGuard=()=>{},verifyGuard=()=>{}}={}){
+  this.prepareGuard=prepareGuard;this.verifyGuard=verifyGuard;
   this.storage=storage;this.sql=storage.sql;
   this.sql.exec('CREATE TABLE IF NOT EXISTS hosted_checkout_intents (booking_id TEXT PRIMARY KEY, booking_reference TEXT NOT NULL UNIQUE, idempotency_key TEXT NOT NULL UNIQUE, intent TEXT NOT NULL, state TEXT NOT NULL, link_id TEXT UNIQUE, order_id TEXT UNIQUE, location_id TEXT, url TEXT, payment_id TEXT UNIQUE)');
  }
@@ -12,11 +13,12 @@ export class HostedCheckoutIntents {
   const r=this.sql.exec('SELECT * FROM hosted_checkout_intents WHERE booking_id=?',id).toArray()[0];
   return r?{intent:JSON.parse(r.intent),state:r.state,checkout:r.order_id?{linkId:r.link_id,orderId:r.order_id,locationId:r.location_id,url:r.url}:null,paymentReference:r.payment_id}:null;
  }
- prepare(input){
+ prepare(input,assertEligible=()=>{}){
   validateReservationCheckout(input);
   const {bookingId,bookingReference,idempotencyKey,purpose,amountCents,authorized}=input;
   const intent={bookingId,bookingReference,idempotencyKey,purpose,amountCents,authorized};
   return this.storage.transactionSync(()=>{
+   this.prepareGuard(bookingId);assertEligible();
    const row=this.get(bookingId);
    if(row){if(JSON.stringify(row.intent)!==JSON.stringify(intent))throw Error('Existing checkout intent must be reconciled');return row}
    this.sql.exec("INSERT INTO hosted_checkout_intents(booking_id,booking_reference,idempotency_key,intent,state) VALUES (?,?,?,?,'prepared')",bookingId,bookingReference,idempotencyKey,JSON.stringify(intent));
@@ -43,6 +45,7 @@ export class HostedCheckoutIntents {
   return this.storage.transactionSync(()=>{
    const row=this.get(id);
    if(!row||!['created','verified'].includes(row.state)||p?.verified!==true||p.method!=='square'||p.amountCents!==6000||p.orderId!==row.checkout.orderId||p.linkId!==row.checkout.linkId||p.locationId!==row.checkout.locationId||!valid(p.reference))throw Error('Payment not verified for checkout');
+   this.verifyGuard(p.reference);
    if(row.state==='verified'&&row.paymentReference!==p.reference)throw Error('Conflicting checkout payment');
    this.sql.exec("UPDATE hosted_checkout_intents SET state='verified',payment_id=? WHERE booking_id=?",p.reference,id);
    return this.get(id);

@@ -1,7 +1,8 @@
 // Internal SQLite attempt journal. No raw card information or SDK tokens stored.
 // A pending attempt must be reconciled, never replaced by a new blind attempt.
 export class ReservationPaymentAttempts{
- constructor(storage){
+ constructor(storage,reservationGuard=()=>{}){
+  this.reservationGuard=reservationGuard;
   this.storage=storage;this.sql=storage.sql;
   this.sql.exec('CREATE TABLE IF NOT EXISTS reservation_payment_attempts (booking_id TEXT PRIMARY KEY,rider_id TEXT NOT NULL,attempt_id TEXT NOT NULL UNIQUE,state TEXT NOT NULL,card_id TEXT,consent_id TEXT,payment_ref TEXT)');
  }
@@ -9,6 +10,7 @@ export class ReservationPaymentAttempts{
  begin({bookingId,riderId,attemptId}){
   if(![bookingId,riderId,attemptId].every(x=>typeof x==='string'&&x.trim()&&x.length<=200))throw Error('Invalid attempt identity');
   return this.storage.transactionSync(()=>{
+   this.reservationGuard(bookingId);
    const row=this.get(bookingId);
    if(row)throw Error('Existing reservation payment attempt; reconcile first');
    this.sql.exec("INSERT INTO reservation_payment_attempts VALUES (?,?,?,'started',NULL,NULL,NULL)",bookingId,riderId,attemptId);
