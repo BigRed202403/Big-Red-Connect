@@ -1,0 +1,35 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {handleStagingAdmin} from './staging-admin-host.mjs';
+import {verifySquareSandboxLocation} from './staging-square-probe.mjs';
+const origin='https://isolated.example',env={EXCURSION_ENVIRONMENT:'staging',EXCURSION_ADMIN_ENABLED:'true',EXCURSION_STAGING_ORIGIN:origin,EXCURSION_OWNER_EMAIL:'owner@example.test',EXCURSION_ACCESS_AUD:'stage-aud',EXCURSION_SQUARE_SANDBOX_CHECK:'true',SQUARE_SANDBOX_API_VERSION:'2026-01-22',SQUARE_SANDBOX_ACCESS_TOKEN:'fake-token',SQUARE_SANDBOX_LOCATION_ID:'location'};
+const ctx=(aud='stage-aud',identity={email:'owner@example.test'})=>({access:{aud,async getIdentity(){return identity}}});
+const request=(path='/secure-admin/staging-health',method='GET',site=origin,from=origin,body)=>new Request(site+path,{method,headers:{Origin:from,'Cf-Access-Authenticated-User-Email':'owner@example.test','Cf-Access-Jwt-Assertion':'forged','X-Role':'owner'},...(body===undefined?{}:{body})});
+test('staging admin requires authenticated context with exact audience and owner',async()=>{
+ for(const context of [{},ctx('live-aud'),ctx('stage-aud',{email:'other@example.test'}),ctx('stage-aud',{email:'owner@example.test',service_token_id:'service'}),{access:{aud:'stage-aud',getIdentity:async()=>{throw Error('private')}}}]){
+  assert.equal((await handleStagingAdmin(request(),env,context)).status,403);
+ }
+ const res=await handleStagingAdmin(request(),env,ctx());assert.equal(res.status,200);assert.deepEqual(await res.json(),{ok:true,environment:'staging',ownerAuthenticated:true,squareProbeEnabled:true});
+});
+test('staging admin denies disabled, production, cross-host and unrecognized routes',async()=>{
+ for(const e of [{...env,EXCURSION_ENVIRONMENT:'production'},{...env,EXCURSION_ADMIN_ENABLED:'false'}])assert.equal((await handleStagingAdmin(request(),e,ctx())).status,404);
+ assert.equal((await handleStagingAdmin(request('/secure-admin/staging-health','GET','https://evil.example'),env,ctx())).status,404);
+ assert.equal((await handleStagingAdmin(request('/secure-admin/rider-enrollment','POST'),env,ctx())).status,404);
+ assert.equal((await handleStagingAdmin(request('/secure-admin/staging-health?token=x'),env,ctx())).status,404);
+});
+test('Square probe requires owner, explicit gate, same origin and empty POST without credential disclosure',async()=>{
+ let calls=0;const probe=async()=>{calls++;return true};
+ const p='/secure-admin/square-sandbox-check';
+ for(const [req,e,context,status] of [[request(p,'GET'),env,ctx(),405],[request(p,'POST',origin,'https://wrong.example'),env,ctx(),403],[request(p,'POST',origin,origin,'{}'),env,ctx(),400],[request(p,'POST'),{...env,EXCURSION_SQUARE_SANDBOX_CHECK:'false'},ctx(),404],[request(p,'POST'),env,{},403]])assert.equal((await handleStagingAdmin(req,e,context,{probe})).status,status);
+ assert.equal(calls,0);
+ const res=await handleStagingAdmin(request(p,'POST'),env,ctx(),{probe});assert.equal(res.status,200);assert.deepEqual(await res.json(),{ok:true,environment:'sandbox'});assert.equal(calls,1);
+});
+test('Square location check uses only read-only Sandbox URL and exact returned capability',async()=>{
+ const location={id:'location',status:'ACTIVE',currency:'USD',capabilities:['CREDIT_CARD_PROCESSING'],name:'private'};
+ let calls=0;const fetcher=async(u,o)=>{calls++;assert.equal(u,'https://connect.squareupsandbox.com/v2/locations/location');assert.equal(o.method,'GET');assert.equal(o.redirect,'error');assert.equal(o.headers.Authorization,'Bearer fake-token');return Response.json({location})};
+ assert.equal(await verifySquareSandboxLocation(env,fetcher),true);
+ for(const e of [{...env,EXCURSION_ENVIRONMENT:'production'},{...env,EXCURSION_SQUARE_SANDBOX_CHECK:'false'},{...env,SQUARE_SANDBOX_ACCESS_TOKEN:''},{...env,SQUARE_SANDBOX_LOCATION_ID:'main'}])assert.equal(await verifySquareSandboxLocation(e,fetcher),false);
+ assert.equal(calls,1);
+ for(const patch of [{id:'another'},{currency:'CAD'},{status:'INACTIVE'},{capabilities:[]}])assert.equal(await verifySquareSandboxLocation(env,async()=>Response.json({location:{...location,...patch}})),false);
+ assert.equal(await verifySquareSandboxLocation(env,async()=>{throw Error('secret provider error')}),false);
+});

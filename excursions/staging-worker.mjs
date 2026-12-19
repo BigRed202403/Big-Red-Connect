@@ -3,6 +3,7 @@ import {BookingCoordinator} from './booking-coordinator.mjs';
 import {RiderProofStore} from './rider-proof-store.mjs';
 import {RiderSessionStore} from './rider-session-store.mjs';
 import {createStagingRiderAuth} from './staging-rider-auth.mjs';
+import {handleStagingAdmin} from './staging-admin-host.mjs';
 
 // Separate Worker-local SQLite namespaces. No production bindings or public
 // pass-through to coordinator, proof or session storage.
@@ -29,8 +30,10 @@ export class StagingRiderSessionStore extends DurableObject {
 
 const hidden=()=>Response.json({error:'not found'},{status:404,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 export default {
- async fetch(request,env){
-  if(env?.EXCURSION_ENVIRONMENT!=='staging'||env.EXCURSION_RIDER_ENABLED!=='true')return hidden();
+ async fetch(request,env,ctx){
+  if(env?.EXCURSION_ENVIRONMENT!=='staging')return hidden();
+  if(new URL(request.url).pathname.startsWith('/secure-admin/'))return handleStagingAdmin(request,env,ctx);
+  if(env.EXCURSION_RIDER_ENABLED!=='true')return hidden();
   const origin=env.EXCURSION_STAGING_ORIGIN;
   try{
    if(!origin||new URL(origin).origin!==origin||!origin.startsWith('https://')||new URL(request.url).origin!==origin)return hidden();

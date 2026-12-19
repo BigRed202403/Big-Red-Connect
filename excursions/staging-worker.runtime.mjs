@@ -7,9 +7,10 @@ import {Miniflare} from 'miniflare';
 const meta=JSON.parse(await readFile(new URL('./staging-worker-upload.json',import.meta.url),'utf8'));
 const origin='https://isolated.example';
 const hash=token=>createHash('sha256').update(token).digest('hex');
-function runtime(t,{enabled=false}={}){
+function runtime(t,{enabled=false,admin=false}={}){
  const vars=Object.fromEntries(meta.bindings.filter(b=>b.type==='plain_text').map(b=>[b.name,b.text]));
  if(enabled){vars.EXCURSION_RIDER_ENABLED='true';vars.EXCURSION_STAGING_ORIGIN=origin}
+ if(admin)Object.assign(vars,{EXCURSION_ADMIN_ENABLED:'true',EXCURSION_SQUARE_SANDBOX_CHECK:'true',EXCURSION_STAGING_ORIGIN:origin,EXCURSION_ACCESS_AUD:'mock-aud',EXCURSION_OWNER_EMAIL:'owner@example.test'});
  const durableObjects=Object.fromEntries(meta.bindings.filter(b=>b.type==='durable_object_namespace').map(b=>[b.name,{className:b.class_name,useSQLite:meta.migrations.new_sqlite_classes.includes(b.class_name)}]));
  const mf=new Miniflare({modules:true,scriptPath:fileURLToPath(new URL('./'+meta.main_module,import.meta.url)),compatibilityDate:meta.compatibility_date,bindings:vars,durableObjects});
  t.after(()=>mf.dispose());return mf;
@@ -43,4 +44,12 @@ test('actual Worker runtime: one-use credentials, coordinator ownership and revo
  for(const path of ['/secure-admin/rider-enrollment','/finance','/rider-payment?id=ride','/owned-rider-payment','/'])assert.equal((await send(mf,path,{body:{riderId:'alice'},cookie})).status,404);
  assert.equal((await send(mf,'/secure-rider/logout',{body:{},cookie})).status,200);
  assert.equal((await send(mf,'/secure-rider/payment?id=ride',{cookie})).status,401);
+});
+
+test('actual runtime rejects forged owner headers when Access context is absent even with staging admin gate enabled',async t=>{
+ const mf=runtime(t,{admin:true});
+ const res=await mf.dispatchFetch(origin+'/secure-admin/staging-health',{headers:{'Cf-Access-Jwt-Assertion':'forged','Cf-Access-Authenticated-User-Email':'owner@example.test','X-Role':'owner'}});
+ assert.equal(res.status,403);assert.equal(res.headers.get('Cache-Control'),'no-store');
+ const probe=await mf.dispatchFetch(origin+'/secure-admin/square-sandbox-check',{method:'POST',headers:{Origin:origin,'Cf-Access-Authenticated-User-Email':'owner@example.test'}});
+ assert.equal(probe.status,403);
 });

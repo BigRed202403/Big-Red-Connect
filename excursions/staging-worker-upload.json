@@ -18,6 +18,31 @@
       "text": ""
     },
     {
+      "type": "plain_text",
+      "name": "EXCURSION_ADMIN_ENABLED",
+      "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_ACCESS_AUD",
+      "text": ""
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_OWNER_EMAIL",
+      "text": ""
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_SQUARE_SANDBOX_CHECK",
+      "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "SQUARE_SANDBOX_API_VERSION",
+      "text": "2026-01-22"
+    },
+    {
       "type": "durable_object_namespace",
       "name": "RESERVATION_LOCK",
       "class_name": "StagingBookingCoordinator"
