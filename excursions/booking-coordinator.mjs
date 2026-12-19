@@ -136,6 +136,13 @@ export class BookingCoordinator extends ReservationLock {
    if(!b||b.kind==='standard'||b.status!=='awaiting_payment'||b.driverApproved!==true||b.paidCents!==0||!whole(b.holdExpiresMs)||b.holdExpiresMs<=now||hold?.state!=='hold'||hold.expires_ms!==b.holdExpiresMs)throw Error('Reservation unavailable');
   }).intent;
  }
+ // Synchronous private closure check, invoked within the journal transaction.
+ assertHostedClosureEligible(bookingId,now){
+  if(!nonempty(bookingId)||!whole(now))throw Error('Invalid closure context');
+  const row=this.sql.exec('SELECT record FROM booking_state WHERE id=?',bookingId).toArray()[0];
+  const b=row?JSON.parse(row.record):null;
+  if(!b||!(['expired','cancelled'].includes(b.status)||(b.status==='awaiting_payment'&&whole(b.holdExpiresMs)&&now>=b.holdExpiresMs)))throw Error('Reservation still eligible or not found');
+ }
  // Consume only the private, independently verified hosted checkout ledger.
  finalizeHostedReservation({bookingId,paymentReference},now){
   if(!whole(now))throw Error('Invalid clock');

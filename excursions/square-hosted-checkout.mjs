@@ -41,5 +41,58 @@ export function createSquareHostedCheckout({accessToken,locationId,apiVersion,fe
   if(o?.id!==checkout.orderId||o.location_id!==locationId||o.reference_id!==intent.bookingReference||!money(o.total_money,6000)||!['OPEN','COMPLETED'].includes(o.state))throw Error('Checkout order not verified');
   return {reference:p.id,orderId:o.id,linkId:checkout.linkId,locationId,amountCents:6000,method:'square',verified:true};
  }
- return Object.freeze({createReservationLink,readReservationPayment});
+ // Bounded read-only recovery after the creation response was lost.
+ // Never treats a missing or truncated result as authority to create again.
+ async function recoverReservationLink(intent){
+  validateReservationCheckout(intent);
+  const matches=[],seen=new Set();let cursor='',checked=0;
+  for(let page=0;page<3;page++){
+   const params=new URLSearchParams({limit:'10'});if(cursor)params.set('cursor',cursor);
+   const data=await call('/online-checkout/payment-links?'+params);
+   const list=data.payment_links??[];
+   if(!Array.isArray(list)||checked+list.length>25)throw Error('Checkout recovery incomplete; review required');
+   for(const link of list){
+    checked++;
+    if(!valid(link?.id)||!valid(link.order_id,192)||seen.has(link.id))throw Error('Checkout recovery ambiguous');
+    seen.add(link.id);
+    const order=(await call('/orders/'+encodeURIComponent(link.order_id))).order;
+    if(order?.id!==link.order_id)throw Error('Checkout recovery incomplete');
+    if(order.reference_id!==intent.bookingReference)continue;
+    if(order.location_id!==locationId||!money(order.total_money,6000)||!['DRAFT','OPEN','COMPLETED'].includes(order.state)||!safeLink(link.url))throw Error('Checkout recovery mismatch');
+    matches.push({linkId:link.id,orderId:link.order_id,url:link.url,locationId});
+   }
+   if(data.cursor===undefined||data.cursor===''){
+    if(matches.length!==1)throw Error('Checkout recovery requires unique match');
+    return matches[0];
+   }
+   if(!valid(data.cursor,2000)||data.cursor===cursor)throw Error('Checkout recovery incomplete');
+   cursor=data.cursor;
+  }
+  throw Error('Checkout recovery incomplete; review required');
+ }
+ async function inspectReservation(intent,checkout){
+  validateReservationCheckout(intent);
+  if(!valid(checkout?.orderId,192)||!valid(checkout.linkId)||checkout.locationId!==locationId)throw Error('Invalid checkout identity');
+  const o=(await call('/orders/'+encodeURIComponent(checkout.orderId))).order;
+  if(o?.id!==checkout.orderId||o.location_id!==locationId||o.reference_id!==intent.bookingReference||!money(o.total_money,6000)||!['DRAFT','OPEN','COMPLETED','CANCELED'].includes(o.state))throw Error('Checkout order not verified');
+  const tenders=o.tenders??[];
+  if(!Array.isArray(tenders)||tenders.length>1)throw Error('Multiple or invalid tenders require review');
+  if(tenders.length===1){
+   const tender=tenders[0];
+   if(!valid(tender.payment_id,192)||!money(tender.amount_money,6000))throw Error('Tender requires review');
+   return {status:'paid',payment:await readReservationPayment(tender.payment_id,intent,checkout)};
+  }
+  if(o.state==='COMPLETED')throw Error('Completed order without verified payment');
+  return {status:o.state==='CANCELED'?'cancelled_no_tender':'unpaid_or_pending'};
+ }
+ // DELETE may race with a payment. Never infer absence of payment solely
+ // from the deletion response, and never release the local payment claim.
+ async function closeReservationLink(intent,checkout){
+  const before=await inspectReservation(intent,checkout);
+  if(before.status!=='unpaid_or_pending')return before;
+  const d=await call('/online-checkout/payment-links/'+encodeURIComponent(checkout.linkId),'DELETE');
+  if(d.id!==checkout.linkId||(d.cancelled_order_id!==undefined&&d.cancelled_order_id!==checkout.orderId))throw Error('Checkout closure outcome unknown');
+  return inspectReservation(intent,checkout);
+ }
+ return Object.freeze({createReservationLink,readReservationPayment,recoverReservationLink,inspectReservation,closeReservationLink});
 }

@@ -74,3 +74,11 @@ test('hosted confirmation rolls back dispatch and payment reference if dispositi
  assert.equal(f.db.prepare('SELECT count(*) AS n FROM payment_references').get().n,0);
  f.db.exec('DROP TRIGGER fail_hosted');assert.equal(f.confirm(now+m).confirmed,true);
 });
+
+test('hosted closure authorization requires cancelled or elapsed reservation',async t=>{
+ const f=fixture(t);f.approve();await f.flow.create('ride');
+ assert.throws(()=>f.c.hostedCheckout.markClosing('ride',()=>f.c.assertHostedClosureEligible('ride',now+m)));
+ assert.equal(f.c.hostedCheckout.get('ride').closeState,null);
+ f.c.hostedCheckout.markClosing('ride',()=>f.c.assertHostedClosureEligible('ride',now+60*m));
+ assert.equal(f.c.hostedCheckout.get('ride').closeState,'closing');
+});
