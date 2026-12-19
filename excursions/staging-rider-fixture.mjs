@@ -1,6 +1,7 @@
 import {createStagingOwnerAuthenticator} from './staging-owner-auth.mjs';
 import {createStagingRiderAuth} from './staging-rider-auth.mjs';
 import {DEMO_BOOKING_ID} from './staging-owner-booking-demo.mjs';
+import {riderFixturePage} from './staging-rider-fixture-page.mjs';
 export const riderFixturePath='/secure-admin/rider-fixture';
 export const riderFixtureEnabled=env=>env?.EXCURSION_ENVIRONMENT==='staging'&&env.EXCURSION_ADMIN_ENABLED==='true'&&env.EXCURSION_RIDER_ENABLED==='false'&&env.EXCURSION_RIDER_FIXTURE_ENABLED==='true';
 const json=(body,status)=>Response.json(body,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'}});
@@ -10,11 +11,13 @@ const riderId='brc-owner-sandbox-rider-v1';
 export async function handleRiderFixture(request,env,ctx,isEmptyPost){
  const u=new URL(request.url),origin=env?.EXCURSION_STAGING_ORIGIN;
  const routes={enroll:'/secure-admin/rider-enrollment',session:'/secure-rider/session',logout:'/secure-rider/logout',payment:'/secure-rider/payment'};
+ const isPage=u.pathname===riderFixturePath;
  const action=u.pathname.slice(riderFixturePath.length+1);
- if(!riderFixtureEnabled(env)||!origin||!origin.startsWith('https://')||u.origin!==origin||u.search||!Object.hasOwn(routes,action)||u.pathname!==riderFixturePath+'/'+action)return json({error:'not found'},404);
+ if(!riderFixtureEnabled(env)||!origin||!origin.startsWith('https://')||u.origin!==origin||(!isPage&&(u.search||!Object.hasOwn(routes,action)||u.pathname!==riderFixturePath+'/'+action)))return json({error:'not found'},404);
  const authenticateOwner=createStagingOwnerAuthenticator({ctx,env});
  const owner=await authenticateOwner(request);
  if(owner?.role!=='owner')return json({error:'forbidden'},403);
+ if(isPage)return request.method==='GET'?riderFixturePage():json({error:'method not allowed'},405);
  if(request.method!==(action==='payment'?'GET':'POST'))return json({error:'method not allowed'},405);
  if(action!=='payment'&&request.headers.get('Origin')!==origin)return json({error:'forbidden'},403);
  if(['enroll','logout'].includes(action)&&!await isEmptyPost(request))return json({error:'unexpected body'},400);

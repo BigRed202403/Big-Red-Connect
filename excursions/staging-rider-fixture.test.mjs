@@ -24,3 +24,16 @@ test('fixture enrollment requires independent gate, real owner context, exact or
  assert.equal((await call('payment',undefined,origin,cookie)).status,401);
  assert.equal(env.EXCURSION_RIDER_ENABLED,'false');assert.ok([...maps.keys()].every(k=>k.startsWith('owner-fixture-')));
 });
+
+import {riderFixturePage} from './staging-rider-fixture-page.mjs';
+test('fixture page requires owner and gate, renders no credentials and valid client script',async()=>{
+ const env={EXCURSION_ENVIRONMENT:'staging',EXCURSION_ADMIN_ENABLED:'true',EXCURSION_RIDER_ENABLED:'false',EXCURSION_RIDER_FIXTURE_ENABLED:'true',EXCURSION_STAGING_ORIGIN:origin,EXCURSION_ACCESS_AUD:'aud',EXCURSION_OWNER_EMAIL:'owner@example.test'};
+ const ctx={access:{aud:'aud',getIdentity:async()=>({email:'owner@example.test'})}};
+ const req=()=>new Request(origin+base);
+ assert.equal((await handleStagingAdmin(req(),env,{})).status,403);
+ assert.equal((await handleStagingAdmin(req(),{...env,EXCURSION_RIDER_FIXTURE_ENABLED:'false'},ctx)).status,404);
+ assert.equal((await handleStagingAdmin(new Request(origin+base,{method:'POST'}),env,ctx)).status,405);
+ const r=await handleStagingAdmin(req(),env,ctx);assert.equal(r.status,200);assert.equal(r.headers.get('Cache-Control'),'no-store');assert.match(r.headers.get('Content-Security-Policy'),/frame-ancestors 'none'/);
+ const html=await r.text();assert.match(html,/Create test credential/);assert.match(html,/Sign out/);assert.doesNotMatch(html,/owner@example|localStorage|sessionStorage/);
+ const script=html.match(/<script nonce="[^"]+">([\s\S]+)<\/script>/)[1];assert.doesNotThrow(()=>new Function(script));
+});
