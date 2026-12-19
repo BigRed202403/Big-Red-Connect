@@ -1,6 +1,7 @@
 {
   "main_module": "staging-worker.mjs",
   "compatibility_date": "2025-01-01",
+  "compatibility_flags": ["fetch_redirect_error"],
   "bindings": [
     {
       "type": "plain_text",
