@@ -145,3 +145,25 @@ test('request HTTP adapter rejects untrusted session, pricing and missing acknow
  assert.equal((await submitFixtureRequest(req({...draft,bookingId:'other'}),actor,active)).status,400);
  assert.equal(calls,0);const r=await submitFixtureRequest(req(draft),actor,active);assert.equal(r.status,200);assert.equal((await r.json()).paymentCreated,false);assert.equal(calls,1);
 });
+
+import {readFixtureRequest} from './staging-rider-request.mjs';
+test('owner review reads only fixed rider request without creating booking or payment',async t=>{
+ const f=fixture(t),active={...env,EXCURSION_RIDER_FIXTURE_ENABLED:'true'};
+ const read=(patch={})=>readFixtureRequest({env:active,ctx:{id:'BIG_RED'},coordinator:f.coordinator,actor:owner,...patch});
+ assert.deepEqual(read(),{status:'not_submitted'});
+ assert.throws(()=>read({actor:{role:'rider',id:'brc-owner-sandbox-rider-v1'}}));
+ assert.throws(()=>read({actor:{role:'owner',id:'other'}}));
+ assert.throws(()=>read({ctx:{id:'other'}}));
+ runFixtureRequest({env:active,ctx:{id:'BIG_RED'},coordinator:f.coordinator,actor:{role:'rider',id:'brc-owner-sandbox-rider-v1'},draft:{durationMinutes:120,passengers:2,acknowledged:true,policyVersion:POLICY.version},now:60000000});
+ const v=read();assert.equal(v.status,'recorded');assert.equal(v.bookingStatus,'requested');assert.equal(v.durationMinutes,120);assert.equal(v.passengers,2);assert.equal(v.paidCents,0);assert.deepEqual(f.counts(),{creates:0,reads:0});
+ assert.doesNotMatch(JSON.stringify(v),/Synthetic pickup|owner@example|brc-owner/);
+});
+test('owner review HTTP route rejects missing identity and mutations',async()=>{
+ let calls=0;const active={...env,EXCURSION_RIDER_FIXTURE_ENABLED:'true',RESERVATION_LOCK:{idFromName:n=>n,get(n){assert.equal(n,'BIG_RED');return {readFixtureRequest(a){assert.deepEqual(a,owner);calls++;return {status:'not_submitted'}}}}}};
+ const ctx={access:{aud:'test-aud',getIdentity:async()=>({email:owner.id})}};
+ const url=origin+'/secure-admin/excursion-request-review';
+ assert.equal((await handleStagingAdmin(new Request(url),active,{})).status,403);
+ assert.equal((await handleStagingAdmin(new Request(url,{method:'POST'}),active,ctx)).status,405);
+ assert.equal((await handleStagingAdmin(new Request(url),{...active,EXCURSION_RIDER_ENABLED:'true'},ctx)).status,404);
+ const r=await handleStagingAdmin(new Request(url),active,ctx);assert.equal(r.status,200);assert.equal(r.headers.get('Cache-Control'),'no-store');assert.deepEqual(await r.json(),{status:'not_submitted'});assert.equal(calls,1);
+});

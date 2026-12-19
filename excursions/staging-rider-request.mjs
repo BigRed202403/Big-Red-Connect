@@ -25,3 +25,18 @@ export function runFixtureRequest({env,ctx,coordinator,draft,actor,now=Date.now(
  const r=coordinator.executeForRider({id,commandId:id+'-request',action:'request',expectedRevision:0,input:{pickupMs:now+86400000,durationMinutes:draft.durationMinutes,passengers:draft.passengers,itinerary:{type:'private',pickup:'Synthetic pickup',dropoff:'Synthetic dropoff',description:'Authenticated Sandbox request'}}},actor,now);
  if(!r.ok)throw Error('Unavailable');const booking=read();if(!booking)throw Error('Unavailable');return view('requested',booking);
 }
+
+export function readFixtureRequest({env,ctx,coordinator,actor}){
+ if(!enabled(env)||actor?.role!=='owner'||!env.EXCURSION_OWNER_EMAIL||actor.id!==env.EXCURSION_OWNER_EMAIL.toLowerCase()||ctx.id.toString()!==env.RESERVATION_LOCK.idFromName(DRIVER_LOCK_KEY).toString())throw Error('Unavailable');
+ const b=coordinator.readOwnedContext(REQUEST_FIXTURE_ID,{role:'rider',id:RIDER})?.booking;
+ if(!b)return {status:'not_submitted'};
+ return {status:'recorded',bookingStatus:b.status,durationMinutes:b.durationMinutes,passengers:b.passengers,pickupMs:b.pickupMs,paidCents:b.paidCents};
+}
+export async function handleFixtureReview(request,env,ctx,authenticateOwner){
+ const u=new URL(request.url);
+ if(!enabled(env)||u.origin!==env.EXCURSION_STAGING_ORIGIN||u.protocol!=='https:')return json({error:'not found'},404);
+ const actor=await authenticateOwner(request);
+ if(actor?.role!=='owner')return json({error:'forbidden'},403);
+ if(request.method!=='GET')return json({error:'method not allowed'},405);
+ try{return json(await env.RESERVATION_LOCK.get(env.RESERVATION_LOCK.idFromName(DRIVER_LOCK_KEY)).readFixtureRequest(actor),200)}catch{return json({error:'unavailable'},503)}
+}

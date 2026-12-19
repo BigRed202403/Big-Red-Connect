@@ -8,13 +8,14 @@ import {runHostedReservation} from './staging-hosted-reservation.mjs';
 import {runOwnerBookingDemo} from './staging-owner-booking-demo.mjs';
 import {runReconciliationAudit,dispatchScheduledAudit,readReconciliationAudit} from './staging-reconciliation-audit.mjs';
 import {createStagingFeeRunner,dispatchScheduledFees,readFeeCheckpoint} from './staging-fee-sync.mjs';
-import {runFixtureRequest} from './staging-rider-request.mjs';
+import {runFixtureRequest,readFixtureRequest} from './staging-rider-request.mjs';
 import {handleStagingAdmin} from './staging-admin-host.mjs';
 
 // Separate Worker-local SQLite namespaces. No production bindings or public
 // pass-through to coordinator, proof or session storage.
 export class StagingBookingCoordinator extends DurableObject {
  constructor(ctx,env){super(ctx,env);this.impl=new BookingCoordinator(ctx,{});this.smokeCtx=ctx;this.smokeEnv=env;this.feeRunner=createStagingFeeRunner({env,ctx,coordinator:this.impl})}
+ readFixtureRequest(actor){return readFixtureRequest({env:this.smokeEnv,ctx:this.smokeCtx,coordinator:this.impl,actor})}
  submitFixtureRequest(draft,actor){return runFixtureRequest({env:this.smokeEnv,ctx:this.smokeCtx,coordinator:this.impl,draft,actor})}
  runScheduledFees(now){return this.feeRunner(now)}
  readFeeCheckpoint(actor){return readFeeCheckpoint({env:this.smokeEnv,ctx:this.smokeCtx,coordinator:this.impl,actor})}

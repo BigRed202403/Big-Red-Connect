@@ -1,3 +1,4 @@
+import {handleFixtureReview} from './staging-rider-request.mjs';
 import {createStagingOwnerAuthenticator} from './staging-owner-auth.mjs';
 import {diagnoseSquareSandboxLocation,sandboxFailureCodes} from './staging-square-probe.mjs';
 import {SMOKE_NAME,smokeEnabled} from './staging-hosted-smoke.mjs';
@@ -41,6 +42,7 @@ function hostedSmokePage(){
 }
 export async function handleStagingAdmin(request,env,ctx,{probe=diagnoseSquareSandboxLocation}={}){
  const u=new URL(request.url),origin=env?.EXCURSION_STAGING_ORIGIN;
+ if(u.pathname==='/secure-admin/excursion-request-review')return handleFixtureReview(request,env,ctx,createStagingOwnerAuthenticator({ctx,env}));
  if(u.pathname===riderFixturePath||u.pathname.startsWith(riderFixturePath+'/'))return handleRiderFixture(request,env,ctx,isEmptyPost);
  if(u.pathname===demoPath||u.pathname.startsWith(demoPath+'/'))return handleOwnerBookingDemo(request,env,ctx,isEmptyPost);
  if(u.pathname===auditPath||u.pathname===financePath){
