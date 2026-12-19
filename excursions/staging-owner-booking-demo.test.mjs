@@ -74,3 +74,15 @@ test('separately gated synthetic trip and balance checkout use the existing veri
  const done=await run('balance-reconcile');assert.equal(done.bookingStatus,'completed');assert.equal(done.paidCents,12000);assert.equal(done.balanceCents,0);
  assert.equal((await run('balance-reconcile')).status,'settled');assert.equal(f.db.prepare('SELECT count(*) n FROM excursion_balance_settlements').get().n,1);
 });
+
+test('separate refund fixture cannot alter original booking and requires explicit refund submission',async t=>{
+ const f=fixture(t);const active={...env,EXCURSION_SQUARE_REFUND_ENABLED:'true'};
+ const run=(action,patch={})=>f.run('refund-'+action,{env:active,...patch});
+ await assert.rejects(f.run('refund-request'));
+ await f.run('request');const original=f.db.prepare('SELECT record FROM booking_state WHERE id=?').get(DEMO_BOOKING_ID).record;
+ assert.equal((await run('request')).bookingStatus,'requested');await run('approve');await run('create');f.pay();await run('reconcile');
+ const cancelled=await run('cancel');assert.equal(cancelled.bookingStatus,'cancelled');assert.equal(cancelled.refundDetail,'refund_due');
+ let submits=0;const refundSquare={async refundReservation(i){submits++;assert.equal(i.amountCents,6000);assert.equal(i.paymentId,'payment');return {reference:'refund',paymentId:'payment',amountCents:6000,status:'COMPLETED',verified:true}}};
+ const done=await run('submit-refund',{refundSquare});assert.equal(done.refundedCents,6000);assert.equal(done.refundDetail,'refunded');
+ await run('submit-refund',{refundSquare});assert.equal(submits,1);assert.equal(f.db.prepare('SELECT record FROM booking_state WHERE id=?').get(DEMO_BOOKING_ID).record,original);
+});

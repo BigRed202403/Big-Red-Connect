@@ -1,16 +1,21 @@
 import {DRIVER_LOCK_KEY} from './bookings-adapter.mjs';
 import {hostedReservationEnabled,runHostedReservation} from './staging-hosted-reservation.mjs';
 import {hostedBalanceEnabled,runHostedBalance} from './staging-hosted-balance.mjs';
+import {refundEnabled,REFUND_DEMO_ID,runOwnerRefund} from './staging-owner-refund.mjs';
 export const DEMO_BOOKING_ID='brc-owner-sandbox-excursion-v1';
 const rider=Object.freeze({role:'rider',id:'brc-owner-sandbox-rider-v1'});
-export const demoActions=Object.freeze(['status','request','approve','create','recover','reconcile','cancel','expire','close','simulate-trip','balance-create','balance-recover','balance-reconcile']);
+const bookingActions=['status','request','approve','create','recover','reconcile','cancel','expire','close','simulate-trip','balance-create','balance-recover','balance-reconcile'];
+const refundActions=['status','request','approve','create','recover','reconcile','cancel','expire','close','submit-refund','verify-refund'];
+export const demoActions=Object.freeze([...bookingActions,...refundActions.map(a=>'refund-'+a)]);
 export const ownerBookingDemoEnabled=env=>hostedReservationEnabled(env)&&env.EXCURSION_RIDER_ENABLED==='false'&&env.EXCURSION_OWNER_BOOKING_TEST_ENABLED==='true';
 const validOwner=(env,actor)=>typeof env.EXCURSION_OWNER_EMAIL==='string'&&env.EXCURSION_OWNER_EMAIL.trim()!==''&&actor?.role==='owner'&&actor.id===env.EXCURSION_OWNER_EMAIL.toLowerCase();
 
-export async function runOwnerBookingDemo({env,ctx,coordinator,actor,action,now=Date.now,square,balanceSquare}={}){
+export async function runOwnerBookingDemo({env,ctx,coordinator,actor,action,now=Date.now,square,balanceSquare,refundSquare}={}){
  if(!ownerBookingDemoEnabled(env)||!validOwner(env,actor)||!demoActions.includes(action)||ctx.id.toString()!==env.RESERVATION_LOCK.idFromName(DRIVER_LOCK_KEY).toString())throw Error('Unavailable');
- const balanceEnabled=hostedBalanceEnabled(env);
- const id=DEMO_BOOKING_ID,read=()=>coordinator.readOwnedContext(id,rider)?.booking??null;
+ const refundMode=action.startsWith('refund-');
+ if(refundMode){if(!refundEnabled(env))throw Error('Unavailable');action=action.slice(7)}
+ const balanceEnabled=!refundMode&&hostedBalanceEnabled(env);
+ const id=refundMode?REFUND_DEMO_ID:DEMO_BOOKING_ID,read=()=>coordinator.readOwnedContext(id,rider)?.booking??null;
  const snapshot=()=>{
   const booking=read();
   if(!booking)return {bookingStatus:'not_created',checkoutStatus:'none',paidCents:0,holdExpiresMs:null,refundStatus:'none',allowed:['request']};
@@ -25,8 +30,15 @@ export async function runOwnerBookingDemo({env,ctx,coordinator,actor,action,now=
   if(bookingStatus==='hold_expired')allowed.push('expire');
   if(bookingStatus==='confirmed')allowed.push('cancel');
   if(ledger?.state==='submitted')allowed.push('recover');
-  if(['created','verified'].includes(ledger?.state))allowed.push('reconcile');
+  if(['created','verified'].includes(ledger?.state)&&!(refundMode&&refund==='completed'))allowed.push('reconcile');
   if(['hold_expired','expired','cancelled'].includes(bookingStatus)&&ledger?.state==='created'&&!ledger.closeState)allowed.push('close');
+  let refundDetail='none';
+  if(refundMode&&refund){
+   const attempt=coordinator.sql.exec('SELECT name FROM sqlite_master WHERE type=? AND name=?','table','reservation_refunds').toArray()[0]&&coordinator.sql.exec('SELECT state FROM reservation_refunds WHERE booking_id=?',id).toArray()[0];
+   refundDetail=refund==='completed'?'refunded':!attempt?'refund_due':attempt.state==='PENDING'?'pending':attempt.state==='COMPLETED'?'sync_required':'review_required';
+   if(refundDetail==='refund_due')allowed.push('submit-refund');
+   if(['pending','sync_required'].includes(refundDetail))allowed.push('verify-refund');
+  }
   const balance=coordinator.hostedBalance.get(id);
   if(balanceEnabled){
    if(bookingStatus==='confirmed'&&ledger?.state==='verified')allowed.push('simulate-trip');
@@ -35,16 +47,20 @@ export async function runOwnerBookingDemo({env,ctx,coordinator,actor,action,now=
    if(balance?.state==='submitted')allowed.push('balance-recover');
    if(['created','verified'].includes(balance?.state))allowed.push('balance-reconcile');
   }
-  return {bookingStatus,checkoutStatus:ledger?.state??'none',balanceStatus:balance?.state??'none',balanceCents:booking.finalFare?.balanceCents??0,paidCents:booking.paidCents,holdExpiresMs:booking.status==='awaiting_payment'?booking.holdExpiresMs:null,refundStatus:refund==='completed'?'completed':(refund||disposition==='refund_pending')?'pending':'none',allowed};
+  return {bookingStatus,checkoutStatus:ledger?.state??'none',refundDetail,refundedCents:booking.refundedCents??0,balanceStatus:balance?.state??'none',balanceCents:booking.finalFare?.balanceCents??0,paidCents:booking.paidCents,holdExpiresMs:booking.status==='awaiting_payment'?booking.holdExpiresMs:null,refundStatus:refund==='completed'?'completed':(refund||disposition==='refund_pending')?'pending':'none',allowed};
  };
  if(action==='status')return {status:'ready',...snapshot()};
  if(action==='request'){
   if(read())return {status:'existing',...snapshot()};
   const at=now();
-  const result=coordinator.executeForRider({id,commandId:id+'-request',action:'request',expectedRevision:0,input:{pickupMs:at+180*60000,durationMinutes:120,passengers:2,itinerary:{type:'destination',pickup:'Synthetic pickup',dropoff:'Synthetic destination',description:'Sandbox-only excursion test'}}},rider,at);
+  const result=coordinator.executeForRider({id,commandId:id+'-request',action:'request',expectedRevision:0,input:{pickupMs:at+(refundMode?1440:180)*60000,durationMinutes:120,passengers:2,itinerary:{type:'destination',pickup:'Synthetic pickup',dropoff:'Synthetic destination',description:'Sandbox-only excursion test'}}},rider,at);
   return {status:result.ok?'requested':'review_required',...snapshot()};
  }
  if(!read()||!snapshot().allowed.includes(action))return {status:'review_required',...snapshot()};
+ if(refundMode&&['submit-refund','verify-refund'].includes(action)){
+  const result=await runOwnerRefund({env,ctx,coordinator,actor,action:action==='submit-refund'?'submit':'reconcile',square:refundSquare});
+  return {...result,...snapshot()};
+ }
  // Only this fixed synthetic booking can advance on a simulated trip clock.
  if(action==='simulate-trip'){
   let b=read();
