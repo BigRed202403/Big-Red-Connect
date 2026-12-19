@@ -142,3 +142,23 @@ test('balance claim unavailable before ride completion or on non-Square final te
  await assert.rejects(f.c.beginHostedBalance({bookingId:'ride',actor},pickup+62*m));
  assert.equal(f.c.settleExcursionBalance({bookingId:'ride',reference:'alt-balance',method:'venmo',amountCents:1500,confirmedBy:'owner',expectedRevision:5},pickup+62*m).booking.paidCents,7500);
 });
+
+import {runHostedBalance} from './staging-hosted-balance.mjs';
+import {DRIVER_LOCK_KEY} from './bookings-adapter.mjs';
+test('staging balance workflow settles actual coordinator exactly once after independent provider reads',async t=>{
+ const f=await dueBalance(t);
+ const env={EXCURSION_ENVIRONMENT:'staging',EXCURSION_ADMIN_ENABLED:'true',EXCURSION_RIDER_ENABLED:'false',EXCURSION_SQUARE_BALANCE_ENABLED:'true',EXCURSION_OWNER_EMAIL:actor.id,RESERVATION_LOCK:{idFromName:n=>n}};
+ let order,paid=false,creates=0;
+ const money={amount:1500,currency:'USD'};
+ const square=createSquareHostedCheckout({purpose:'balance',accessToken:'test',locationId:'loc',apiVersion:'2026-01-22',fetcher:async(u,o)=>{
+  if(o.method==='POST'){creates++;const body=JSON.parse(o.body);assert.deepEqual(body.order.line_items[0].base_price_money,money);order={id:'balance-order',location_id:'loc',reference_id:body.order.reference_id,total_money:money,state:'OPEN'};return Response.json({payment_link:{id:'balance-link',order_id:order.id,url:balanceCheckout.url}})}
+  if(u.includes('/payments/'))return Response.json({payment:{id:'balance-payment',order_id:order.id,location_id:'loc',status:'COMPLETED',amount_money:money,total_money:money}});
+  return Response.json({order:paid?{...order,state:'COMPLETED',tenders:[{payment_id:'balance-payment',amount_money:money}]}:order});
+ }});
+ const run=action=>runHostedBalance({env,ctx:{id:DRIVER_LOCK_KEY},coordinator:f.c,actor,bookingId:'ride',action,now:()=>pickup+62*m,square});
+ assert.equal((await run('create')).status,'created');assert.equal((await run('create')).status,'created');assert.equal(creates,1);
+ assert.equal((await run('reconcile')).status,'review_required');assert.equal(f.record().paidCents,6000);
+ paid=true;assert.equal((await run('reconcile')).status,'settled');assert.equal((await run('reconcile')).status,'settled');
+ assert.equal(f.record().paidCents,7500);assert.equal(f.record().status,'completed');assert.equal(f.db.prepare('SELECT count(*) AS n FROM excursion_balance_settlements').get().n,1);
+ assert.equal(readRiderPayment(f.c.sql,'ride').receiptAvailable,true);
+});
