@@ -69,6 +69,11 @@
       "type": "plain_text",
       "name": "EXCURSION_SQUARE_BOOKING_ENABLED",
       "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_OWNER_BOOKING_TEST_ENABLED",
+      "text": "false"
     }
   ],
   "migrations": {
