@@ -64,6 +64,11 @@
       "type": "plain_text",
       "name": "EXCURSION_SQUARE_HOSTED_SMOKE_ENABLED",
       "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_SQUARE_BOOKING_ENABLED",
+      "text": "false"
     }
   ],
   "migrations": {
