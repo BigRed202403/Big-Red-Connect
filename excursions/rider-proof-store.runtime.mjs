@@ -19,3 +19,23 @@ test('private SQLite proof store atomically consumes concurrent attempts and enf
  await assert.rejects(s.create('raw-token',r));assert.equal(await s.consume('raw-token',2000),null);
  assert.equal((await s.fetch('https://internal.invalid/')).status,404);
 });
+
+test('inbound proof private runtime atomically confirms and consumes exactly once',async t=>{
+ const source=await readFile(new URL('./inbound-rider-verification.mjs',import.meta.url),'utf8');
+ const dependency=await readFile(new URL('./verified-phone-login.mjs',import.meta.url),'utf8');
+ const entry="import {DurableObject} from 'cloudflare:workers'; import {InboundRiderChallenges} from './inbound-rider-verification.mjs'; export class Store extends DurableObject {constructor(ctx,env){super(ctx,env);this.impl=new InboundRiderChallenges(ctx)} create(a){return this.impl.create(a)} confirm(a){return this.impl.confirm(a)} consume(a){return this.impl.consume(a)} fetch(){return new Response('Not found',{status:404})}} export default {fetch(){return new Response('Not found',{status:404})}}";
+ const mf=new Miniflare({modules:[{type:'ESModule',path:'worker.mjs',contents:entry},{type:'ESModule',path:'inbound-rider-verification.mjs',contents:source},{type:'ESModule',path:'verified-phone-login.mjs',contents:dependency}],compatibilityDate:'2025-01-01',durableObjects:{PROOFS:{className:'Store',useSQLite:true}}});
+ t.after(()=>mf.dispose());const s=(await mf.getDurableObjectNamespace('PROOFS')).getByName('test');
+ const a='a'.repeat(64),b='b'.repeat(64),c='c'.repeat(64),x='d'.repeat(64),y='e'.repeat(64),issuedAt=1000,expiresAt=301000;
+ await s.create({smsKey:a,browserKey:b,phoneKey:c,issuedAt,expiresAt});
+ assert.equal(await s.consume({browserKey:b,phoneKey:c,now:2000}),false);
+ assert.equal(await s.confirm({smsKey:a,phoneKey:x,eventAt:2000,now:2000}),false);
+ const confirmations=await Promise.all(Array.from({length:8},()=>s.confirm({smsKey:a,phoneKey:c,eventAt:2000,now:2000})));
+ assert.equal(confirmations.filter(Boolean).length,1);
+ const attempts=await Promise.all(Array.from({length:8},()=>s.consume({browserKey:b,phoneKey:c,now:2000})));
+ assert.equal(attempts.filter(Boolean).length,1);
+ assert.equal(await s.confirm({smsKey:a,phoneKey:c,eventAt:2000,now:2000}),false);
+ await s.create({smsKey:x,browserKey:y,phoneKey:c,issuedAt,expiresAt});
+ assert.equal(await s.confirm({smsKey:x,phoneKey:c,eventAt:expiresAt,now:expiresAt}),false);
+ assert.equal((await s.fetch('https://internal.invalid')).status,404);
+});
