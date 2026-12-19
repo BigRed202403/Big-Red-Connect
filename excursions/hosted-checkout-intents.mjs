@@ -1,14 +1,19 @@
-import {validateHostedCheckout} from './square-hosted-checkout.mjs';
+import {validateHostedCheckout,safeHostedCheckoutLink} from './square-hosted-checkout.mjs';
 // Private staging ledger. An eligible booking and exclusive payment-channel
 // claim must be established in the authoritative coordinator before prepare.
 // It records verified receipts only; it cannot confirm or settle bookings.
 const valid=(x,max=200)=>typeof x==='string'&&x.length>0&&x.length<=max&&x.trim()===x;
 export class HostedCheckoutIntents {
- constructor(storage,{prepareGuard=()=>{},verifyGuard=()=>{},purpose='reservation',identityGuard=()=>{}}={}){
+ constructor(storage,{prepareGuard=()=>{},verifyGuard=()=>{},purpose='reservation',identityGuard=()=>{},environment='sandbox'}={}){
+  if(!['sandbox','production'].includes(environment))throw Error('Invalid checkout environment');
   if(!['reservation','balance'].includes(purpose))throw Error('Invalid checkout purpose');
   this.purpose=purpose;this.table=purpose==='balance'?'hosted_balance_intents':'hosted_checkout_intents';this.closures=purpose==='balance'?'hosted_balance_closures':'hosted_checkout_closures';this.identityGuard=identityGuard;
   this.prepareGuard=prepareGuard;this.verifyGuard=verifyGuard;
-  this.storage=storage;this.sql=storage.sql;
+  this.storage=storage;this.sql=storage.sql;this.environment=environment;
+  this.sql.exec('CREATE TABLE IF NOT EXISTS hosted_checkout_environment (id INTEGER PRIMARY KEY CHECK(id=1), environment TEXT NOT NULL)');
+  const previous=this.sql.exec('SELECT environment FROM hosted_checkout_environment WHERE id=1').toArray()[0];
+  if(previous&&previous.environment!==environment)throw Error('Checkout environment mismatch');
+  if(!previous){if(environment==='production'&&this.sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('hosted_checkout_intents','hosted_balance_intents')").toArray().length)throw Error('Production requires a fresh checkout namespace');this.sql.exec('INSERT INTO hosted_checkout_environment VALUES (1,?)',environment)}
   this.sql.exec(`CREATE TABLE IF NOT EXISTS ${this.closures} (booking_id TEXT PRIMARY KEY,state TEXT NOT NULL)`);
   this.sql.exec(`CREATE TABLE IF NOT EXISTS ${this.table} (booking_id TEXT PRIMARY KEY, booking_reference TEXT NOT NULL UNIQUE, idempotency_key TEXT NOT NULL UNIQUE, intent TEXT NOT NULL, state TEXT NOT NULL, link_id TEXT UNIQUE, order_id TEXT UNIQUE, location_id TEXT, url TEXT, payment_id TEXT UNIQUE)`);
  }
@@ -36,7 +41,7 @@ export class HostedCheckoutIntents {
  }
  markCreated(id,checkout){
   const {linkId,orderId,locationId,url}=checkout||{};
-  let safe=false;try{const u=new URL(url);safe=u.origin==='https://sandbox.square.link'&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/u\/[a-zA-Z0-9_-]+$/.test(u.pathname)&&url.length<=255}catch{}
+  const safe=safeHostedCheckoutLink(url,this.environment);
   if(!valid(linkId)||!valid(orderId,192)||!valid(locationId)||!safe)throw Error('Invalid checkout result');
   return this.storage.transactionSync(()=>{
    const row=this.get(id);if(['created','verified'].includes(row?.state)&&JSON.stringify(row.checkout)===JSON.stringify({linkId,orderId,locationId,url}))return row;

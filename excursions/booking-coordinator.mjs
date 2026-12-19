@@ -25,11 +25,12 @@ export class BookingCoordinator extends ReservationLock {
   const guardHostedIdentity=(table,{linkId,orderId})=>{
    if(this.sql.exec('SELECT booking_id FROM '+table+' WHERE link_id=? OR order_id=?',linkId,orderId).toArray().length)throw Error('Checkout identity belongs to another intent');
   };
+  const checkoutEnvironment=env.EXCURSION_ENVIRONMENT==='production'?'production':'sandbox';
   this.hostedCheckout=new HostedCheckoutIntents(this.storage,{
-   prepareGuard:id=>{if(this.paymentAttempts.get(id)||this.paymentIntents.get(id,'reservation'))throw Error('Saved-card attempt requires reconciliation')},
+   environment:checkoutEnvironment,prepareGuard:id=>{if(this.paymentAttempts.get(id)||this.paymentIntents.get(id,'reservation'))throw Error('Saved-card attempt requires reconciliation')},
    verifyGuard:ref=>guardHostedReference('hosted_balance_intents',ref),identityGuard:ids=>guardHostedIdentity('hosted_balance_intents',ids)
   });
-  this.hostedBalance=new HostedCheckoutIntents(this.storage,{purpose:'balance',
+  this.hostedBalance=new HostedCheckoutIntents(this.storage,{purpose:'balance',environment:checkoutEnvironment,
    prepareGuard:id=>{if(this.paymentIntents.get(id,'balance'))throw Error('Saved-card balance requires reconciliation')},
    verifyGuard:ref=>guardHostedReference('hosted_checkout_intents',ref),identityGuard:ids=>guardHostedIdentity('hosted_checkout_intents',ids)
   });

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {createSquareHostedCheckout} from './square-hosted-checkout.mjs';
+import {createSquareHostedCheckout,createLiveSquareHostedCheckout} from './square-hosted-checkout.mjs';
 import {HostedCheckoutIntents,createHostedCheckoutWorkflow} from './hosted-checkout-intents.mjs';
 const config={accessToken:'fake-sandbox-token',locationId:'loc',apiVersion:'2026-01-22'};
 const intent={bookingId:'booking',bookingReference:'brc-ref',idempotencyKey:'stable-link-key',purpose:'reservation',amountCents:6000,authorized:true};
@@ -22,10 +22,10 @@ function fixture(overrides={}){
  }});
  return {client,calls};
 }
-function journal(t){
+function journal(t,options){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  const storage={sql:{exec(q,...args){const s=db.prepare(q);if(/^SELECT\b/i.test(q))return {toArray:()=>s.all(...args)};s.run(...args);return {toArray:()=>[]}}},transactionSync(fn){db.exec('BEGIN IMMEDIATE');try{const v=fn();db.exec('COMMIT');return v}catch(e){db.exec('ROLLBACK');throw e}}};
- return new HostedCheckoutIntents(storage);
+ return new HostedCheckoutIntents(storage,options);
 }
 test('Square-hosted $60 checkout uses exclusive sandbox URL and independently verifies order',async()=>{
  const {client,calls}=fixture();
@@ -73,4 +73,22 @@ test('ambiguous link creation cannot automatically resubmit or replace durable i
  const l=journal(t);let calls=0;
  const flow=createHostedCheckoutWorkflow({ledger:l,beginEligible:async()=>intent,square:{async createReservationLink(){calls++;throw Error('timeout')}}});
  await assert.rejects(flow.create('booking'));assert.equal(l.get('booking').state,'submitted');await assert.rejects(flow.create('booking'),/reconcile/);assert.equal(calls,1);
+});
+
+test('live Square transport requires explicit production and dispatch gates; only production endpoint and links allowed',async()=>{
+ let calls=0;const env={EXCURSION_ENVIRONMENT:'production',EXCURSION_LIVE_PAYMENT_ENABLED:'true',EXCURSION_SHARED_DISPATCH_READY:'true',SQUARE_LIVE_ACCESS_TOKEN:'fake-live-token',SQUARE_LIVE_LOCATION_ID:'loc',SQUARE_LIVE_API_VERSION:'2026-01-22'};
+ const fetcher=async(url,options)=>{calls++;assert.equal(new URL(url).origin,'https://connect.squareup.com');assert.equal(options.headers.Authorization,'Bearer fake-live-token');return options.method==='POST'?Response.json({payment_link:{...link,url:'https://square.link/u/test'}}):Response.json({order})};
+ assert.throws(()=>createLiveSquareHostedCheckout({env:{...env,EXCURSION_ENVIRONMENT:'staging'},fetcher}));
+ assert.throws(()=>createLiveSquareHostedCheckout({env:{...env,EXCURSION_LIVE_PAYMENT_ENABLED:'false'},fetcher}));
+ assert.throws(()=>createLiveSquareHostedCheckout({env:{...env,EXCURSION_SHARED_DISPATCH_READY:'false'},fetcher}));
+ assert.equal(calls,0);
+ const live=createLiveSquareHostedCheckout({env,fetcher});assert.equal((await live.createReservationLink(intent)).url,'https://square.link/u/test');
+ await assert.rejects(live.readReservationPayment('payment',intent,checkout));assert.equal(calls,2);
+});
+test('hosted checkout namespace cannot switch between sandbox and production',t=>{
+ const sandbox=journal(t);assert.throws(()=>new HostedCheckoutIntents(sandbox.storage,{environment:'production'}));
+ const live=journal(t,{environment:'production'});live.prepare(intent);live.markSubmitted('booking');
+ assert.throws(()=>live.markCreated('booking',checkout));
+ assert.equal(live.markCreated('booking',{...checkout,url:'https://square.link/u/test'}).state,'created');
+ assert.throws(()=>new HostedCheckoutIntents(live.storage));
 });

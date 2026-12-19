@@ -1,18 +1,19 @@
-// Square Sandbox only. Trusted booking intent is supplied by the server.
+// Square-hosted checkout. Sandbox is the default; production requires a separate explicit gate. Trusted booking intent is supplied by the server.
 // This module cannot save cards or initiate an automatic card-on-file charge.
-const BASE='https://connect.squareupsandbox.com/v2';
+const BASES=Object.freeze({sandbox:'https://connect.squareupsandbox.com/v2',production:'https://connect.squareup.com/v2'});
 const valid=(x,max=200)=>typeof x==='string'&&x.length>0&&x.length<=max&&x.trim()===x;
 const money=(m,amount)=>m?.amount===amount&&m.currency==='USD';
 const none=m=>m===undefined||money(m,0);
-const safeLink=url=>{
- try{const u=new URL(url);return u.origin==='https://sandbox.square.link'&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/u\/[a-zA-Z0-9_-]+$/.test(u.pathname)&&url.length<=255}catch{return false}
+export const safeHostedCheckoutLink=(url,environment='sandbox')=>{
+ try{const u=new URL(url);return u.origin===(environment==='production'?'https://square.link':environment==='sandbox'?'https://sandbox.square.link':'')&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/u\/[a-zA-Z0-9_-]+$/.test(u.pathname)&&url.length<=255}catch{return false}
 };
 export function validateHostedCheckout(intent,purpose='reservation'){
  if(!['reservation','balance'].includes(purpose)||!valid(intent?.bookingId)||!valid(intent.bookingReference,40)||!valid(intent.idempotencyKey,192)||intent.purpose!==purpose||!Number.isSafeInteger(intent.amountCents)||intent.amountCents<=0||(purpose==='reservation'&&intent.amountCents!==6000)||intent.authorized!==true)throw Error('Invalid authorized checkout');
 }
 export const validateReservationCheckout=intent=>validateHostedCheckout(intent,'reservation');
-export function createSquareHostedCheckout({accessToken,locationId,apiVersion,fetcher=fetch,purpose='reservation'}={}){
- if(!['reservation','balance'].includes(purpose)||![accessToken,locationId,apiVersion].every(x=>valid(x,500)))throw Error('Sandbox configuration required');
+export function createSquareHostedCheckout({accessToken,locationId,apiVersion,fetcher=fetch,purpose='reservation',environment='sandbox',liveEnabled=false}={}){
+ if(!Object.hasOwn(BASES,environment)||(environment==='production'&&liveEnabled!==true)||!['reservation','balance'].includes(purpose)||![accessToken,locationId,apiVersion].every(x=>valid(x,500)))throw Error('Checkout configuration unavailable');
+ const BASE=BASES[environment],safeLink=url=>safeHostedCheckoutLink(url,environment);
  async function call(path,method='GET',body){
   try{
    const r=await fetcher(BASE+path,{method,redirect:'error',headers:{Authorization:'Bearer '+accessToken,'Square-Version':apiVersion,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
@@ -35,7 +36,7 @@ export function createSquareHostedCheckout({accessToken,locationId,apiVersion,fe
  }
  async function readPayment(paymentId,intent,checkout){
   validateHostedCheckout(intent,purpose);
-  if(!valid(paymentId)||!valid(checkout?.orderId,192)||!valid(checkout.linkId)||checkout.locationId!==locationId)throw Error('Invalid checkout identity');
+  if(!valid(paymentId)||!valid(checkout?.orderId,192)||!valid(checkout.linkId)||checkout.locationId!==locationId||!safeLink(checkout.url))throw Error('Invalid checkout identity');
   const p=(await call('/payments/'+encodeURIComponent(paymentId))).payment;
   if(p?.id!==paymentId||p.order_id!==checkout.orderId||p.location_id!==locationId||p.status!=='COMPLETED'||!money(p.amount_money,intent.amountCents)||!money(p.total_money,intent.amountCents)||!none(p.tip_money)||!none(p.refunded_money))throw Error('Checkout payment not verified');
   const o=(await call('/orders/'+encodeURIComponent(checkout.orderId))).order;
@@ -73,7 +74,7 @@ export function createSquareHostedCheckout({accessToken,locationId,apiVersion,fe
  }
  async function inspect(intent,checkout){
   validateHostedCheckout(intent,purpose);
-  if(!valid(checkout?.orderId,192)||!valid(checkout.linkId)||checkout.locationId!==locationId)throw Error('Invalid checkout identity');
+  if(!valid(checkout?.orderId,192)||!valid(checkout.linkId)||checkout.locationId!==locationId||!safeLink(checkout.url))throw Error('Invalid checkout identity');
   const o=(await call('/orders/'+encodeURIComponent(checkout.orderId))).order;
   if(o?.id!==checkout.orderId||o.location_id!==locationId||o.reference_id!==intent.bookingReference||!money(o.total_money,intent.amountCents)||!['DRAFT','OPEN','COMPLETED','CANCELED'].includes(o.state))throw Error('Checkout order not verified');
   const tenders=o.tenders??[];
@@ -96,4 +97,10 @@ export function createSquareHostedCheckout({accessToken,locationId,apiVersion,fe
   return inspect(intent,checkout);
  }
  return Object.freeze(purpose==='balance'?{createBalanceLink:createLink,readBalancePayment:readPayment,recoverBalanceLink:recoverLink,inspectBalance:inspect,closeBalanceLink:closeLink}:{createReservationLink:createLink,readReservationPayment:readPayment,recoverReservationLink:recoverLink,inspectReservation:inspect,closeReservationLink:closeLink});
+}
+
+// Never call this until the owner explicitly approves live financial activation.
+export function createLiveSquareHostedCheckout({env,purpose='reservation',fetcher=fetch}={}){
+ if(env?.EXCURSION_ENVIRONMENT!=='production'||env.EXCURSION_LIVE_PAYMENT_ENABLED!=='true'||env.EXCURSION_SHARED_DISPATCH_READY!=='true')throw Error('Live checkout disabled');
+ return createSquareHostedCheckout({accessToken:env.SQUARE_LIVE_ACCESS_TOKEN,locationId:env.SQUARE_LIVE_LOCATION_ID,apiVersion:env.SQUARE_LIVE_API_VERSION,purpose,fetcher,environment:'production',liveEnabled:true});
 }
