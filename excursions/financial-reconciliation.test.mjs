@@ -364,3 +364,21 @@ test('financial page formats recorded money and unknown net distinctly',async()=
  assert.ok(html.includes('Net receipts after fees</dt><dd>—'));
  assert.ok(html.includes('Known processing fees</dt><dd>—'));
 });
+
+import {readFeeCheckpoint} from './staging-fee-sync.mjs';
+test('owner sees retry eligibility even when latest batch is empty, without triggering provider calls',async t=>{
+ const f=fixture(t);f.standard('a');f.prepare('a','balance',1500);f.verify('a','balance',1500,'provider');
+ const env={...auditEnv,EXCURSION_SQUARE_FEE_SYNC_ENABLED:'true',EXCURSION_OWNER_EMAIL:'owner@example.test'};
+ let calls=0;
+ const args={env,ctx:{id:DRIVER_LOCK_KEY},coordinator:f.c,actor:{role:'owner',id:env.EXCURSION_OWNER_EMAIL},square:{async readProcessingFees(){calls++;return null}}};
+ const run=createStagingFeeRunner(args);
+ await run(now);await run(now+1);
+ const result=readFeeCheckpoint(args);
+ assert.equal(result.checked,0);assert.equal(result.historyCounts.unavailable,1);
+ assert.deepEqual(result.retrySchedule,{tracked:1,nextEligibleMs:now+3600000,backingOff:0});
+ assert.equal(calls,1);assert.throws(()=>readFeeCheckpoint({...args,actor:{role:'rider',id:args.actor.id}}));
+ const html=await financialStatusPage({status:'executed'},result).text();
+ assert.ok(html.includes('Payments tracked for retry</dt><dd>1'));
+ assert.ok(html.includes('Earliest next eligible check'));
+ assert.ok(!html.includes('owner@example.test'));
+});

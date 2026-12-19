@@ -39,5 +39,8 @@ export function readFeeCheckpoint({env,ctx,coordinator,actor}={}){
  const history=resultsExist?sql.exec("SELECT outcome,COUNT(*) AS n,MAX(checked_ms) AS last_ms FROM square_fee_check_results GROUP BY outcome").toArray():[];
  const historyCounts={updated:0,known:0,unavailable:0,failed:0};let lastAttemptMs=null;
  for(const r of history){if(Object.hasOwn(historyCounts,r.outcome)){historyCounts[r.outcome]=r.n;lastAttemptMs=Math.max(lastAttemptMs??0,r.last_ms)}}
- return {status:'executed',...Object.fromEntries(['checked','updated','unchanged','failed','checkedAtMs'].map(k=>[k,s[k]])),historyCounts,lastAttemptMs};
+ const scheduleExists=sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='square_fee_sync'").toArray()[0];
+ const schedule=scheduleExists?sql.exec("SELECT COUNT(*) AS tracked,MIN(next_ms) AS next_ms,COALESCE(SUM(CASE WHEN failures>0 THEN 1 ELSE 0 END),0) AS backing_off FROM square_fee_sync").toArray()[0]:null;
+ const retrySchedule=schedule?{tracked:schedule.tracked,nextEligibleMs:schedule.next_ms,backingOff:schedule.backing_off}:null;
+ return {status:'executed',retrySchedule,...Object.fromEntries(['checked','updated','unchanged','failed','checkedAtMs'].map(k=>[k,s[k]])),historyCounts,lastAttemptMs};
 }
