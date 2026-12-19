@@ -45,6 +45,7 @@ export function createStagingRiderAuth({env,origin,authenticateOwner,now=Date.no
  const login=createRiderSessionHost({origin,sessions});
  const payment=createSecureRiderHost({origin,sessions});
  return {
+  async authenticateFixture(request){return fixtureOnly&&enabled(env)?sessions.authenticate(request):null},
   // Private call for a verified operator adapter. No public issuance handler.
   async issueEnrollment(request,attestation){
    if(!enabled(env)||new URL(request.url).pathname!=='/secure-admin/rider-enrollment'||new URL(request.url).search)throw Error('Enrollment disabled');

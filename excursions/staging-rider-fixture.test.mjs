@@ -14,14 +14,20 @@ test('fixture enrollment requires independent gate, real owner context, exact or
  assert.equal((await call('enroll',undefined,'https://evil.example')).status,403);
  assert.equal((await call('enroll',{riderId:'other'})).status,400);
  assert.equal((await call('payment')).status,401);
+ assert.equal((await call('preview',{durationMinutes:120,passengers:2})).status,401);
  const issued=await call('enroll');assert.equal(issued.status,200);assert.equal(issued.headers.get('Cache-Control'),'no-store');
  const {proof}=await issued.json();assert.match(proof,/^[a-f0-9]{64}$/);
  const login=await call('session',{proof});assert.equal(login.status,200);assert.match(login.headers.get('Set-Cookie'),/Max-Age=900/);
  const cookie=login.headers.get('Set-Cookie').split(';')[0];
  assert.equal((await call('session',{proof})).status,401);
  assert.equal((await call('payment',undefined,origin,cookie)).status,404);
+ const preview=await call('preview',{durationMinutes:120,passengers:2},origin,cookie);assert.equal(preview.status,200);const v=await preview.json();assert.equal(v.estimatedTotalCents,12000);assert.equal(v.estimatedAfterReservationCents,6000);assert.equal(v.bookingCreated,false);assert.equal(v.paymentCreated,false);
+ assert.equal((await call('preview',{durationMinutes:120,passengers:2,pickupFeeCents:0},origin,cookie)).status,400);
+ assert.equal((await call('preview',{durationMinutes:120,passengers:5},origin,cookie)).status,400);
+ assert.equal((await call('preview',{durationMinutes:120,passengers:2},'https://evil.example',cookie)).status,403);
  assert.equal((await call('logout',undefined,origin,cookie)).status,200);
  assert.equal((await call('payment',undefined,origin,cookie)).status,401);
+ assert.equal((await call('preview',{durationMinutes:120,passengers:2},origin,cookie)).status,401);
  assert.equal(env.EXCURSION_RIDER_ENABLED,'false');assert.ok([...maps.keys()].every(k=>k.startsWith('owner-fixture-')));
 });
 
