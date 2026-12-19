@@ -6,12 +6,14 @@ import {createStagingRiderAuth} from './staging-rider-auth.mjs';
 import {runHostedSmoke} from './staging-hosted-smoke.mjs';
 import {runHostedReservation} from './staging-hosted-reservation.mjs';
 import {runOwnerBookingDemo} from './staging-owner-booking-demo.mjs';
+import {runReconciliationAudit,dispatchScheduledAudit} from './staging-reconciliation-audit.mjs';
 import {handleStagingAdmin} from './staging-admin-host.mjs';
 
 // Separate Worker-local SQLite namespaces. No production bindings or public
 // pass-through to coordinator, proof or session storage.
 export class StagingBookingCoordinator extends DurableObject {
  constructor(ctx,env){super(ctx,env);this.impl=new BookingCoordinator(ctx,{});this.smokeCtx=ctx;this.smokeEnv=env}
+ runReconciliationAudit(now){return runReconciliationAudit({env:this.smokeEnv,ctx:this.smokeCtx,coordinator:this.impl,now})}
  runOwnerBookingDemo(action,actor){return runOwnerBookingDemo({ctx:this.smokeCtx,env:this.smokeEnv,coordinator:this.impl,action,actor})}
  runHostedReservation(action,bookingId,actor){return runHostedReservation({ctx:this.smokeCtx,env:this.smokeEnv,coordinator:this.impl,action,bookingId,actor})}
  runHostedSmoke(action){return runHostedSmoke({ctx:this.smokeCtx,env:this.smokeEnv,ledger:this.impl.hostedCheckout,action})}
@@ -36,6 +38,7 @@ export class StagingRiderSessionStore extends DurableObject {
 
 const hidden=()=>Response.json({error:'not found'},{status:404,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 export default {
+ async scheduled(controller,env){await dispatchScheduledAudit(env,controller.scheduledTime)},
  async fetch(request,env,ctx){
   if(env?.EXCURSION_ENVIRONMENT!=='staging')return hidden();
   if(new URL(request.url).pathname.startsWith('/secure-admin/'))return handleStagingAdmin(request,env,ctx);

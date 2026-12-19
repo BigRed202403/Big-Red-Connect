@@ -280,3 +280,26 @@ test('uncertain payment recovery never recharges and applies verified balance ex
  assert.equal(applyRecoveredBalance(f.c,'a',pickup+22*m).status,'already_applied');
  assert.equal(f.read().pageTotals.recordedReceiptsCents,1500);
 });
+
+import {runReconciliationAudit,dispatchScheduledAudit} from './staging-reconciliation-audit.mjs';
+import {DRIVER_LOCK_KEY} from './bookings-adapter.mjs';
+const auditEnv={EXCURSION_ENVIRONMENT:'staging',EXCURSION_ADMIN_ENABLED:'true',EXCURSION_RIDER_ENABLED:'false',EXCURSION_RECONCILIATION_AUDIT_ENABLED:'true',RESERVATION_LOCK:{idFromName:n=>n}};
+test('scheduled audit detects expired hold and uncertain payment without modifying booking records',t=>{
+ const f=fixture(t);const id='a';
+ assert.equal(f.cmd(id,'request',0,{pickupMs:pickup,durationMinutes:60,passengers:1,itinerary:{type:'destination',pickup:'PRIVATE A',dropoff:'PRIVATE B',description:'PRIVATE TOUR'}}).ok,true);
+ assert.equal(f.cmd(id,'approve',1,{repositionMinutes:0,bufferMinutes:0}).ok,true);
+ f.prepare(id,'reservation',6000);f.c.paymentIntents.markSubmitted(id,'reservation');
+ const before=f.db.prepare('SELECT * FROM booking_state').all();
+ const run=at=>runReconciliationAudit({env:auditEnv,ctx:{id:DRIVER_LOCK_KEY},coordinator:f.c,now:at});
+ const result=run(pickup);assert.equal(result.expiredHolds,1);assert.equal(result.unresolvedPayments,1);assert.equal(result.reviewCount,1);assert.equal(result.cycleComplete,true);
+ assert.deepEqual(run(pickup),result);assert.deepEqual(f.db.prepare('SELECT * FROM booking_state').all(),before);assert.equal(JSON.stringify(result).includes('PRIVATE'),false);
+});
+test('audit scans at most 25 bookings, resumes and wraps; disabled gate never invokes coordinator',async t=>{
+ const f=fixture(t);for(let i=0;i<27;i++)f.standard('b'+String(i).padStart(2,'0'),'cash',pickup+i*60*m);
+ const run=at=>runReconciliationAudit({env:auditEnv,ctx:{id:DRIVER_LOCK_KEY},coordinator:f.c,now:at});
+ assert.equal(run(pickup).scanned,25);assert.equal(run(pickup+1).scanned,2);assert.equal(run(pickup+2).scanned,25);
+ assert.deepEqual(await dispatchScheduledAudit({...auditEnv,EXCURSION_RECONCILIATION_AUDIT_ENABLED:'false'},pickup),{status:'disabled'});
+ assert.throws(()=>runReconciliationAudit({env:auditEnv,ctx:{id:'wrong'},coordinator:f.c,now:pickup}));
+ let calls=0;const env={...auditEnv,RESERVATION_LOCK:{idFromName:n=>n,get:id=>{assert.equal(id,DRIVER_LOCK_KEY);return {runReconciliationAudit:at=>{calls++;return run(at)}}}}};
+ assert.equal((await dispatchScheduledAudit(env,pickup+3)).scanned,2);assert.equal(calls,1);
+});
