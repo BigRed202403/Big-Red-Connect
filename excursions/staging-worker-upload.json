@@ -89,6 +89,11 @@
       "type": "plain_text",
       "name": "EXCURSION_RIDER_TRIP_SIMULATION_ENABLED",
       "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_RIDER_BALANCE_ENABLED",
+      "text": "false"
     }
   ],
   "migrations": {
