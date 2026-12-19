@@ -311,8 +311,8 @@ test('owner reads persisted scheduled audit without triggering it or exposing cu
  assert.deepEqual(readReconciliationAudit(args),{status:'awaiting_first_run'});
  assert.throws(()=>readReconciliationAudit({...args,actor:{role:'owner',id:'wrong'}}));
  const result=runReconciliationAudit({...args,now:pickup});
- assert.deepEqual(readReconciliationAudit(args),{status:'executed',...result});
- assert.deepEqual(readReconciliationAudit(args),{status:'executed',...result});
+ assert.deepEqual(readReconciliationAudit(args),{status:'executed',...result,totals:{bookings:0,recordedReceiptsCents:0,recordedRefundsCents:0,recordedOutstandingCents:0,refundDueCents:0,knownFeeCents:0,missingFeeCount:0,verifiedSquarePaymentCount:0,reviewCount:0,unappliedVerifiedCents:0,netAfterFeesCents:0}});
+ assert.deepEqual(readReconciliationAudit(args),{status:'executed',...result,totals:{bookings:0,recordedReceiptsCents:0,recordedRefundsCents:0,recordedOutstandingCents:0,refundDueCents:0,knownFeeCents:0,missingFeeCount:0,verifiedSquarePaymentCount:0,reviewCount:0,unappliedVerifiedCents:0,netAfterFeesCents:0}});
 });
 
 test('hosted fee synchronization verifies original order and preserves refunded payment fee adjustments',async t=>{
@@ -354,4 +354,13 @@ test('fee outcome survives a subsequent empty batch without inventing missing fe
  assert.equal((await service.run({now:now+1})).checked,0);
  assert.deepEqual({...f.db.prepare('SELECT outcome,checked_ms FROM square_fee_check_results').get()},{outcome:'unavailable',checked_ms:now});
  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM square_fee_snapshots').get().n,0);
+});
+
+import {financialStatusPage} from './staging-financial-status-page.mjs';
+test('financial page formats recorded money and unknown net distinctly',async()=>{
+ const html=await financialStatusPage({status:'executed',totals:{recordedReceiptsCents:18000,recordedRefundsCents:6000,missingFeeCount:3,verifiedSquarePaymentCount:3,knownFeeCents:0,netAfterFeesCents:null}},{status:'executed'}).text();
+ assert.ok(html.includes('Gross recorded receipts</dt><dd>'+String.fromCharCode(36)+'180.00'));
+ assert.ok(html.includes('Recorded refunds</dt><dd>'+String.fromCharCode(36)+'60.00'));
+ assert.ok(html.includes('Net receipts after fees</dt><dd>—'));
+ assert.ok(html.includes('Known processing fees</dt><dd>—'));
 });
