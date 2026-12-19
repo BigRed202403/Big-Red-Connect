@@ -24,7 +24,7 @@ function fixture(t){
  };
  const square=createSquareHostedCheckout({accessToken:'test-token',locationId:'loc',apiVersion:'2026-01-22',fetcher});
  const run=(action,patch={})=>runOwnerBookingDemo({env,ctx:{id:'BIG_RED'},actor:owner,coordinator,action,now:()=>time,square,...patch});
- return {db,coordinator,run,setTime:x=>{time=x},counts:()=>({creates,reads}),pay(){order={...order,state:'COMPLETED',tenders:[{payment_id:'payment',amount_money:{amount:6000,currency:'USD'}}]};receipt={id:'payment',order_id:'order',location_id:'loc',status:'COMPLETED',amount_money:{amount:6000,currency:'USD'},total_money:{amount:6000,currency:'USD'}}}};
+ return {db,coordinator,run,square,setTime:x=>{time=x},counts:()=>({creates,reads}),pay(){order={...order,state:'COMPLETED',tenders:[{payment_id:'payment',amount_money:{amount:6000,currency:'USD'}}]};receipt={id:'payment',order_id:'order',location_id:'loc',status:'COMPLETED',amount_money:{amount:6000,currency:'USD'},total_money:{amount:6000,currency:'USD'}}}};
 }
 test('fixed synthetic owner booking lifecycle runs real coordinator + verified adapter',async t=>{
  const f=fixture(t);
@@ -190,4 +190,35 @@ test('driver page and approval route enforce owner, exact origin and empty POST'
  assert.equal((await handleStagingAdmin(req(),active,{})).status,403);assert.equal((await handleStagingAdmin(req('GET'),active,ctx)).status,405);assert.equal((await handleStagingAdmin(req('POST','https://evil.example'),active,ctx)).status,403);assert.equal((await handleStagingAdmin(req('POST',origin,'{}'),active,ctx)).status,400);assert.equal(calls,0);
  const page=await handleStagingAdmin(new Request(origin+'/secure-admin/excursion-request-driver'),active,ctx);assert.equal(page.status,200);const html=await page.text();assert.match(html,/Approve test request/);assert.doesNotThrow(()=>new Function(html.match(/<script[^>]*>([\s\S]*?)<\/script>/)[1]));assert.equal(calls,0);
  assert.equal((await handleStagingAdmin(req(),active,ctx)).status,200);assert.equal(calls,1);
+});
+
+import {runFixtureReservation} from './staging-rider-request.mjs';
+test('rider reservation requires both actors and a live hold, exact Sandbox amount, single link and verified confirmation',async t=>{
+ const f=fixture(t),active={...env,EXCURSION_RIDER_FIXTURE_ENABLED:'true',EXCURSION_RIDER_RESERVATION_ENABLED:'true'},rider={role:'rider',id:'brc-owner-sandbox-rider-v1'},ctx={id:'BIG_RED'};let now=60000000;
+ const run=(action,patch={})=>runFixtureReservation({env:active,ctx,coordinator:f.coordinator,owner,rider,action,now:()=>now,square:f.square,...patch});
+ assert.equal((await run('status')).bookingStatus,'not_submitted');
+ await assert.rejects(run('status',{rider:{role:'rider',id:'other'}}));
+ await assert.rejects(run('status',{owner:rider}));
+ await assert.rejects(run('status',{env:{...active,EXCURSION_RIDER_RESERVATION_ENABLED:'false'}}));
+ await assert.rejects(run('status',{ctx:{id:'other'}}));
+ runFixtureRequest({env:active,ctx,coordinator:f.coordinator,actor:rider,draft:{durationMinutes:120,passengers:2,acknowledged:true,policyVersion:POLICY.version},now});
+ assert.equal((await run('create')).status,'review_required');
+ const approved=approveFixtureRequest({env:active,ctx,coordinator:f.coordinator,actor:owner,now});
+ assert.deepEqual((await run('status')).allowed,['create']);assert.deepEqual(f.counts(),{creates:0,reads:0});
+ assert.equal((await run('create')).url,'https://sandbox.square.link/u/test');
+ assert.equal((await run('create')).status,'created');assert.equal(f.counts().creates,1);
+ assert.equal((await run('reconcile')).status,'pending_review');
+ assert.equal(f.coordinator.readOwnedContext(REQUEST_FIXTURE_ID,rider).booking.paidCents,0);
+ f.pay();const confirmed=await run('reconcile');assert.equal(confirmed.status,'confirmed');assert.equal(confirmed.bookingStatus,'confirmed');assert.equal(confirmed.paidCents,6000);
+ assert.equal((await run('create')).status,'review_required');assert.equal(f.counts().creates,1);
+ assert.equal(approved.holdExpiresMs,now+3600000);
+});
+test('expired rider reservation cannot create or recover; delayed verified receipt is not confirmed',async t=>{
+ const f=fixture(t),active={...env,EXCURSION_RIDER_FIXTURE_ENABLED:'true',EXCURSION_RIDER_RESERVATION_ENABLED:'true'},rider={role:'rider',id:'brc-owner-sandbox-rider-v1'},ctx={id:'BIG_RED'};let now=60000000;
+ const run=action=>runFixtureReservation({env:active,ctx,coordinator:f.coordinator,owner,rider,action,now:()=>now,square:f.square});
+ runFixtureRequest({env:active,ctx,coordinator:f.coordinator,actor:rider,draft:{durationMinutes:120,passengers:2,acknowledged:true,policyVersion:POLICY.version},now});
+ const approved=approveFixtureRequest({env:active,ctx,coordinator:f.coordinator,actor:owner,now});
+ await run('create');now=approved.holdExpiresMs;
+ assert.equal((await run('status')).bookingStatus,'hold_expired');assert.equal((await run('create')).status,'review_required');assert.equal((await run('recover')).status,'review_required');assert.equal(f.counts().creates,1);
+ f.pay();const late=await run('reconcile');assert.equal(late.status,'refund_pending');assert.notEqual(late.bookingStatus,'confirmed');
 });
