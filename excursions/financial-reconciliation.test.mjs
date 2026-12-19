@@ -346,3 +346,12 @@ test('scheduled fee sync is separately gated, bounded and deduplicated',async t=
  await assert.rejects(createStagingFeeRunner({...args,env:{...env,EXCURSION_SQUARE_FEE_SYNC_ENABLED:'false'}})(now));
  assert.deepEqual(await dispatchScheduledFees({...env,EXCURSION_SQUARE_FEE_SYNC_ENABLED:'false'},now),{status:'disabled'});
 });
+
+test('fee outcome survives a subsequent empty batch without inventing missing fees',async t=>{
+ const f=fixture(t);f.standard('a');f.prepare('a','balance',1500);f.verify('a','balance',1500,'provider');
+ const service=new FeeSync({coordinator:f.c,square:{async readProcessingFees(){return null}}});
+ assert.equal((await service.run({now})).checked,1);
+ assert.equal((await service.run({now:now+1})).checked,0);
+ assert.deepEqual({...f.db.prepare('SELECT outcome,checked_ms FROM square_fee_check_results').get()},{outcome:'unavailable',checked_ms:now});
+ assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM square_fee_snapshots').get().n,0);
+});

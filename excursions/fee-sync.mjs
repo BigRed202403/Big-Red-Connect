@@ -3,6 +3,7 @@ import {refreshSquareFee} from './square-fees.mjs';
 export class FeeSync{
  constructor({coordinator,square}){
   this.c=coordinator;this.square=square;this.running=null;
+  this.c.sql.exec('CREATE TABLE IF NOT EXISTS square_fee_check_results (booking_id TEXT NOT NULL,purpose TEXT NOT NULL,checked_ms INTEGER NOT NULL,outcome TEXT NOT NULL,PRIMARY KEY(booking_id,purpose))');
   this.c.sql.exec('CREATE TABLE IF NOT EXISTS square_fee_sync (booking_id TEXT NOT NULL,purpose TEXT NOT NULL,next_ms INTEGER NOT NULL,failures INTEGER NOT NULL,PRIMARY KEY(booking_id,purpose))');
  }
  run({now=Date.now(),limit=25}={}){
@@ -16,7 +17,7 @@ export class FeeSync{
   const rows=sql.exec("SELECT i.booking_id,i.purpose,i.channel,COALESCE(s.failures,0) AS failures FROM (SELECT booking_id,purpose,state,'saved' AS channel FROM charge_intents UNION ALL SELECT booking_id,'reservation',state,'hosted' FROM hosted_checkout_intents UNION ALL SELECT booking_id,'balance',state,'hosted' FROM hosted_balance_intents) i LEFT JOIN square_fee_sync s ON s.booking_id=i.booking_id AND s.purpose=i.purpose WHERE i.state='verified' AND COALESCE(s.next_ms,0)<=? ORDER BY COALESCE(s.next_ms,0),i.booking_id,i.purpose LIMIT ?",now,limit).toArray();
   const summary={checked:0,updated:0,unchanged:0,failed:0};
   for(const row of rows){
-   let failures=0,delay=3600000;
+   let failures=0,delay=3600000,outcome='failed';
    try{
     const saved=this.c.paymentIntents.get(row.booking_id,row.purpose);
     const hosted=(row.purpose==='reservation'?this.c.hostedCheckout:this.c.hostedBalance).get(row.booking_id);
@@ -35,10 +36,14 @@ export class FeeSync{
     const snapshot=sql.exec('SELECT payment_id FROM square_fee_snapshots WHERE payment_id=?',reference).toArray()[0];
     // Revisit known fees daily for adjustments, missing fees hourly.
     if(snapshot)delay=86400000;
+    outcome=updated?'updated':snapshot?'known':'unavailable';
    }catch{
     summary.failed++;failures=Math.min(8,row.failures+1);delay=Math.min(86400000,300000*2**(failures-1));
    }
+   this.c.storage.transactionSync(()=>{
+   sql.exec('INSERT INTO square_fee_check_results VALUES (?,?,?,?) ON CONFLICT(booking_id,purpose) DO UPDATE SET checked_ms=excluded.checked_ms,outcome=excluded.outcome',row.booking_id,row.purpose,now,outcome);
    sql.exec('INSERT INTO square_fee_sync VALUES (?,?,?,?) ON CONFLICT(booking_id,purpose) DO UPDATE SET next_ms=excluded.next_ms,failures=excluded.failures',row.booking_id,row.purpose,now+delay,failures);
+   });
    summary.checked++;
   }
   return summary;

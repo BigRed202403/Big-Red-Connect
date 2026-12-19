@@ -41,5 +41,9 @@ export function readReconciliationAudit({env,ctx,coordinator,actor}={}){
  const row=exists?sql.exec('SELECT summary FROM reconciliation_audit_checkpoint WHERE id=1').toArray()[0]:null;
  if(!row)return {status:'awaiting_first_run'};
  const s=JSON.parse(row.summary);
- return {status:'executed',...Object.fromEntries(['scanned','reviewCount','expiredHolds','refundPending','unresolvedPayments','missingFeeCount','cycleComplete','checkedAtMs'].map(k=>[k,s[k]]))};
+ const page=readFinancialPage(sql,{limit:25});
+ const p=page.pageTotals;
+ // A bounded complete snapshot only. Never label partial page totals as overall totals.
+ const totals=page.nextCursor===null?{bookings:page.items.length,recordedReceiptsCents:p.recordedReceiptsCents,recordedRefundsCents:p.recordedRefundsCents,recordedOutstandingCents:p.recordedOutstandingCents,refundDueCents:p.refundDueCents,knownFeeCents:p.knownFeeCents,missingFeeCount:p.missingFeeCount,verifiedSquarePaymentCount:p.verifiedSquarePaymentCount,reviewCount:p.reviewCount,unappliedVerifiedCents:p.unappliedVerifiedCents,netAfterFeesCents:p.missingFeeCount===0&&p.reviewCount===0?p.recordedReceiptsCents-p.recordedRefundsCents-p.knownFeeCents:null}:null;
+ return {status:'executed',...Object.fromEntries(['scanned','reviewCount','expiredHolds','refundPending','unresolvedPayments','missingFeeCount','cycleComplete','checkedAtMs'].map(k=>[k,s[k]])),totals};
 }

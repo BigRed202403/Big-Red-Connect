@@ -35,5 +35,9 @@ export function readFeeCheckpoint({env,ctx,coordinator,actor}={}){
  const row=exists?sql.exec('SELECT summary FROM fee_sync_checkpoint WHERE id=1').toArray()[0]:null;
  if(!row)return {status:'awaiting_first_run'};
  const s=JSON.parse(row.summary);
- return {status:'executed',...Object.fromEntries(['checked','updated','unchanged','failed','checkedAtMs'].map(k=>[k,s[k]]))};
+ const resultsExist=sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='square_fee_check_results'").toArray()[0];
+ const history=resultsExist?sql.exec("SELECT outcome,COUNT(*) AS n,MAX(checked_ms) AS last_ms FROM square_fee_check_results GROUP BY outcome").toArray():[];
+ const historyCounts={updated:0,known:0,unavailable:0,failed:0};let lastAttemptMs=null;
+ for(const r of history){if(Object.hasOwn(historyCounts,r.outcome)){historyCounts[r.outcome]=r.n;lastAttemptMs=Math.max(lastAttemptMs??0,r.last_ms)}}
+ return {status:'executed',...Object.fromEntries(['checked','updated','unchanged','failed','checkedAtMs'].map(k=>[k,s[k]])),historyCounts,lastAttemptMs};
 }
