@@ -75,3 +75,25 @@ test('mobile request controls require current estimate and acknowledgement; logo
 });
 
 test('enabled reservation UI renders safe link and controls, disabled default omits panel',async()=>{const html=await riderFixturePage(true).text();assert.match(html,/Verify simulated payment/);assert.match(html,/rel="noopener noreferrer"/);assert.match(html,/Do not enter real card/);assert.doesNotThrow(()=>new Function(html.match(/<script nonce="[^"]+">([\s\S]+)<\/script>/)[1]));assert.doesNotMatch(await riderFixturePage().text(),/id="reservation-panel"/)});
+
+test('confirmed rider summary displays schedule and estimates, hides form and payment controls, and clears on logout',async()=>{
+ const html=await riderFixturePage(true).text();
+ assert.ok(html.indexOf('id="reservation-panel"')<html.indexOf('id="details"'));
+ const script=html.match(/<script nonce="[^"]+">([\s\S]+)<\/script>/)[1].replace("state();run('payment');","state();return {run,state};");
+ const nodes=new Map(),node=id=>{if(!nodes.has(id))nodes.set(id,{value:'',checked:false,hidden:false,disabled:false,textContent:'',addEventListener(){},removeAttribute(){}});return nodes.get(id)};
+ const actions=['enroll','session','payment','logout','preview','request','reservation-status','reservation-create','reservation-recover','reservation-reconcile'];
+ const buttons=actions.map(action=>({...node(action),dataset:{action}})),button=a=>buttons.find(b=>b.dataset.action===a);
+ let signed=true,mutations=0;
+ const fetch=async(url,options)=>{
+  const action=url.split('/').at(-1);if(action==='payment')return Response.json({status:'paid'},{status:signed?200:401});
+  if(action==='logout'){signed=false;return Response.json({ok:true})}
+  if(action==='reservation-status'){assert.equal(options.method,'GET');return Response.json({status:'ready',bookingStatus:'confirmed',paidCents:6000,reservationCents:6000,allowed:['reconcile'],summary:{pickupMs:1797784380000,durationMinutes:120,passengers:2,estimatedTotalCents:12000,estimatedRemainingCents:6000}})}
+  mutations++;throw Error('unexpected action')
+ };
+ const ui=new Function('document','fetch',script)({getElementById:node,querySelectorAll:()=>buttons},fetch);
+ await ui.run('payment');
+ assert.equal(node('confirmed-summary').hidden,false);assert.equal(node('confirmed-duration').textContent,'120 minutes');assert.equal(node('confirmed-passengers').textContent,'2');assert.equal(node('confirmed-total').textContent,'$120.00');assert.equal(node('confirmed-remaining').textContent,'$60.00');
+ assert.equal(node('preview').hidden,true);for(const a of ['create','recover','reconcile'])assert.equal(button('reservation-'+a).disabled,true);
+ await ui.run('reservation-status');assert.equal(mutations,0);
+ await ui.run('logout');assert.equal(node('confirmed-summary').hidden,true);assert.equal(node('confirmed-total').textContent,'');assert.equal(node('reservation-panel').hidden,true);
+});
