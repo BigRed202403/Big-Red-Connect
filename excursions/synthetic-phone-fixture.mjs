@@ -24,7 +24,7 @@ export function fixtureOrigin(env){
 }
 export function eligibleRequest(req,env){
  const origin=fixtureOrigin(env),u=new URL(req.url),site=req.headers.get('Sec-Fetch-Site'),from=req.headers.get('Origin');
- return !!origin&&u.origin===origin&&!u.search&&paths.has(u.pathname)&&site!=='cross-site'&&(from===null||from===origin);
+ return !!origin&&u.origin===origin&&!u.search&&paths.has(u.pathname)&&(site!=='cross-site'||(req.method==='GET'&&u.pathname==='/'&&req.headers.get('Sec-Fetch-Mode')==='navigate'))&&(from===null||from===origin);
 }
 // All public entry points, including assets and logout, require actual Access context.
 export async function routeSyntheticPhoneFixture(req,env,ctx){
