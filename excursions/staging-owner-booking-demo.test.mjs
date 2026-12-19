@@ -178,8 +178,8 @@ test('owner approval establishes one hold without payment and rejects conflictin
  assert.equal(run({now:now+1000}).holdExpiresMs,v.holdExpiresMs);assert.equal(run({now:v.holdExpiresMs}).approval,'hold_expired');assert.deepEqual(f.counts(),{creates:0,reads:0});
 });
 test('driver approval respects existing coordinator schedule conflict',async t=>{
- const f=fixture(t),active={...env,EXCURSION_RIDER_FIXTURE_ENABLED:'true'},actor={role:'rider',id:'brc-owner-sandbox-rider-v1'},now=60000000;
- await f.run('request');await f.run('approve');
+ const f=fixture(t),active={...env,EXCURSION_RIDER_FIXTURE_ENABLED:'true'},actor={role:'rider',id:'brc-owner-sandbox-rider-v1'},now=100000000;
+ f.setTime(now);await f.run('request');await f.run('approve');
  runFixtureRequest({env:active,ctx:{id:'BIG_RED'},coordinator:f.coordinator,actor,draft:{durationMinutes:120,passengers:2,acknowledged:true,policyVersion:POLICY.version},now:now-21*3600000});
  const v=approveFixtureRequest({env:active,ctx:{id:'BIG_RED'},coordinator:f.coordinator,actor:owner,now});assert.equal(v.approval,'review_required');assert.equal(v.bookingStatus,'requested');assert.equal(v.paidCents,0);
 });
