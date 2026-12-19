@@ -222,3 +222,36 @@ test('expired rider reservation cannot create or recover; delayed verified recei
  assert.equal((await run('status')).bookingStatus,'hold_expired');assert.equal((await run('create')).status,'review_required');assert.equal((await run('recover')).status,'review_required');assert.equal(f.counts().creates,1);
  f.pay();const late=await run('reconcile');assert.equal(late.status,'refund_pending');assert.notEqual(late.bookingStatus,'confirmed');
 });
+
+import {PREVIOUS_REQUEST_FIXTURE_ID} from './staging-rider-request.mjs';
+function previousFixture(f,rider,now){
+ const id=PREVIOUS_REQUEST_FIXTURE_ID;
+ assert.equal(f.coordinator.executeForRider({id,commandId:id+'-request',action:'request',expectedRevision:0,input:{pickupMs:now+86400000,durationMinutes:120,passengers:2,itinerary:{type:'private',pickup:'Synthetic pickup',dropoff:'Synthetic dropoff',description:'Authenticated Sandbox request'}}},rider,now).ok,true);
+ const revision=f.db.prepare('SELECT revision FROM booking_state WHERE id=?').get(id).revision;
+ assert.equal(f.coordinator.execute({id,commandId:id+'-approve',action:'approve',expectedRevision:revision,input:{repositionMinutes:15,bufferMinutes:15}},now).ok,true);
+ return f.coordinator.readOwnedContext(id,rider).booking;
+}
+test('explicit v2 request preserves old expired hold and uses new independent booking and payment',async t=>{
+ const f=fixture(t),active={...env,EXCURSION_RIDER_FIXTURE_ENABLED:'true',EXCURSION_RIDER_RESERVATION_ENABLED:'true'},rider={role:'rider',id:'brc-owner-sandbox-rider-v1'},ctx={id:'BIG_RED'};
+ let now=60000000;const prior=previousFixture(f,rider,now);
+ const draft={durationMinutes:120,passengers:2,acknowledged:true,policyVersion:POLICY.version},submit=()=>runFixtureRequest({env:active,ctx,coordinator:f.coordinator,actor:rider,draft,now});
+ const run=action=>runFixtureReservation({env:active,ctx,coordinator:f.coordinator,owner,rider,action,now:()=>now,square:f.square});
+ assert.equal(submit().status,'existing');assert.equal(f.coordinator.readOwnedContext(REQUEST_FIXTURE_ID,rider),null);
+ now=prior.holdExpiresMs+3600000;assert.equal((await run('status')).bookingStatus,'not_submitted');assert.equal(submit().status,'requested');assert.equal(submit().status,'existing');
+ assert.deepEqual(f.coordinator.readOwnedContext(PREVIOUS_REQUEST_FIXTURE_ID,rider).booking,prior);
+ const approved=approveFixtureRequest({env:active,ctx,coordinator:f.coordinator,actor:owner,now});assert.equal(approved.approval,'approved');assert.equal(approved.holdExpiresMs,now+3600000);
+ assert.equal((await run('create')).status,'created');f.pay();assert.equal((await run('reconcile')).status,'confirmed');
+ assert.deepEqual(f.coordinator.readOwnedContext(PREVIOUS_REQUEST_FIXTURE_ID,rider).booking,prior);assert.equal(f.coordinator.hostedCheckout.get(PREVIOUS_REQUEST_FIXTURE_ID),null);
+});
+test('unresolved prior checkout stays selected even after expiry; no fresh booking created',async t=>{
+ const f=fixture(t),active={...env,EXCURSION_RIDER_FIXTURE_ENABLED:'true',EXCURSION_RIDER_RESERVATION_ENABLED:'true'},rider={role:'rider',id:'brc-owner-sandbox-rider-v1'},ctx={id:'BIG_RED'};
+ let now=60000000;const prior=previousFixture(f,rider,now);
+ const run=action=>runFixtureReservation({env:active,ctx,coordinator:f.coordinator,owner,rider,action,now:()=>now,square:f.square});
+ assert.equal((await run('create')).status,'created');now=prior.holdExpiresMs;
+ const status=await run('status');assert.equal(status.bookingStatus,'hold_expired');assert.deepEqual(status.allowed,['reconcile']);
+ const draft={durationMinutes:120,passengers:2,acknowledged:true,policyVersion:POLICY.version};
+ assert.equal(runFixtureRequest({env:active,ctx,coordinator:f.coordinator,actor:rider,draft,now}).status,'existing');
+ assert.equal(f.coordinator.readOwnedContext(REQUEST_FIXTURE_ID,rider),null);
+ assert.equal((await run('create')).status,'review_required');
+ f.pay();assert.equal((await run('reconcile')).status,'refund_pending');
+});
