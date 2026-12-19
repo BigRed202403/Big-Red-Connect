@@ -29,10 +29,18 @@ export function eligibleRequest(req,env){
 // All public entry points, including assets and logout, require actual Access context.
 export async function routeSyntheticPhoneFixture(req,env,ctx){
  const hidden=()=>json({error:'not found'},404);
- if(!eligibleRequest(req,env))return hidden();
+ if(!eligibleRequest(req,env)){
+  const origin=fixtureOrigin(env),u=new URL(req.url);
+  console.warn('phone-fixture: eligibility',!origin?'configuration':u.origin!==origin?'origin':u.search?'query':!paths.has(u.pathname)?'path':'navigation');
+  return hidden();
+ }
  const owner=await createStagingOwnerAuthenticator({ctx,env})();
- if(owner?.role!=='owner'||!env.PHONE_FIXTURE_PRIVATE)return hidden();
- try{return await env.PHONE_FIXTURE_PRIVATE.getByName('synthetic-phone-v1').fetch(req)}catch{return hidden()}
+ if(owner?.role!=='owner'){
+  console.warn('phone-fixture: authorization',!ctx?.access?'missing-context':ctx.access.aud!==env.EXCURSION_ACCESS_AUD?'audience':'identity');
+  return hidden();
+ }
+ if(!env.PHONE_FIXTURE_PRIVATE){console.warn('phone-fixture: missing-private-binding');return hidden()}
+ try{const result=await env.PHONE_FIXTURE_PRIVATE.getByName('synthetic-phone-v1').fetch(req);if(result.status===404)console.warn('phone-fixture: private-404');return result}catch{console.warn('phone-fixture: private-dispatch');return hidden()}
 }
 async function boundedJson(req,fields){
  if(req.headers.get('Content-Type')?.split(';')[0].trim()!=='application/json'||!req.body)throw Error('Invalid request');
