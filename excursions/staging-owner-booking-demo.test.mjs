@@ -60,3 +60,17 @@ test('owner HTTP page validates exact authority and empty same-origin actions, n
  for(const [r,e,c,status] of [[req(p),active,{},403],[req(p),{...active,EXCURSION_OWNER_BOOKING_TEST_ENABLED:'false'},ctx,404],[req(p+'/status','GET'),active,ctx,405],[req(p+'/status?id=x','POST'),active,ctx,404],[req(p+'/status','POST','https://evil.example'),active,ctx,403],[req(p+'/status','POST',origin,'{"bookingId":"anything"}'),active,ctx,400],[req(p+'/unknown','POST'),active,ctx,404]])assert.equal((await handleStagingAdmin(r,e,c)).status,status);
  assert.equal(calls,0);assert.equal((await handleStagingAdmin(req(p+'/status','POST'),active,ctx)).status,200);assert.equal(calls,1);
 });
+
+test('separately gated synthetic trip and balance checkout use the existing verified deposit',async t=>{
+ const f=fixture(t);await f.run('request');await f.run('approve');await f.run('create');f.pay();await f.run('reconcile');
+ assert.equal((await f.run('simulate-trip')).status,'review_required');
+ const active={...env,EXCURSION_SQUARE_BALANCE_ENABLED:'true'};
+ const trip=await f.run('simulate-trip',{env:active});assert.equal(trip.bookingStatus,'awaiting_balance');assert.equal(trip.balanceCents,6000);assert.equal(trip.paidCents,6000);
+ let paid=false,creates=0;
+ const balanceSquare={async createBalanceLink(i){assert.equal(i.amountCents,6000);creates++;return {linkId:'balance-link',orderId:'balance-order',locationId:'loc',url:'https://sandbox.square.link/u/balance'}},async inspectBalance(){return paid?{status:'paid',payment:{verified:true,method:'square',reference:'balance-payment',amountCents:6000,orderId:'balance-order',linkId:'balance-link',locationId:'loc'}}:{status:'unpaid_or_pending'}}};
+ const run=action=>f.run(action,{env:active,balanceSquare});
+ assert.equal((await run('balance-create')).status,'created');assert.equal((await run('balance-create')).status,'created');assert.equal(creates,1);
+ assert.equal((await run('balance-reconcile')).bookingStatus,'awaiting_balance');paid=true;
+ const done=await run('balance-reconcile');assert.equal(done.bookingStatus,'completed');assert.equal(done.paidCents,12000);assert.equal(done.balanceCents,0);
+ assert.equal((await run('balance-reconcile')).status,'settled');assert.equal(f.db.prepare('SELECT count(*) n FROM excursion_balance_settlements').get().n,1);
+});

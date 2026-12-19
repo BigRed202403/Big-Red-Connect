@@ -1,13 +1,15 @@
 import {DRIVER_LOCK_KEY} from './bookings-adapter.mjs';
 import {hostedReservationEnabled,runHostedReservation} from './staging-hosted-reservation.mjs';
+import {hostedBalanceEnabled,runHostedBalance} from './staging-hosted-balance.mjs';
 export const DEMO_BOOKING_ID='brc-owner-sandbox-excursion-v1';
 const rider=Object.freeze({role:'rider',id:'brc-owner-sandbox-rider-v1'});
-export const demoActions=Object.freeze(['status','request','approve','create','recover','reconcile','cancel','expire','close']);
+export const demoActions=Object.freeze(['status','request','approve','create','recover','reconcile','cancel','expire','close','simulate-trip','balance-create','balance-recover','balance-reconcile']);
 export const ownerBookingDemoEnabled=env=>hostedReservationEnabled(env)&&env.EXCURSION_RIDER_ENABLED==='false'&&env.EXCURSION_OWNER_BOOKING_TEST_ENABLED==='true';
 const validOwner=(env,actor)=>typeof env.EXCURSION_OWNER_EMAIL==='string'&&env.EXCURSION_OWNER_EMAIL.trim()!==''&&actor?.role==='owner'&&actor.id===env.EXCURSION_OWNER_EMAIL.toLowerCase();
 
-export async function runOwnerBookingDemo({env,ctx,coordinator,actor,action,now=Date.now,square}={}){
+export async function runOwnerBookingDemo({env,ctx,coordinator,actor,action,now=Date.now,square,balanceSquare}={}){
  if(!ownerBookingDemoEnabled(env)||!validOwner(env,actor)||!demoActions.includes(action)||ctx.id.toString()!==env.RESERVATION_LOCK.idFromName(DRIVER_LOCK_KEY).toString())throw Error('Unavailable');
+ const balanceEnabled=hostedBalanceEnabled(env);
  const id=DEMO_BOOKING_ID,read=()=>coordinator.readOwnedContext(id,rider)?.booking??null;
  const snapshot=()=>{
   const booking=read();
@@ -25,7 +27,15 @@ export async function runOwnerBookingDemo({env,ctx,coordinator,actor,action,now=
   if(ledger?.state==='submitted')allowed.push('recover');
   if(['created','verified'].includes(ledger?.state))allowed.push('reconcile');
   if(['hold_expired','expired','cancelled'].includes(bookingStatus)&&ledger?.state==='created'&&!ledger.closeState)allowed.push('close');
-  return {bookingStatus,checkoutStatus:ledger?.state??'none',paidCents:booking.paidCents,holdExpiresMs:booking.status==='awaiting_payment'?booking.holdExpiresMs:null,refundStatus:refund==='completed'?'completed':(refund||disposition==='refund_pending')?'pending':'none',allowed};
+  const balance=coordinator.hostedBalance.get(id);
+  if(balanceEnabled){
+   if(bookingStatus==='confirmed'&&ledger?.state==='verified')allowed.push('simulate-trip');
+   if(bookingStatus==='active')allowed.push('simulate-trip');
+   if(bookingStatus==='awaiting_balance'&&(!balance||['prepared','created'].includes(balance.state)))allowed.push('balance-create');
+   if(balance?.state==='submitted')allowed.push('balance-recover');
+   if(['created','verified'].includes(balance?.state))allowed.push('balance-reconcile');
+  }
+  return {bookingStatus,checkoutStatus:ledger?.state??'none',balanceStatus:balance?.state??'none',balanceCents:booking.finalFare?.balanceCents??0,paidCents:booking.paidCents,holdExpiresMs:booking.status==='awaiting_payment'?booking.holdExpiresMs:null,refundStatus:refund==='completed'?'completed':(refund||disposition==='refund_pending')?'pending':'none',allowed};
  };
  if(action==='status')return {status:'ready',...snapshot()};
  if(action==='request'){
@@ -35,6 +45,27 @@ export async function runOwnerBookingDemo({env,ctx,coordinator,actor,action,now=
   return {status:result.ok?'requested':'review_required',...snapshot()};
  }
  if(!read()||!snapshot().allowed.includes(action))return {status:'review_required',...snapshot()};
+ // Only this fixed synthetic booking can advance on a simulated trip clock.
+ if(action==='simulate-trip'){
+  let b=read();
+  if(b.status==='confirmed'){
+   const verified=await runHostedReservation({env,ctx,coordinator,actor,action:'reconcile',bookingId:id,now,square});
+   if(verified.status!=='confirmed')return {status:'review_required',...snapshot()};
+   b=read();
+   const row=coordinator.sql.exec('SELECT revision FROM booking_state WHERE id=?',id).toArray()[0];
+   const start=coordinator.execute({id,action:'start',commandId:id+'-start',expectedRevision:row.revision,input:{driverPresentMs:b.pickupMs}},b.pickupMs);
+   if(!start.ok)return {status:'review_required',...snapshot()};
+   b=read();
+  }
+  if(b.status!=='active')return {status:'review_required',...snapshot()};
+  const row=coordinator.sql.exec('SELECT revision FROM booking_state WHERE id=?',id).toArray()[0];
+  const finish=coordinator.execute({id,action:'finish',commandId:id+'-finish',expectedRevision:row.revision,input:{}},b.startMs+120*60000);
+  return {status:finish.ok?finish.booking.status:'review_required',...snapshot()};
+ }
+ if(action.startsWith('balance-')){
+  const result=await runHostedBalance({env,ctx,coordinator,actor,action:action.slice(8),bookingId:id,now:()=>Math.max(now(),read()?.endMs??0),square:balanceSquare});
+  return {...result,...snapshot()};
+ }
  if(['approve','cancel','expire'].includes(action)){
   const row=coordinator.sql.exec('SELECT revision FROM booking_state WHERE id=?',id).toArray()[0];
   const input=action==='approve'?{repositionMinutes:15,bufferMinutes:15}:action==='cancel'?{reason:'driver'}:{};
