@@ -1,0 +1,46 @@
+import {DRIVER_LOCK_KEY} from './bookings-adapter.mjs';
+import {hostedReservationEnabled,runHostedReservation} from './staging-hosted-reservation.mjs';
+export const DEMO_BOOKING_ID='brc-owner-sandbox-excursion-v1';
+const rider=Object.freeze({role:'rider',id:'brc-owner-sandbox-rider-v1'});
+export const demoActions=Object.freeze(['status','request','approve','create','recover','reconcile','cancel','expire','close']);
+export const ownerBookingDemoEnabled=env=>hostedReservationEnabled(env)&&env.EXCURSION_RIDER_ENABLED==='false'&&env.EXCURSION_OWNER_BOOKING_TEST_ENABLED==='true';
+const validOwner=(env,actor)=>typeof env.EXCURSION_OWNER_EMAIL==='string'&&env.EXCURSION_OWNER_EMAIL.trim()!==''&&actor?.role==='owner'&&actor.id===env.EXCURSION_OWNER_EMAIL.toLowerCase();
+
+export async function runOwnerBookingDemo({env,ctx,coordinator,actor,action,now=Date.now,square}={}){
+ if(!ownerBookingDemoEnabled(env)||!validOwner(env,actor)||!demoActions.includes(action)||ctx.id.toString()!==env.RESERVATION_LOCK.idFromName(DRIVER_LOCK_KEY).toString())throw Error('Unavailable');
+ const id=DEMO_BOOKING_ID,read=()=>coordinator.readOwnedContext(id,rider)?.booking??null;
+ const snapshot=()=>{
+  const booking=read();
+  if(!booking)return {bookingStatus:'not_created',checkoutStatus:'none',paidCents:0,holdExpiresMs:null,refundStatus:'none',allowed:['request']};
+  const ledger=coordinator.hostedCheckout.get(id);
+  const expired=booking.status==='awaiting_payment'&&now()>=booking.holdExpiresMs;
+  const bookingStatus=expired?'hold_expired':booking.status;
+  const disposition=coordinator.sql.exec('SELECT disposition FROM reservation_payment_dispositions WHERE booking_id=?',id).toArray()[0]?.disposition;
+  const refund=coordinator.sql.exec('SELECT state FROM refund_queue WHERE booking_id=?',id).toArray()[0]?.state;
+  const allowed=[];
+  if(bookingStatus==='requested')allowed.push('approve','cancel');
+  if(bookingStatus==='awaiting_payment'){allowed.push('cancel');if(!ledger||ledger.state==='prepared'||(ledger.state==='created'&&!ledger.closeState))allowed.push('create')}
+  if(bookingStatus==='hold_expired')allowed.push('expire');
+  if(bookingStatus==='confirmed')allowed.push('cancel');
+  if(ledger?.state==='submitted')allowed.push('recover');
+  if(['created','verified'].includes(ledger?.state))allowed.push('reconcile');
+  if(['hold_expired','expired','cancelled'].includes(bookingStatus)&&ledger?.state==='created'&&!ledger.closeState)allowed.push('close');
+  return {bookingStatus,checkoutStatus:ledger?.state??'none',paidCents:booking.paidCents,holdExpiresMs:booking.status==='awaiting_payment'?booking.holdExpiresMs:null,refundStatus:refund==='completed'?'completed':(refund||disposition==='refund_pending')?'pending':'none',allowed};
+ };
+ if(action==='status')return {status:'ready',...snapshot()};
+ if(action==='request'){
+  if(read())return {status:'existing',...snapshot()};
+  const at=now();
+  const result=coordinator.executeForRider({id,commandId:id+'-request',action:'request',expectedRevision:0,input:{pickupMs:at+180*60000,durationMinutes:120,passengers:2,itinerary:{type:'destination',pickup:'Synthetic pickup',dropoff:'Synthetic destination',description:'Sandbox-only excursion test'}}},rider,at);
+  return {status:result.ok?'requested':'review_required',...snapshot()};
+ }
+ if(!read()||!snapshot().allowed.includes(action))return {status:'review_required',...snapshot()};
+ if(['approve','cancel','expire'].includes(action)){
+  const row=coordinator.sql.exec('SELECT revision FROM booking_state WHERE id=?',id).toArray()[0];
+  const input=action==='approve'?{repositionMinutes:15,bufferMinutes:15}:action==='cancel'?{reason:'driver'}:{};
+  const result=coordinator.execute({id,action,commandId:id+'-'+action,expectedRevision:row.revision,input},now());
+  return {status:result.ok?result.booking.status:'review_required',...snapshot()};
+ }
+ const result=await runHostedReservation({env,ctx,coordinator,actor,action,bookingId:id,now,square});
+ return {...result,...snapshot()};
+}
