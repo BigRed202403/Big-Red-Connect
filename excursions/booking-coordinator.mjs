@@ -7,6 +7,7 @@ import {HostedCheckoutIntents} from './hosted-checkout-intents.mjs';
 import {PaymentIntents} from './payment-intents.mjs';
 import {ReservationLock} from './reservation-lock.mjs';
 import * as lifecycle from './lifecycle.mjs';
+import {excursionView} from './booking-view.mjs';
 import {projectPending} from './booking-projection.mjs';
 // Internal trusted command interface. Never forward arbitrary rider JSON here.
 // The Worker must authenticate, resolve ownership, compute routing inputs and verify payment first.
@@ -372,6 +373,17 @@ export class BookingCoordinator extends ReservationLock {
   if(owner?.rider_id!==actor.id)return null;
   const row=this.sql.exec('SELECT record FROM booking_state WHERE id=?',id).toArray()[0];
   return row?{booking:JSON.parse(row.record),riderId:owner.rider_id}:null;
+ }
+ // Read-only private projections. Upstream authenticates the owner or guarded rider.
+ readOperationalBoard(actor,now=Date.now()){
+  if(actor?.role!=='owner'||!nonempty(actor.id)||!whole(now))return null;
+  const rows=this.sql.exec("SELECT revision,record FROM booking_state WHERE COALESCE(json_extract(record,'$.kind'),'excursion')<>'standard' AND json_extract(record,'$.status') IN ('requested','awaiting_payment','confirmed','active','awaiting_balance') ORDER BY json_extract(record,'$.pickupMs'),id LIMIT 50").toArray();
+  return {serverNowMs:now,bookings:rows.map(row=>excursionView(JSON.parse(row.record),row.revision,now))};
+ }
+ readOwnedExcursions(actor,now=Date.now()){
+  if(actor?.role!=='rider'||!nonempty(actor.id)||!whole(now))return null;
+  const rows=this.sql.exec("SELECT b.revision,b.record FROM booking_rider_owners o JOIN booking_state b ON b.id=o.booking_id WHERE o.rider_id=? AND COALESCE(json_extract(b.record,'$.kind'),'excursion')<>'standard' ORDER BY json_extract(b.record,'$.pickupMs') DESC,b.id LIMIT 50",actor.id).toArray();
+  return {serverNowMs:now,bookings:rows.map(row=>excursionView(JSON.parse(row.record),row.revision,now))};
  }
  // Private operational timing boundary. Upstream must authenticate the operator
  // and authorize this exact booking; no browser-provided timestamps are accepted.

@@ -115,6 +115,8 @@ h1{text-align:center;margin:16px 0;font-size:1.4rem}
 </div>
 
 <div id="activeRide"></div>
+<section id="brc-excursion-rider" class="card" hidden></section>
+<script type="module">import {mountRiderExcursions} from '/excursions/permanent-excursion-panel.mjs';mountRiderExcursions(document.getElementById('brc-excursion-rider'));</script>
 <div id="map"></div>
 
 <h1 style="font-size:1.1rem;margin-top:24px;">Ride History</h1>
@@ -407,20 +409,6 @@ async function loadRides(){
   else stopAutoRefresh();
 }
 
-// Disabled until the same-origin authenticated rider payment route is ready.
-const RIDER_RECEIPTS_ENABLED=false;
-async function attachRiderPayment(card,id){
-  if(!RIDER_RECEIPTS_ENABLED||!card||!id)return;
-  try{
-    const {attachRiderReceipt}=await import('/excursions/rider-receipt-host.mjs');
-    if(card.isConnected)attachRiderReceipt(card,String(id),{enabled:true});
-  }catch{
-    if(card.isConnected){
-      const p=document.createElement('p');p.textContent='Payment details unavailable.';card.append(p);
-    }
-  }
-}
-
 function renderActive(r){
   const box=document.getElementById("activeRide");
   const mapEl=document.getElementById("map");
@@ -466,7 +454,6 @@ function renderActive(r){
     </div>
   `;
 
-  attachRiderPayment(box.querySelector('.card'),r.id);
   drawMap(r);
 }
 
@@ -550,7 +537,6 @@ function renderHistory(list){
     </div>
   `).join("");
 
-  if(RIDER_RECEIPTS_ENABLED)Array.from(h.children).forEach((card,i)=>attachRiderPayment(card,visible[i]?.id));
   document.getElementById("clearHistoryBtn").onclick=()=>{
     if(!confirm("Hide all past rides from your history? (You can restore them later)"))return;
     clearHistory(Array.from(unique.values()));

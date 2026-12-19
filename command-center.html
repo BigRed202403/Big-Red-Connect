@@ -175,7 +175,8 @@ body.rider-music-open{overflow:hidden}
           <button class="btn small ghost right driver-only" id="dispatchCollapseBtn" type="button" aria-expanded="false">Show Rides ▸</button>
           <div class="dispatch-tabs admin-only"><button class="btn tab active" data-scope="active">Active</button><button class="btn tab" data-scope="all">All</button></div>
         </div>
-        <div class="dispatch-list" id="dispatchList"><div class="empty">Loading dispatch…</div></div>
+        <div class="dispatch-list" id="dispatchList"><div class="empty">Loading dispatch…</div></div><section id="brc-excursion-driver" class="panel" hidden></section>
+<script type="module">import {mountDriverExcursions} from '/excursions/permanent-excursion-panel.mjs';mountDriverExcursions(document.getElementById('brc-excursion-driver'));</script>
       </section>
     </div>
 

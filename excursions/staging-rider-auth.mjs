@@ -1,3 +1,4 @@
+import {createOwnedExcursionHost} from './operational-app-host.mjs';
 import {createRiderEnrollment} from './rider-enrollment.mjs';
 import {createIdentityProofs} from './rider-identity-proof.mjs';
 import {createRiderSessions} from './rider-session.mjs';
@@ -44,6 +45,7 @@ export function createStagingRiderAuth({env,origin,authenticateOwner,now=Date.no
  });
  const login=createRiderSessionHost({origin,sessions});
  const payment=createSecureRiderHost({origin,sessions});
+ const trips=createOwnedExcursionHost({origin,sessions});
  return {
   async authenticateFixture(request){return fixtureOnly&&enabled(env)?sessions.authenticate(request):null},
   // Private call for a verified operator adapter. No public issuance handler.
@@ -57,6 +59,7 @@ export function createStagingRiderAuth({env,origin,authenticateOwner,now=Date.no
    if(url.origin!==origin)return unavailable();
    if(['/secure-rider/session','/secure-rider/logout'].includes(url.pathname))return login(request,env);
    if(url.pathname==='/secure-rider/payment')return payment(request,env);
+   if(url.pathname==='/secure-rider/excursions')return trips(request,env);
    return unavailable();
   }
  };

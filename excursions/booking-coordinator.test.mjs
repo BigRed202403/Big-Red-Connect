@@ -461,3 +461,14 @@ test('operational no-show uses recorded driver arrival and required waiting peri
  assert.equal(f.timing('no_show',4,pickup+19*m).ok,false);
  const result=f.timing('no_show',4,pickup+20*m);assert.equal(result.ok,true);assert.equal(result.booking.status,'cancelled');assert.equal(result.booking.refundDueCents,0);
 });
+
+test('owner board and rider view use private ownership and safe projections',t=>{
+ const f=fixture(t),actor={role:'rider',id:'rider-a'},other={role:'rider',id:'rider-b'};
+ const make=(id,a)=>f.lock.executeForRider({id,commandId:id+'-request',action:'request',expectedRevision:0,input:request},a,now);
+ assert.equal(make('owned-a',actor).ok,true);assert.equal(make('owned-b',other).ok,true);
+ assert.equal(f.lock.readOperationalBoard(actor,now),null);
+ assert.equal(f.lock.readOperationalBoard({role:'owner',id:'owner-a'},now).bookings.length,2);
+ assert.deepEqual(f.lock.readOwnedExcursions(actor,now).bookings.map(x=>x.id),['owned-a']);
+ assert.deepEqual(f.lock.readOwnedExcursions(other,now).bookings.map(x=>x.id),['owned-b']);
+ assert.equal(f.lock.readOwnedExcursions({role:'owner',id:'owner-a'},now),null);
+});

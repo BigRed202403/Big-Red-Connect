@@ -29,6 +29,8 @@ export class StagingBookingCoordinator extends DurableObject {
  runHostedSmoke(action){return runHostedSmoke({ctx:this.smokeCtx,env:this.smokeEnv,ledger:this.impl.hostedCheckout,action})}
  fetch(request){return this.impl.fetch(request)}
  executeForRider(command,actor,now){return this.impl.executeForRider(command,actor,now)}
+ readOperationalBoard(actor){if(this.smokeEnv.EXCURSION_OPERATIONAL_TIMING_ENABLED!=='true')return null;return this.impl.readOperationalBoard(actor)}
+ readOwnedExcursions(actor){if(this.smokeEnv.EXCURSION_OPERATIONAL_TIMING_ENABLED!=='true')return null;return this.impl.readOwnedExcursions(actor)}
  // Private RPC only; no public timing route or simulated clock access.
  executeOperationalTiming(command,actor){if(this.smokeEnv.EXCURSION_OPERATIONAL_TIMING_ENABLED!=='true')return {ok:false,error:'unavailable'};return this.impl.executeOperationalTiming(command,actor)}
 }

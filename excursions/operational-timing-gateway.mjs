@@ -3,11 +3,11 @@ import {DRIVER_LOCK_KEY} from './bookings-adapter.mjs';
 const validId=v=>typeof v==='string'&&v.trim()===v&&v.length>0&&v.length<=200;
 const actions=new Set(['arrive','start','finish','no_show']);
 const json=(body,status)=>Response.json(body,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
-export function createOperationalTimingGateway({origin,authenticate,authorize,dispatch}={}){
- if(typeof origin!=='string'||new URL(origin).origin!==origin||!origin.startsWith('https://')||[authenticate,authorize,dispatch].some(fn=>typeof fn!=='function'))throw Error('Trusted timing services required');
+export function createOperationalTimingGateway({origin,path='/internal/excursions/timing',authenticate,authorize,dispatch}={}){
+ if(!['/internal/excursions/timing','/secure-admin/excursions/timing'].includes(path)||typeof origin!=='string'||new URL(origin).origin!==origin||!origin.startsWith('https://')||[authenticate,authorize,dispatch].some(fn=>typeof fn!=='function'))throw Error('Trusted timing services required');
  return async (request,env)=>{
   const u=new URL(request.url);
-  if(u.origin!==origin||u.pathname!=='/internal/excursions/timing'||u.search)return json({error:'not found'},404);
+  if(u.origin!==origin||u.pathname!==path||u.search)return json({error:'not found'},404);
   if(request.method!=='POST')return json({error:'method not allowed'},405);
   if(request.headers.get('Origin')!==origin)return json({error:'forbidden'},403);
   let actor;
