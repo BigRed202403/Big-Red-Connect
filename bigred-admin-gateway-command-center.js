@@ -52,7 +52,7 @@ export default {
     if (identity?.email?.toLowerCase() !== owner) return new Response('Unauthorized', { status: 403 });
     // Read-only finance: only the owner identity above is trusted, never browser roles.
     if (['/secure-admin/excursions/board','/secure-admin/excursions/timing'].includes(url.pathname)) {
-      if (env.EXCURSION_OPERATIONAL_TIMING_ENABLED !== 'true' || !env.EXCURSION_ACCESS_AUD || ctx.access.aud !== env.EXCURSION_ACCESS_AUD || identity.service_token_id || identity.service_token_name || !env.RESERVATION_LOCK) return new Response('Not found', {status:404});
+      if (env.EXCURSION_ENVIRONMENT !== 'production' || env.EXCURSION_SHARED_DISPATCH_READY !== 'true' || env.EXCURSION_OPERATIONAL_TIMING_ENABLED !== 'true' || !env.EXCURSION_ACCESS_AUD || ctx.access.aud !== env.EXCURSION_ACCESS_AUD || identity.service_token_id || identity.service_token_name || !env.RESERVATION_LOCK) return new Response('Not found', {status:404});
       return createOperationalAdminHost({origin:'https://bigredconnectokc.com',authenticateOwner:async()=>({id:owner,role:'owner'})})(request,env);
     }
     if (url.pathname === '/secure-admin/finance') {
@@ -98,7 +98,7 @@ export default {
       return new Response(driverHTML, {headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'strict-origin-when-cross-origin'}});
     }
     if (url.pathname === '/secure-admin/command-center' && request.method === 'GET') {
-      return new Response(env.EXCURSION_OPERATIONAL_TIMING_ENABLED==='true' && env.EXCURSION_ACCESS_AUD && ctx.access.aud===env.EXCURSION_ACCESS_AUD && env.RESERVATION_LOCK ? commandCenterReadableHTML : commandCenterReadableHTML.replace("<section id=\"brc-excursion-driver\" class=\"panel\" hidden></section>\n<script type=\"module\">import {mountDriverExcursions} from '/excursions/permanent-excursion-panel.mjs';mountDriverExcursions(document.getElementById('brc-excursion-driver'));</script>",''), {headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'strict-origin-when-cross-origin'}});
+      return new Response(env.EXCURSION_ENVIRONMENT==='production' && env.EXCURSION_SHARED_DISPATCH_READY==='true' && env.EXCURSION_OPERATIONAL_TIMING_ENABLED==='true' && env.EXCURSION_ACCESS_AUD && ctx.access.aud===env.EXCURSION_ACCESS_AUD && env.RESERVATION_LOCK ? commandCenterReadableHTML : commandCenterReadableHTML.replace("<section id=\"brc-excursion-driver\" class=\"panel\" hidden></section>\n<script type=\"module\">import {mountDriverExcursions} from '/excursions/permanent-excursion-panel.mjs';mountDriverExcursions(document.getElementById('brc-excursion-driver'));</script>",''), {headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'strict-origin-when-cross-origin'}});
     }
     if (url.pathname === '/secure-admin/music/request' && request.method === 'GET') {
       if (!env.MUSIC_KV) return Response.json({ ok: false, error: 'Music storage unavailable' }, { status: 503 });
