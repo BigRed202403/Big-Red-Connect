@@ -43,3 +43,25 @@ test('fixture page requires owner and gate, renders no credentials and valid cli
  const html=await r.text();assert.match(html,/Create test credential/);assert.match(html,/Sign out/);assert.match(html,/Calculate estimate/);assert.match(html,/id="ack" disabled/);assert.match(html,/data-action="request" disabled/);assert.match(html,/acknowledged:true/);assert.match(html,/id="preview-result" hidden/);assert.match(html,/Actual pickup fee and high-demand minimum require driver review/);assert.doesNotMatch(html,/owner@example|localStorage|sessionStorage/);
  const script=html.match(/<script nonce="[^"]+">([\s\S]+)<\/script>/)[1];assert.doesNotThrow(()=>new Function(script));
 });
+
+test('mobile request controls require current estimate and acknowledgement; logout clears stale state',async()=>{
+ const html=await riderFixturePage().text();
+ const script=html.match(/<script nonce="[^"]+">([\s\S]+)<\/script>/)[1].replace("state();run('payment');","state();return {run,state};");
+ const nodes=new Map(),node=id=>{if(!nodes.has(id))nodes.set(id,{value:id==='duration'?'120':'2',checked:false,hidden:false,disabled:false,textContent:'',events:{},addEventListener(k,fn){this.events[k]=fn},replaceChildren(){},append(){}});return nodes.get(id)};
+ const buttons=['enroll','session','payment','logout','preview','request'].map(action=>({...node(action),dataset:{action}}));
+ const document={getElementById:node,querySelectorAll:()=>buttons,createElement:()=>({})};
+ let logged=true,requests=0;const fetch=async(url,options)=>{
+ const action=url.split('/').at(-1);
+ if(action==='payment')return Response.json({status:'paid'},{status:logged?200:401});
+ if(action==='preview')return Response.json({bookingCreated:false,paymentCreated:false,scenario:'standard_minimum_no_pickup_fee',policyVersion:'2026-12-17',terms:['terms']});
+ if(action==='request'){requests++;assert.deepEqual(JSON.parse(options.body),{durationMinutes:135,passengers:2,policyVersion:'2026-12-17',acknowledged:true});return Response.json({status:'requested',bookingStatus:'requested',paymentCreated:false})}
+ if(action==='logout'){logged=false;return Response.json({ok:true})}throw Error('unexpected');
+ };
+ const ui=new Function('document','fetch',script)(document,fetch),submit=buttons.find(b=>b.dataset.action==='request');
+ await ui.run('payment');assert.equal(submit.disabled,true);
+ await ui.run('preview');assert.equal(submit.disabled,true);
+ node('ack').checked=true;node('ack').events.change();assert.equal(submit.disabled,false);
+ node('duration').value='135';node('duration').events.change();assert.equal(submit.disabled,true);assert.equal(node('ack').checked,false);
+ await ui.run('preview');node('ack').checked=true;node('ack').events.change();await ui.run('request');assert.equal(requests,1);assert.equal(submit.disabled,true);
+ await ui.run('request');assert.equal(requests,1);await ui.run('logout');assert.equal(node('ack').checked,false);assert.equal(node('preview').hidden,true);assert.equal(node('request-status').textContent,'');assert.equal(submit.disabled,true);
+});
