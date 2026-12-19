@@ -1,9 +1,10 @@
 import {createStagingOwnerAuthenticator} from './staging-owner-auth.mjs';
 import {verifySquareSandboxLocation} from './staging-square-probe.mjs';
-const json=(body,status)=>Response.json(body,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+const json=(body,status)=>Response.json(body,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'}});
 export async function handleStagingAdmin(request,env,ctx,{probe=verifySquareSandboxLocation}={}){
  const u=new URL(request.url),origin=env?.EXCURSION_STAGING_ORIGIN;
- if(env?.EXCURSION_ENVIRONMENT!=='staging'||env?.EXCURSION_ADMIN_ENABLED!=='true'||!origin||u.origin!==origin||!origin.startsWith('https://')||u.search||!['/secure-admin/staging-health','/secure-admin/square-sandbox-check'].includes(u.pathname))return json({error:'not found'},404);
+ // Access redirects and clients may append query parameters. The read-only health GET ignores all of them; no other route accepts them.
+ if(env?.EXCURSION_ENVIRONMENT!=='staging'||env?.EXCURSION_ADMIN_ENABLED!=='true'||!origin||u.origin!==origin||!origin.startsWith('https://')|| (u.search && !(u.pathname==='/secure-admin/staging-health' && request.method==='GET')) ||!['/secure-admin/staging-health','/secure-admin/square-sandbox-check'].includes(u.pathname))return json({error:'not found'},404);
  const owner=await createStagingOwnerAuthenticator({ctx,env})(request);
  if(owner?.role!=='owner')return json({error:'forbidden'},403);
  if(u.pathname.endsWith('/staging-health')){
