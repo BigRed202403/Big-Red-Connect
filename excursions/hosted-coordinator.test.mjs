@@ -162,3 +162,30 @@ test('staging balance workflow settles actual coordinator exactly once after ind
  assert.equal(f.record().paidCents,7500);assert.equal(f.record().status,'completed');assert.equal(f.db.prepare('SELECT count(*) AS n FROM excursion_balance_settlements').get().n,1);
  assert.equal(readRiderPayment(f.c.sql,'ride').receiptAvailable,true);
 });
+
+import {runOwnerRefund,REFUND_DEMO_ID} from './staging-owner-refund.mjs';
+async function refundFixture(t){
+ const f=fixture(t),id=REFUND_DEMO_ID;
+ f.approve(id);
+ const flow=createHostedCheckoutWorkflow({ledger:f.c.hostedCheckout,beginEligible:()=>f.begin(id),square:{async createReservationLink(){return checkout},async readReservationPayment(){return verified}}});
+ await flow.create(id);await flow.verify(id,'payment');
+ assert.equal(f.c.finalizeHostedReservation({bookingId:id,paymentReference:'payment'},now+m).confirmed,true);
+ assert.equal(f.cmd(id,'cancel',3,{reason:'driver'},now+2*m).ok,true);
+ const env={EXCURSION_ENVIRONMENT:'staging',EXCURSION_ADMIN_ENABLED:'true',EXCURSION_RIDER_ENABLED:'false',EXCURSION_SQUARE_REFUND_ENABLED:'true',EXCURSION_OWNER_EMAIL:actor.id,RESERVATION_LOCK:{idFromName:n=>n}};
+ let submits=0,reads=0,lose=false;
+ const result={reference:'refund',paymentId:'payment',amountCents:6000,status:'PENDING',verified:false};
+ const square={async refundReservation(i){submits++;assert.equal(i.paymentId,'payment');assert.equal(i.amountCents,6000);if(lose)throw Error('lost');return result},async readRefund(id){reads++;assert.equal(id,'refund');return {...result,status:'COMPLETED',verified:true}}};
+ return {...f,run:(action,patch={})=>runOwnerRefund({env,ctx:{id:DRIVER_LOCK_KEY},coordinator:f.c,actor,action,square,...patch}),counts:()=>({submits,reads}),lose:()=>lose=true};
+}
+test('owner refund submits only once, polls verified refund and synchronizes cancellation',async t=>{
+ const f=await refundFixture(t);assert.equal((await f.run('status')).status,'refund_due');
+ assert.equal((await f.run('submit')).status,'pending');assert.equal((await f.run('submit')).status,'pending');
+ assert.deepEqual(await f.run('reconcile'),{status:'refunded',refundedCents:6000});assert.deepEqual(await f.run('submit'),{status:'refunded',refundedCents:6000});
+ assert.deepEqual(f.counts(),{submits:1,reads:1});assert.equal(f.db.prepare('SELECT state FROM refund_queue WHERE booking_id=?').get(REFUND_DEMO_ID).state,'completed');
+});
+test('lost refund response never triggers duplicate POST and remains review required',async t=>{
+ const f=await refundFixture(t);f.lose();assert.equal((await f.run('submit')).status,'review_required');assert.equal((await f.run('submit')).status,'review_required');assert.equal((await f.run('reconcile')).status,'review_required');assert.deepEqual(f.counts(),{submits:1,reads:0});
+});
+test('refund gate rejects production, wrong owner and wrong coordinator',async t=>{
+ const f=await refundFixture(t);for(const patch of [{env:{EXCURSION_ENVIRONMENT:'production'}},{actor:{role:'rider',id:actor.id}},{ctx:{id:'wrong'}},{action:'arbitrary'}])await assert.rejects(f.run('submit',patch));assert.deepEqual(f.counts(),{submits:0,reads:0});
+});
