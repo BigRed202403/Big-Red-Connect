@@ -25,6 +25,14 @@ test('health GET ignores query parameters without granting or reflecting authori
  assert.equal((await handleStagingAdmin(request(p,'GET','https://evil.example'),env,ctx())).status,404);
  assert.equal((await handleStagingAdmin(request(p),{...env,EXCURSION_ADMIN_ENABLED:'false'},ctx())).status,404);
 });
+test('Square connectivity page is owner-only, does not call provider and contains no credentials',async()=>{
+ let calls=0;const probe=async()=>{calls++;return true},p='/secure-admin/square-sandbox-test';
+ for(const context of [{},ctx('live-aud'),ctx('stage-aud',{email:'other@example.test'})])assert.equal((await handleStagingAdmin(request(p+'?opaque=x'),env,context,{probe})).status,403);
+ assert.equal((await handleStagingAdmin(request(p,'GET','https://evil.example'),env,ctx(),{probe})).status,404);
+ assert.equal((await handleStagingAdmin(request(p,'POST'),env,ctx(),{probe})).status,405);
+ const res=await handleStagingAdmin(request(p+'?token=do-not-reflect'),env,ctx(),{probe});assert.equal(res.status,200);const html=await res.text();assert.match(html,/Test Square Sandbox/);assert.match(html,/method:'POST'/);assert.doesNotMatch(html,/fake-token|do-not-reflect|owner@example.test/);assert.match(res.headers.get('Content-Security-Policy'),/frame-ancestors 'none'/);assert.equal(res.headers.get('Cache-Control'),'no-store');
+ const disabled=await handleStagingAdmin(request(p),{...env,EXCURSION_SQUARE_SANDBOX_CHECK:'false'},ctx(),{probe});assert.match(await disabled.text(),/Test disabled/);assert.equal(calls,0);
+});
 test('Square probe requires owner, explicit gate, same origin and empty POST without credential disclosure',async()=>{
  let calls=0;const probe=async()=>{calls++;return true};
  const p='/secure-admin/square-sandbox-check';
