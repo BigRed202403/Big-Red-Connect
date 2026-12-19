@@ -3,12 +3,14 @@ import {BookingCoordinator} from './booking-coordinator.mjs';
 import {RiderProofStore} from './rider-proof-store.mjs';
 import {RiderSessionStore} from './rider-session-store.mjs';
 import {createStagingRiderAuth} from './staging-rider-auth.mjs';
+import {runHostedSmoke} from './staging-hosted-smoke.mjs';
 import {handleStagingAdmin} from './staging-admin-host.mjs';
 
 // Separate Worker-local SQLite namespaces. No production bindings or public
 // pass-through to coordinator, proof or session storage.
 export class StagingBookingCoordinator extends DurableObject {
- constructor(ctx,env){super(ctx,env);this.impl=new BookingCoordinator(ctx,{})}
+ constructor(ctx,env){super(ctx,env);this.impl=new BookingCoordinator(ctx,{});this.smokeCtx=ctx;this.smokeEnv=env}
+ runHostedSmoke(action){return runHostedSmoke({ctx:this.smokeCtx,env:this.smokeEnv,ledger:this.impl.hostedCheckout,action})}
  fetch(request){return this.impl.fetch(request)}
  executeForRider(command,actor,now){return this.impl.executeForRider(command,actor,now)}
 }
