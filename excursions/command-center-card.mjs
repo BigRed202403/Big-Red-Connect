@@ -2,11 +2,15 @@
 // Host supplies authenticated view, explicit command handler, and user-armed tone callback.
 const money=c=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(c/100);
 const clock=ms=>{const n=Math.max(0,Math.floor(ms/1000));return [Math.floor(n/3600),Math.floor(n/60)%60,n%60].map(x=>String(x).padStart(2,'0')).join(':')};
-export function excursionCardModel(view,nowMs){
+export function excursionCardModel(view,nowMs,{operationalTiming=false}={}){
  const active=view.status==='active';
  const remainingMs=active?Math.max(0,view.durationMinutes*60000-view.elapsedMs):view.status==='awaiting_payment'?Math.max(0,view.holdExpiresMs-nowMs):null;
  const fare=view.receipt||view.accrued||view.estimate;
- const actions={requested:['approve','cancel'],awaiting_payment:['confirm','cancel'],confirmed:['start','cancel'],active:['extend','finish'],awaiting_balance:['settle']}[view.status]||[];
+ let actions={requested:['approve','cancel'],awaiting_payment:['confirm','cancel'],confirmed:['start','cancel'],active:['extend','finish'],awaiting_balance:['settle']}[view.status]||[];
+ if(operationalTiming&&view.status==='confirmed'){
+  const arrived=Number.isSafeInteger(view.driverPresentMs);
+  actions=arrived?['cancel',...(nowMs>=Math.max(view.pickupMs,view.driverPresentMs)?['start']:[]),...(nowMs>=Math.max(view.pickupMs,view.driverPresentMs)+15*60000?['no_show']:[])]:['arrive','cancel'];
+ }
  return {id:view.id,revision:view.revision,status:view.status,title:view.itinerary.description,elapsed:clock(view.elapsedMs),remaining:remainingMs===null?'—':clock(remainingMs),estimated:money(view.estimate.totalCents),paid:money(view.paidCents),current:money(fare.totalCents),balance:money(fare.balanceCents),remainingMs,actions};
 }
 export function createHoldAlertTracker(){
@@ -21,8 +25,8 @@ export function createHoldAlertTracker(){
   seen.set(key,stage);return stage;
  };
 }
-export function renderExcursionCard(container,view,{nowMs=Date.now(),onCommand,enabledActions=[]}={}){
- const model=excursionCardModel(view,nowMs),doc=container.ownerDocument;
+export function renderExcursionCard(container,view,{nowMs=Date.now(),onCommand,enabledActions=[],operationalTiming=false}={}){
+ const model=excursionCardModel(view,nowMs,{operationalTiming}),doc=container.ownerDocument;
  const section=doc.createElement('section');section.className='brc-excursion-card';
  const heading=doc.createElement('h3');heading.textContent=model.title;section.append(heading);
  const status=doc.createElement('p');status.textContent=model.status.replaceAll('_',' ');section.append(status);
@@ -31,7 +35,7 @@ export function renderExcursionCard(container,view,{nowMs=Date.now(),onCommand,e
   const dt=doc.createElement('dt'),dd=doc.createElement('dd');dt.textContent=label;dd.textContent=value;dl.append(dt,dd);
  }
  section.append(dl);
- const labels={approve:'Approve request',confirm:'Verify payment',start:'Start excursion',extend:'Extend excursion',finish:'End excursion',settle:'Verify balance',cancel:'Cancel reservation'};
+ const labels={arrive:'Driver arrived',no_show:'Record no-show',approve:'Approve request',confirm:'Verify payment',start:'Start excursion',extend:'Extend excursion',finish:'End excursion',settle:'Verify balance',cancel:'Cancel reservation'};
  for(const action of model.actions){
   const button=doc.createElement('button');button.type='button';button.textContent=labels[action];
   button.disabled=typeof onCommand!=='function'||!enabledActions.includes(action);

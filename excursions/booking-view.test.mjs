@@ -28,3 +28,8 @@ test('view rejects mismatched booking and standard ride records',async()=>{
   assert.equal((await gateway(req(),{})).status,404);
  }
 });
+
+test('authenticated view exposes recorded driver arrival but not internal operator identity',()=>{
+ const v=excursionView({...booking,driverPresentMs:pickupMs-60000,operatorId:'private'},3,pickupMs);
+ assert.equal(v.driverPresentMs,pickupMs-60000);assert.equal(v.operatorId,undefined);
+});

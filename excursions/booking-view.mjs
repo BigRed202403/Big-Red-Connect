@@ -9,7 +9,7 @@ export function excursionView(record,revision,nowMs){
  const elapsedMs=record.startMs==null?0:Math.max(0,(record.endMs??nowMs)-record.startMs);
  const accrued=status==='active'?quote({elapsedMs,minimum,paidCents,pickupFeeCents}):null;
  const receipt=record.finalFare?Object.fromEntries(['billableMinutes','hourlyFareCents','totalCents','paidCents','balanceCents','overpaymentCents'].map(k=>[k,record.finalFare[k]])):null;
- return {id,revision,status,pickupMs,durationMinutes,minimum,passengers,itinerary,paidCents,pickupFeeCents,estimate,elapsedMs,accrued,receipt,holdExpiresMs:record.holdExpiresMs??null,refundDueCents:record.refundDueCents??0,refundStatus:record.refundStatus??null};
+ return {id,revision,status,pickupMs,durationMinutes,minimum,passengers,itinerary,paidCents,pickupFeeCents,estimate,elapsedMs,accrued,receipt,driverPresentMs:record.driverPresentMs??null,holdExpiresMs:record.holdExpiresMs??null,refundDueCents:record.refundDueCents??0,refundStatus:record.refundStatus??null};
 }
 // Authentication and ownership must be resolved by trusted server adapters.
 export function createBookingViewGateway({authenticate,authorize,readBooking}={}){

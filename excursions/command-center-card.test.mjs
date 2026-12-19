@@ -31,3 +31,14 @@ test('rendered card uses text nodes and disables unavailable controls',()=>{
  assert.equal(buttons[0].disabled,true);assert.equal(buttons[1].disabled,false);
  buttons[1].handler();assert.deepEqual(sent,{id:'a',expectedRevision:4,action:'finish'});
 });
+
+test('operational driver card exposes arrival, scheduled start and elapsed no-show control',()=>{
+ const confirmed={...view,status:'confirmed',pickupMs:now,driverPresentMs:null};
+ const options={operationalTiming:true};
+ assert.deepEqual(excursionCardModel(confirmed,now,options).actions,['arrive','cancel']);
+ const early={...confirmed,driverPresentMs:now-m};
+ assert.deepEqual(excursionCardModel(early,now-m,options).actions,['cancel']);
+ assert.deepEqual(excursionCardModel(early,now,options).actions,['cancel','start']);
+ assert.deepEqual(excursionCardModel(early,now+15*m,options).actions,['cancel','start','no_show']);
+ assert.deepEqual(excursionCardModel(confirmed,now).actions,['start','cancel']);
+});
