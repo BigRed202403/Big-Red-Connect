@@ -18,13 +18,23 @@ export class BookingCoordinator extends ReservationLock {
   this.env=env;
   this.sql.exec('CREATE TABLE IF NOT EXISTS reservation_payment_dispositions (reference TEXT PRIMARY KEY, booking_id TEXT NOT NULL UNIQUE, attempt_id TEXT NOT NULL, disposition TEXT NOT NULL, amount_cents INTEGER NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS refund_queue (booking_id TEXT PRIMARY KEY, payment_id TEXT NOT NULL UNIQUE, state TEXT NOT NULL)');
+  const guardHostedReference=(table,reference)=>{
+   if(this.sql.exec('SELECT reference FROM charge_intents WHERE reference=?',reference).toArray().length||this.sql.exec('SELECT payment_id FROM '+table+' WHERE payment_id=?',reference).toArray().length)throw Error('Payment reference belongs to another intent');
+  };
+  const guardHostedIdentity=(table,{linkId,orderId})=>{
+   if(this.sql.exec('SELECT booking_id FROM '+table+' WHERE link_id=? OR order_id=?',linkId,orderId).toArray().length)throw Error('Checkout identity belongs to another intent');
+  };
   this.hostedCheckout=new HostedCheckoutIntents(this.storage,{
    prepareGuard:id=>{if(this.paymentAttempts.get(id)||this.paymentIntents.get(id,'reservation'))throw Error('Saved-card attempt requires reconciliation')},
-   verifyGuard:reference=>{if(this.sql.exec('SELECT reference FROM charge_intents WHERE reference=?',reference).toArray().length)throw Error('Payment reference belongs to another intent')}
+   verifyGuard:ref=>guardHostedReference('hosted_balance_intents',ref),identityGuard:ids=>guardHostedIdentity('hosted_balance_intents',ids)
+  });
+  this.hostedBalance=new HostedCheckoutIntents(this.storage,{purpose:'balance',
+   prepareGuard:id=>{if(this.paymentIntents.get(id,'balance'))throw Error('Saved-card balance requires reconciliation')},
+   verifyGuard:ref=>guardHostedReference('hosted_checkout_intents',ref),identityGuard:ids=>guardHostedIdentity('hosted_checkout_intents',ids)
   });
   const savedGuard=id=>{if(this.hostedCheckout.get(id))throw Error('Hosted checkout requires reconciliation')};
   this.paymentAttempts=new ReservationPaymentAttempts(this.storage,savedGuard);
-  this.paymentIntents=new PaymentIntents(this.storage,{reservationGuard:savedGuard,verifyGuard:reference=>{if(this.sql.exec('SELECT payment_id FROM hosted_checkout_intents WHERE payment_id=?',reference).toArray().length)throw Error('Payment reference belongs to hosted checkout')}});
+  this.paymentIntents=new PaymentIntents(this.storage,{reservationGuard:savedGuard,balanceGuard:id=>{if(this.hostedBalance.get(id))throw Error('Hosted balance requires reconciliation')},verifyGuard:reference=>{if(this.sql.exec('SELECT payment_id FROM hosted_checkout_intents WHERE payment_id=?',reference).toArray().length||this.sql.exec('SELECT payment_id FROM hosted_balance_intents WHERE payment_id=?',reference).toArray().length)throw Error('Payment reference belongs to hosted checkout')}});
   this.squareFees=new SquareFeeLedger(this.storage);
   this.projectionTask=null;
   this.sql.exec('CREATE TABLE IF NOT EXISTS excursion_balance_settlements (booking_id TEXT PRIMARY KEY, reference TEXT NOT NULL UNIQUE, method TEXT NOT NULL, amount_cents INTEGER NOT NULL, settled_ms INTEGER NOT NULL, confirmed_by TEXT)');
@@ -136,6 +146,27 @@ export class BookingCoordinator extends ReservationLock {
    if(!b||b.kind==='standard'||b.status!=='awaiting_payment'||b.driverApproved!==true||b.paidCents!==0||!whole(b.holdExpiresMs)||b.holdExpiresMs<=now||hold?.state!=='hold'||hold.expires_ms!==b.holdExpiresMs)throw Error('Reservation unavailable');
   }).intent;
  }
+ // Owner-assisted final balance. Amount and revision are never accepted from
+ // client input. The existing payment method must already be Square.
+ async beginHostedBalance({bookingId,actor},now){
+  if(!nonempty(bookingId)||actor?.role!=='owner'||!nonempty(actor.id)||!whole(now))throw Error('Owner and valid booking required');
+  const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(['brc-hosted-balance-v1',bookingId])));
+  const key=Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,'0')).join('');
+  const row=this.sql.exec('SELECT * FROM booking_state WHERE id=?',bookingId).toArray()[0];
+  const b=row?JSON.parse(row.record):null;
+  if(!b||b.kind==='standard'||b.status!=='awaiting_balance'||b.paymentMethod!=='square'||!whole(b.finalFare?.balanceCents)||b.finalFare.balanceCents<=0||b.finalFare.totalCents-b.paidCents!==b.finalFare.balanceCents)throw Error('Balance unavailable');
+  const intent={bookingId,bookingReference:'brc-'+key.slice(0,36),idempotencyKey:'brc-hosted-'+key,purpose:'balance',amountCents:b.finalFare.balanceCents,authorized:true};
+  return this.hostedBalance.prepare(intent,()=>{
+   if(this.sql.exec('SELECT revision FROM booking_state WHERE id=?',bookingId).toArray()[0]?.revision!==row.revision)throw Error('Balance changed');
+  }).intent;
+ }
+ finalizeHostedBalance({bookingId,paymentReference},now){
+  const p=this.hostedBalance.get(bookingId);
+  if(p?.state!=='verified'||p.paymentReference!==paymentReference)throw Error('Verified hosted balance required');
+  const row=this.sql.exec('SELECT revision FROM booking_state WHERE id=?',bookingId).toArray()[0];
+  if(!row)throw Error('Booking unavailable');
+  return this.settleExcursionBalance({bookingId,reference:paymentReference,method:'square',amountCents:p.intent.amountCents,expectedRevision:row.revision},now);
+ }
  // Synchronous private closure check, invoked within the journal transaction.
  assertHostedClosureEligible(bookingId,now){
   if(!nonempty(bookingId)||!whole(now))throw Error('Invalid closure context');
@@ -213,7 +244,9 @@ export class BookingCoordinator extends ReservationLock {
   return this.storage.transactionSync(()=>{
    const sql=this.sql,row=sql.exec('SELECT * FROM booking_state WHERE id=?',bookingId).toArray()[0],b=row?JSON.parse(row.record):null;
    if(!b||b.kind==='standard'||b.paymentMethod!==method)throw Error('Invalid excursion payment method');
-   const intent=this.paymentIntents.get(bookingId,'balance');
+   const saved=this.paymentIntents.get(bookingId,'balance'),hosted=this.hostedBalance.get(bookingId);
+   if(saved&&hosted)throw Error('Conflicting balance intents');
+   const intent=hosted?{state:hosted.state,reference:hosted.paymentReference,intent:hosted.intent}:saved;
    if(method==='square'){
     if(intent?.state!=='verified'||intent.reference!==reference||intent.intent.amountCents!==amountCents)throw Error('Verified balance required');
    }else if(!['cash_app','venmo'].includes(method)||!nonempty(confirmedBy)||intent)throw Error('Alternate tender requires verified receipt and no Square balance attempt');
@@ -226,7 +259,10 @@ export class BookingCoordinator extends ReservationLock {
    if(sql.exec('SELECT reference FROM payment_references WHERE reference=?',reference).toArray().length)throw Error('Payment reference already used');
    const provider=sql.exec('SELECT booking_id,purpose FROM charge_intents WHERE reference=?',reference).toArray()[0];
    if(provider&&(method!=='square'||provider.booking_id!==bookingId||provider.purpose!=='balance'))throw Error('Payment reference belongs to another intent');
-   const next={...lifecycle.settle(b,{amountCents,reference,verified:true}),settledMs:now};
+   if(sql.exec('SELECT payment_id FROM hosted_checkout_intents WHERE payment_id=?',reference).toArray().length)throw Error('Reservation payment cannot settle a balance');
+   const hostedRef=sql.exec('SELECT booking_id FROM hosted_balance_intents WHERE payment_id=?',reference).toArray()[0];
+   if(hostedRef&&(!hosted||hostedRef.booking_id!==bookingId||method!=='square'))throw Error('Payment reference belongs to another hosted intent');
+   const next={...lifecycle.settle(b,{amountCents,reference,verified:true}),settledMs:now,...(hosted?{balanceChannel:'hosted_checkout'}:{})};
    const revision=row.revision+1,record=JSON.stringify(next);
    sql.exec('INSERT INTO excursion_balance_settlements VALUES (?,?,?,?,?,?)',bookingId,reference,method,amountCents,now,method==='square'?null:confirmedBy);
    sql.exec('INSERT INTO payment_references VALUES (?,?)',reference,bookingId);
@@ -263,6 +299,7 @@ export class BookingCoordinator extends ReservationLock {
   if(sql.exec('SELECT reference FROM payment_references WHERE reference=?',reference).toArray().length)throw Error('Payment reference already used');
   const provider=sql.exec('SELECT booking_id,purpose FROM charge_intents WHERE reference=?',reference).toArray()[0];
   if(provider&&(method!=='square'||provider.booking_id!==bookingId||provider.purpose!=='balance'))throw Error('Payment reference belongs to a Square intent');
+  if(sql.exec('SELECT payment_id FROM hosted_checkout_intents WHERE payment_id=?',reference).toArray().length||sql.exec('SELECT payment_id FROM hosted_balance_intents WHERE payment_id=?',reference).toArray().length)throw Error('Payment reference belongs to a hosted intent');
   const next={...b,paidCents:amountCents,paymentStatus:'paid',finalPaymentReference:reference,settledMs:now};
   const revision=row.revision+1,record=JSON.stringify(next);
   sql.exec('INSERT INTO payment_references VALUES (?,?)',reference,bookingId);
@@ -340,6 +377,7 @@ export class BookingCoordinator extends ReservationLock {
   if(!c||!nonempty(c.id)||!nonempty(c.commandId)||!Number.isSafeInteger(c.expectedRevision)||c.expectedRevision<0)return {ok:false,error:'invalid command'};
   return this.storage.transactionSync(()=>{
    if(c.action==='confirm'&&(c.input?.payment?.hostedCheckoutVerified===true||this.hostedCheckout.get(c.id)||this.paymentAttempts.get(c.id)||this.paymentIntents.get(c.id,'reservation')))return {ok:false,error:'dedicated financial operation required'};
+   if(c.action==='settle'&&(this.hostedBalance.get(c.id)||this.paymentIntents.get(c.id,'balance')))return {ok:false,error:'dedicated financial operation required'};
    if(['confirm','settle'].includes(c.action)&&this.sql.exec('SELECT rider_id FROM booking_rider_owners WHERE booking_id=?',c.id).toArray().length)return {ok:false,error:'dedicated financial operation required'};
    return this.commit(c,now);
   });

@@ -82,3 +82,63 @@ test('hosted closure authorization requires cancelled or elapsed reservation',as
  f.c.hostedCheckout.markClosing('ride',()=>f.c.assertHostedClosureEligible('ride',now+60*m));
  assert.equal(f.c.hostedCheckout.get('ride').closeState,'closing');
 });
+
+import {createSquareHostedCheckout} from './square-hosted-checkout.mjs';
+const balanceCheckout={linkId:'balance-link',orderId:'balance-order',locationId:'loc',url:'https://sandbox.square.link/u/balance'};
+const balanceProof={reference:'balance-payment',orderId:'balance-order',linkId:'balance-link',locationId:'loc',amountCents:1500,method:'square',verified:true};
+async function dueBalance(t){
+ const f=fixture(t);f.approve();await f.flow.create('ride');await f.flow.verify('ride','payment');assert.equal(f.confirm(now+m).confirmed,true);
+ assert.equal(f.cmd('ride','start',3,{driverPresentMs:pickup},pickup).ok,true);
+ const finish=f.cmd('ride','finish',4,{},pickup+61*m);assert.equal(finish.booking.finalFare.balanceCents,1500);
+ const begin=(who=actor)=>f.c.beginHostedBalance({bookingId:'ride',actor:who},pickup+61*m);
+ const flow=createHostedCheckoutWorkflow({ledger:f.c.hostedBalance,beginEligible:()=>begin(),square:{async createBalanceLink(){return balanceCheckout},async readBalancePayment(){return balanceProof}}});
+ return {...f,begin,flow,finalize:()=>f.c.finalizeHostedBalance({bookingId:'ride',paymentReference:balanceProof.reference},pickup+62*m)};
+}
+test('hosted balance uses authoritative final fare and completes exact receipt without saved card',async t=>{
+ const f=await dueBalance(t);await assert.rejects(f.begin({role:'rider',id:'rider'}));
+ const i=await f.begin();assert.equal(i.amountCents,1500);assert.equal(i.purpose,'balance');assert.notEqual(i.bookingReference,f.c.hostedCheckout.get('ride').intent.bookingReference);
+ assert.deepEqual(await f.flow.create('ride'),balanceCheckout);
+ assert.throws(()=>f.finalize());await f.flow.verify('ride',balanceProof.reference);
+ const result=f.finalize();assert.equal(result.booking.paidCents,7500);assert.equal(result.booking.balanceChannel,'hosted_checkout');
+ assert.equal(result.booking.status,'completed');assert.deepEqual(f.finalize(),result);
+ assert.equal(f.c.paymentIntents.get('ride','balance'),null);
+ const page=readFinancialPage(f.c.sql);assert.equal(page.items[0].status,'paid');assert.equal(page.pageTotals.recordedReceiptsCents,7500);assert.equal(page.pageTotals.verifiedSquarePaymentCount,2);
+ assert.equal(readRiderPayment(f.c.sql,'ride').receiptAvailable,true);
+});
+test('hosted balance and saved-card balance claims are exclusive in both directions',async t=>{
+ const f=await dueBalance(t);await f.begin();
+ const saved={...f.chargeIntent(),purpose:'balance',amountCents:1500};
+ assert.throws(()=>f.c.paymentIntents.prepare(saved));
+ assert.equal(f.cmd('ride','settle',5,{amountCents:1500,reference:'fake',verified:true},pickup+62*m).ok,false);
+ const g=await dueBalance(t);g.c.paymentIntents.prepare(saved);await assert.rejects(g.begin());
+});
+test('balance cannot reuse reservation checkout identity or payment reference',async t=>{
+ const f=await dueBalance(t);await f.begin();f.c.hostedBalance.markSubmitted('ride');
+ assert.throws(()=>f.c.hostedBalance.markCreated('ride',checkout));
+ f.c.hostedBalance.markCreated('ride',balanceCheckout);
+ assert.throws(()=>f.c.hostedBalance.markVerified('ride',{...balanceProof,reference:'payment'}));
+ assert.throws(()=>f.c.hostedBalance.markVerified('ride',{...balanceProof,amountCents:6000}));
+});
+test('Square sandbox balance adapter verifies variable exact amounts and order identity',async()=>{
+ const calls=[],money={amount:1500,currency:'USD'},order={id:'balance-order',location_id:'loc',reference_id:'balance-ref',total_money:money,state:'OPEN'};
+ const intent={bookingId:'ride',bookingReference:'balance-ref',idempotencyKey:'balance-key',purpose:'balance',amountCents:1500,authorized:true};
+ const client=createSquareHostedCheckout({purpose:'balance',accessToken:'test',locationId:'loc',apiVersion:'2026-01-22',fetcher:async(u,o)=>{
+  calls.push({u,method:o.method,body:o.body?JSON.parse(o.body):null});
+  if(o.method==='POST')return Response.json({payment_link:{id:'balance-link',order_id:'balance-order',url:balanceCheckout.url}});
+  if(u.includes('/payments/'))return Response.json({payment:{id:'balance-payment',order_id:'balance-order',location_id:'loc',status:'COMPLETED',amount_money:money,total_money:money}});
+  return Response.json({order});
+ }});
+ assert.deepEqual(await client.createBalanceLink(intent),balanceCheckout);
+ assert.equal(calls[0].body.order.line_items[0].base_price_money.amount,1500);
+ assert.deepEqual(await client.readBalancePayment(balanceProof.reference,intent,balanceCheckout),balanceProof);
+ await assert.rejects(client.createBalanceLink({...intent,purpose:'reservation'}));await assert.rejects(client.readBalancePayment(balanceProof.reference,{...intent,amountCents:1501},balanceCheckout));
+});
+test('balance claim unavailable before ride completion or on non-Square final tender',async t=>{
+ const f=fixture(t);f.approve();await assert.rejects(f.c.beginHostedBalance({bookingId:'ride',actor},now));
+ const alt={reference:'alt',amountCents:6000,verified:true,method:'venmo',establishedCustomer:true,goodPaymentStanding:true,alternateApproved:true};
+ assert.equal(f.cmd('ride','confirm',2,{payment:alt},now+m).ok,true);
+ assert.equal(f.cmd('ride','start',3,{driverPresentMs:pickup},pickup).ok,true);
+ assert.equal(f.cmd('ride','finish',4,{},pickup+61*m).ok,true);
+ await assert.rejects(f.c.beginHostedBalance({bookingId:'ride',actor},pickup+62*m));
+ assert.equal(f.c.settleExcursionBalance({bookingId:'ride',reference:'alt-balance',method:'venmo',amountCents:1500,confirmedBy:'owner',expectedRevision:5},pickup+62*m).booking.paidCents,7500);
+});

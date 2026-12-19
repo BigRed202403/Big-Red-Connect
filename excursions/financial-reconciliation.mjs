@@ -112,7 +112,7 @@ const FINANCIAL_SELECT=`SELECT b.id,b.revision,b.record,
  d.reference AS disposition_ref,d.disposition,d.amount_cents AS disposition_amount,
  q.state AS refund_state,
  COALESCE(r.state,CASE WHEN h.state='created' THEN 'submitted' ELSE h.state END) AS reservation_state,COALESCE(r.reference,h.payment_id) AS reservation_ref,COALESCE(r.intent,h.intent) AS reservation_intent,
- p.state AS balance_state,p.reference AS balance_ref,p.intent AS balance_intent,
+ COALESCE(p.state,CASE WHEN hb.state='created' THEN 'submitted' ELSE hb.state END) AS balance_state,COALESCE(p.reference,hb.payment_id) AS balance_ref,COALESCE(p.intent,hb.intent) AS balance_intent,
  rf.fee_cents AS reservation_fee,pf.fee_cents AS balance_fee
  FROM booking_state b
  LEFT JOIN standard_payment_settlements s ON s.booking_id=b.id
@@ -121,8 +121,9 @@ const FINANCIAL_SELECT=`SELECT b.id,b.revision,b.record,
  LEFT JOIN charge_intents r ON r.booking_id=b.id AND r.purpose='reservation'
  LEFT JOIN hosted_checkout_intents h ON h.booking_id=b.id
  LEFT JOIN charge_intents p ON p.booking_id=b.id AND p.purpose='balance'
+ LEFT JOIN hosted_balance_intents hb ON hb.booking_id=b.id
  LEFT JOIN square_fee_snapshots rf ON rf.payment_id=COALESCE(r.reference,h.payment_id) AND rf.booking_id=b.id AND rf.purpose='reservation'
- LEFT JOIN square_fee_snapshots pf ON pf.payment_id=p.reference AND pf.booking_id=b.id AND pf.purpose='balance'
+ LEFT JOIN square_fee_snapshots pf ON pf.payment_id=COALESCE(p.reference,hb.payment_id) AND pf.booking_id=b.id AND pf.purpose='balance'
 `;
 // Single booking only; caller must authorize access before reading.
 export function readDriverPayment(sql,id){

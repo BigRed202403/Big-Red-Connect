@@ -1,35 +1,37 @@
-import {validateReservationCheckout} from './square-hosted-checkout.mjs';
+import {validateHostedCheckout} from './square-hosted-checkout.mjs';
 // Private staging ledger. An eligible booking and exclusive payment-channel
 // claim must be established in the authoritative coordinator before prepare.
 // It records verified receipts only; it cannot confirm or settle bookings.
 const valid=(x,max=200)=>typeof x==='string'&&x.length>0&&x.length<=max&&x.trim()===x;
 export class HostedCheckoutIntents {
- constructor(storage,{prepareGuard=()=>{},verifyGuard=()=>{}}={}){
+ constructor(storage,{prepareGuard=()=>{},verifyGuard=()=>{},purpose='reservation',identityGuard=()=>{}}={}){
+  if(!['reservation','balance'].includes(purpose))throw Error('Invalid checkout purpose');
+  this.purpose=purpose;this.table=purpose==='balance'?'hosted_balance_intents':'hosted_checkout_intents';this.closures=purpose==='balance'?'hosted_balance_closures':'hosted_checkout_closures';this.identityGuard=identityGuard;
   this.prepareGuard=prepareGuard;this.verifyGuard=verifyGuard;
   this.storage=storage;this.sql=storage.sql;
-  this.sql.exec('CREATE TABLE IF NOT EXISTS hosted_checkout_closures (booking_id TEXT PRIMARY KEY,state TEXT NOT NULL)');
-  this.sql.exec('CREATE TABLE IF NOT EXISTS hosted_checkout_intents (booking_id TEXT PRIMARY KEY, booking_reference TEXT NOT NULL UNIQUE, idempotency_key TEXT NOT NULL UNIQUE, intent TEXT NOT NULL, state TEXT NOT NULL, link_id TEXT UNIQUE, order_id TEXT UNIQUE, location_id TEXT, url TEXT, payment_id TEXT UNIQUE)');
+  this.sql.exec(`CREATE TABLE IF NOT EXISTS ${this.closures} (booking_id TEXT PRIMARY KEY,state TEXT NOT NULL)`);
+  this.sql.exec(`CREATE TABLE IF NOT EXISTS ${this.table} (booking_id TEXT PRIMARY KEY, booking_reference TEXT NOT NULL UNIQUE, idempotency_key TEXT NOT NULL UNIQUE, intent TEXT NOT NULL, state TEXT NOT NULL, link_id TEXT UNIQUE, order_id TEXT UNIQUE, location_id TEXT, url TEXT, payment_id TEXT UNIQUE)`);
  }
  get(id){
-  const r=this.sql.exec('SELECT * FROM hosted_checkout_intents WHERE booking_id=?',id).toArray()[0];
-  return r?{intent:JSON.parse(r.intent),state:r.state,checkout:r.order_id?{linkId:r.link_id,orderId:r.order_id,locationId:r.location_id,url:r.url}:null,paymentReference:r.payment_id,closeState:this.sql.exec('SELECT state FROM hosted_checkout_closures WHERE booking_id=?',id).toArray()[0]?.state??null}:null;
+  const r=this.sql.exec(`SELECT * FROM ${this.table} WHERE booking_id=?`,id).toArray()[0];
+  return r?{intent:JSON.parse(r.intent),state:r.state,checkout:r.order_id?{linkId:r.link_id,orderId:r.order_id,locationId:r.location_id,url:r.url}:null,paymentReference:r.payment_id,closeState:this.sql.exec(`SELECT state FROM ${this.closures} WHERE booking_id=?`,id).toArray()[0]?.state??null}:null;
  }
  prepare(input,assertEligible=()=>{}){
-  validateReservationCheckout(input);
+  validateHostedCheckout(input,this.purpose);
   const {bookingId,bookingReference,idempotencyKey,purpose,amountCents,authorized}=input;
   const intent={bookingId,bookingReference,idempotencyKey,purpose,amountCents,authorized};
   return this.storage.transactionSync(()=>{
    this.prepareGuard(bookingId);assertEligible();
    const row=this.get(bookingId);
    if(row){if(JSON.stringify(row.intent)!==JSON.stringify(intent))throw Error('Existing checkout intent must be reconciled');return row}
-   this.sql.exec("INSERT INTO hosted_checkout_intents(booking_id,booking_reference,idempotency_key,intent,state) VALUES (?,?,?,?,'prepared')",bookingId,bookingReference,idempotencyKey,JSON.stringify(intent));
+   this.sql.exec(`INSERT INTO ${this.table}(booking_id,booking_reference,idempotency_key,intent,state) VALUES (?,?,?,?,'prepared')`,bookingId,bookingReference,idempotencyKey,JSON.stringify(intent));
    return this.get(bookingId);
   });
  }
  markSubmitted(id){
   return this.storage.transactionSync(()=>{
    const row=this.get(id);if(row?.state!=='prepared')throw Error('Checkout already submitted; reconcile first');
-   this.sql.exec("UPDATE hosted_checkout_intents SET state='submitted' WHERE booking_id=?",id);return row.intent;
+   this.sql.exec(`UPDATE ${this.table} SET state='submitted' WHERE booking_id=?`,id);return row.intent;
   });
  }
  markCreated(id,checkout){
@@ -39,17 +41,18 @@ export class HostedCheckoutIntents {
   return this.storage.transactionSync(()=>{
    const row=this.get(id);if(['created','verified'].includes(row?.state)&&JSON.stringify(row.checkout)===JSON.stringify({linkId,orderId,locationId,url}))return row;
    if(row?.state!=='submitted')throw Error('Checkout not awaiting creation');
-   this.sql.exec("UPDATE hosted_checkout_intents SET state='created',link_id=?,order_id=?,location_id=?,url=? WHERE booking_id=?",linkId,orderId,locationId,url,id);
+   this.identityGuard({linkId,orderId});
+   this.sql.exec(`UPDATE ${this.table} SET state='created',link_id=?,order_id=?,location_id=?,url=? WHERE booking_id=?`,linkId,orderId,locationId,url,id);
    return this.get(id);
   });
  }
  markVerified(id,p){
   return this.storage.transactionSync(()=>{
    const row=this.get(id);
-   if(!row||!['created','verified'].includes(row.state)||p?.verified!==true||p.method!=='square'||p.amountCents!==6000||p.orderId!==row.checkout.orderId||p.linkId!==row.checkout.linkId||p.locationId!==row.checkout.locationId||!valid(p.reference))throw Error('Payment not verified for checkout');
+   if(!row||!['created','verified'].includes(row.state)||p?.verified!==true||p.method!=='square'||p.amountCents!==row.intent.amountCents||p.orderId!==row.checkout.orderId||p.linkId!==row.checkout.linkId||p.locationId!==row.checkout.locationId||!valid(p.reference))throw Error('Payment not verified for checkout');
    this.verifyGuard(p.reference);
    if(row.state==='verified'&&row.paymentReference!==p.reference)throw Error('Conflicting checkout payment');
-   this.sql.exec("UPDATE hosted_checkout_intents SET state='verified',payment_id=? WHERE booking_id=?",p.reference,id);
+   this.sql.exec(`UPDATE ${this.table} SET state='verified',payment_id=? WHERE booking_id=?`,p.reference,id);
    return this.get(id);
   });
  }
@@ -59,7 +62,7 @@ export class HostedCheckoutIntents {
   return this.storage.transactionSync(()=>{
    assertEligible();const row=this.get(id);
    if(row?.state!=='created'||row.closeState)throw Error('Checkout closure requires reconciliation');
-   this.sql.exec("INSERT INTO hosted_checkout_closures VALUES (?,'closing')",id);
+   this.sql.exec(`INSERT INTO ${this.closures} VALUES (?,'closing')`,id);
    return row;
   });
  }
@@ -67,7 +70,7 @@ export class HostedCheckoutIntents {
   if(!['closed','review','paid'].includes(state))throw Error('Invalid closure state');
   return this.storage.transactionSync(()=>{
    const row=this.get(id);if(!row?.closeState||(state==='paid'&&row.state!=='verified'))throw Error('Closure not claimed');
-   this.sql.exec('UPDATE hosted_checkout_closures SET state=? WHERE booking_id=?',state,id);
+   this.sql.exec(`UPDATE ${this.closures} SET state=? WHERE booking_id=?`,state,id);
    return this.get(id);
   });
  }
@@ -84,16 +87,16 @@ export function createHostedCheckoutWorkflow({ledger,square,beginEligible}={}){
    if(row.closeState)throw Error('Checkout closing or closed');
    if(row.state==='created')return row.checkout;
    const submitted=ledger.markSubmitted(bookingId);
-   return ledger.markCreated(bookingId,await square.createReservationLink(submitted)).checkout;
+   return ledger.markCreated(bookingId,await (ledger.purpose==='balance'?square.createBalanceLink(submitted):square.createReservationLink(submitted))).checkout;
   },
   async recover(bookingId){
    const row=ledger.get(bookingId);if(row?.state!=='submitted')throw Error('No unresolved checkout creation');
-   return ledger.markCreated(bookingId,await square.recoverReservationLink(row.intent)).checkout;
+   return ledger.markCreated(bookingId,await (ledger.purpose==='balance'?square.recoverBalanceLink(row.intent):square.recoverReservationLink(row.intent))).checkout;
   },
   async verify(bookingId,paymentId){
    const row=ledger.get(bookingId);
    if(!row||!['created','verified'].includes(row.state))throw Error('Checkout unavailable');
-   return ledger.markVerified(bookingId,await square.readReservationPayment(paymentId,row.intent,row.checkout));
+   return ledger.markVerified(bookingId,await (ledger.purpose==='balance'?square.readBalancePayment(paymentId,row.intent,row.checkout):square.readReservationPayment(paymentId,row.intent,row.checkout)));
   }
  };
 }
@@ -124,11 +127,11 @@ export function createHostedCheckoutRecovery({ledger,square,assertClosureEligibl
   async reconcile(id){
    const row=ledger.get(id);
    if(!row||!['created','verified'].includes(row.state))throw Error('Checkout unavailable');
-   return apply(id,await square.inspectReservation(row.intent,row.checkout));
+   return apply(id,await (ledger.purpose==='balance'?square.inspectBalance(row.intent,row.checkout):square.inspectReservation(row.intent,row.checkout)));
   },
   async close(id){
    const row=ledger.markClosing(id,()=>assertClosureEligible(id));
-   try{return await apply(id,await square.closeReservationLink(row.intent,row.checkout))}
+   try{return await apply(id,await (ledger.purpose==='balance'?square.closeBalanceLink(row.intent,row.checkout):square.closeReservationLink(row.intent,row.checkout)))}
    catch{ledger.recordClosure(id,'review');return {status:'pending_review'}}
   }
  };
