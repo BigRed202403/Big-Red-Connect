@@ -331,3 +331,18 @@ test('hosted fee synchronization verifies original order and preserves refunded 
  assert.equal(f.db.prepare('SELECT fee_cents FROM square_fee_snapshots').get().fee_cents,0);assert.equal(calls,2);
  await assert.rejects(square.readHostedProcessingFees('payment',{orderId:'wrong',locationId:'loc',amountCents:6000}));
 });
+
+import {createStagingFeeRunner,dispatchScheduledFees} from './staging-fee-sync.mjs';
+test('scheduled fee sync is separately gated, bounded and deduplicated',async t=>{
+ const f=fixture(t);f.standard('a');f.prepare('a','balance',1500);f.verify('a','balance',1500,'provider');
+ const env={...auditEnv,EXCURSION_SQUARE_FEE_SYNC_ENABLED:'true'};
+ let calls=0;const square={async readProcessingFees(){calls++;return {feeCents:50,providerUpdatedMs:now}}};
+ const args={env,ctx:{id:DRIVER_LOCK_KEY},coordinator:f.c,square};
+ const run=createStagingFeeRunner(args);
+ const result=await run(now);assert.equal(result.updated,1);assert.equal(result.checked,1);
+ assert.deepEqual(await run(now),result);assert.equal(calls,1);
+ assert.deepEqual(await createStagingFeeRunner(args)(now),result);assert.equal(calls,1);
+ await assert.rejects(createStagingFeeRunner({...args,ctx:{id:'wrong'}})(now));
+ await assert.rejects(createStagingFeeRunner({...args,env:{...env,EXCURSION_SQUARE_FEE_SYNC_ENABLED:'false'}})(now));
+ assert.deepEqual(await dispatchScheduledFees({...env,EXCURSION_SQUARE_FEE_SYNC_ENABLED:'false'},now),{status:'disabled'});
+});
