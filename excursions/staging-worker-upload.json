@@ -74,6 +74,11 @@
       "type": "plain_text",
       "name": "EXCURSION_OWNER_BOOKING_TEST_ENABLED",
       "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_RIDER_FIXTURE_ENABLED",
+      "text": "false"
     }
   ],
   "migrations": {

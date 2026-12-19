@@ -5,6 +5,7 @@ import {demoPath,handleOwnerBookingDemo} from './staging-owner-booking-page.mjs'
 import {auditEnabled} from './staging-reconciliation-audit.mjs';
 import {DRIVER_LOCK_KEY} from './bookings-adapter.mjs';
 import {financialStatusPage} from './staging-financial-status-page.mjs';
+import {riderFixturePath,handleRiderFixture} from './staging-rider-fixture.mjs';
 const financePath='/secure-admin/financial-automation';
 const auditPath='/secure-admin/reconciliation-audit';
 const smokePath='/secure-admin/square-hosted-smoke';
@@ -40,6 +41,7 @@ function hostedSmokePage(){
 }
 export async function handleStagingAdmin(request,env,ctx,{probe=diagnoseSquareSandboxLocation}={}){
  const u=new URL(request.url),origin=env?.EXCURSION_STAGING_ORIGIN;
+ if(u.pathname===riderFixturePath||u.pathname.startsWith(riderFixturePath+'/'))return handleRiderFixture(request,env,ctx,isEmptyPost);
  if(u.pathname===demoPath||u.pathname.startsWith(demoPath+'/'))return handleOwnerBookingDemo(request,env,ctx,isEmptyPost);
  if(u.pathname===auditPath||u.pathname===financePath){
   if(!auditEnabled(env)||!origin||!origin.startsWith('https://')||u.origin!==origin)return json({error:'not found'},404);

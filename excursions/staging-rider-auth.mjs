@@ -24,17 +24,18 @@ const sessionStore=stub=>({
 
 // Composition only. Never mount on production or connect production bindings.
 // authenticateOwner must be a verified server-side identity adapter, not a header.
-export function createStagingRiderAuth({env,origin,authenticateOwner,now=Date.now}={}){
+export function createStagingRiderAuth({env,origin,authenticateOwner,now=Date.now,fixtureOnly=false}={}){
  if(!enabled(env))return {
   fetch:async()=>unavailable(),
   async issueEnrollment(){throw Error('Enrollment disabled')}
  };
  if(typeof authenticateOwner!=='function'||typeof env.RIDER_PROOFS?.getByName!=='function'||typeof env.RIDER_SESSIONS?.getByName!=='function'||typeof env.RESERVATION_LOCK?.getByName!=='function')throw Error('Private staging bindings required');
 
+ const namespace=fixtureOnly?'owner-fixture':'staging';
  // The two credential types cannot redeem each other's tokens.
- const enrollment=createRiderEnrollment({origin,now,authenticateOwner,store:proofStore(env.RIDER_PROOFS.getByName('staging-enrollment-v1'))});
- const proofs=createIdentityProofs({now,resolveVerifiedIdentity:enrollment.resolveVerifiedIdentity,store:proofStore(env.RIDER_PROOFS.getByName('staging-identity-proof-v1'))});
- const sessions=createRiderSessions({origin,now,store:sessionStore(env.RIDER_SESSIONS.getByName('staging-rider-session-v1')),
+ const enrollment=createRiderEnrollment({origin,now,authenticateOwner,store:proofStore(env.RIDER_PROOFS.getByName(namespace+'-enrollment-v1'))});
+ const proofs=createIdentityProofs({now,resolveVerifiedIdentity:enrollment.resolveVerifiedIdentity,store:proofStore(env.RIDER_PROOFS.getByName(namespace+'-identity-proof-v1'))});
+ const sessions=createRiderSessions({origin,now,ttlMs:fixtureOnly?900000:43200000,store:sessionStore(env.RIDER_SESSIONS.getByName(namespace+'-rider-session-v1')),
   async consumeVerifiedProof(enrollmentToken){
    // Exchange the one-time enrollment credential on the server. The
    // intermediate proof is never returned to or accepted from the browser.
