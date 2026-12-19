@@ -48,3 +48,5 @@ Owner acceptance: administrator reported all steps of the staged two-hour excurs
 
 ## Separate owner Sandbox refund test
 Source 4baffc9da699ae84c843b8afc12f90fb909a2462, workflow 50443798686 succeeded. Staging deployed 34 modules, exact readback, existing bindings and flags unchanged, previews disabled. EXCURSION_SQUARE_REFUND_ENABLED=true in isolated staging only, defaults off when absent. Owner test at /secure-admin/excursion-booking-test/refund-test uses separate fixed fixture; explicit cancellation as driver and explicit $60 refund submission. Unknown provider response remains review required, no blind retry. Owner acceptance pending. Rollback disable refund gate; preserve records. No scheduling, rider access, or production changes.
+
+Owner acceptance: owner reported all cancellation/refund checklist steps passed. Expected cancelled booking, refunded status, $60 refunded to original Sandbox payment. Independent persisted receipt inspection remains outstanding. Preserve both synthetic fixtures. Next milestone: bounded scheduled financial reconciliation, initially read-only, no blind provider mutation or production activation.
