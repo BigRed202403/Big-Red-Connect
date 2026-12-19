@@ -167,3 +167,27 @@ test('owner review HTTP route rejects missing identity and mutations',async()=>{
  assert.equal((await handleStagingAdmin(new Request(url),{...active,EXCURSION_RIDER_ENABLED:'true'},ctx)).status,404);
  const r=await handleStagingAdmin(new Request(url),active,ctx);assert.equal(r.status,200);assert.equal(r.headers.get('Cache-Control'),'no-store');assert.deepEqual(await r.json(),{status:'not_submitted'});assert.equal(calls,1);
 });
+
+import {approveFixtureRequest} from './staging-rider-request.mjs';
+test('owner approval establishes one hold without payment and rejects conflicting reservation',async t=>{
+ const f=fixture(t),active={...env,EXCURSION_RIDER_FIXTURE_ENABLED:'true'},actor={role:'rider',id:'brc-owner-sandbox-rider-v1'},now=60000000;
+ runFixtureRequest({env:active,ctx:{id:'BIG_RED'},coordinator:f.coordinator,actor,draft:{durationMinutes:120,passengers:2,acknowledged:true,policyVersion:POLICY.version},now});
+ const run=(patch={})=>approveFixtureRequest({env:active,ctx:{id:'BIG_RED'},coordinator:f.coordinator,actor:owner,now,...patch});
+ assert.throws(()=>run({actor}));assert.throws(()=>run({ctx:{id:'other'}}));
+ const v=run();assert.equal(v.approval,'approved');assert.equal(v.bookingStatus,'awaiting_payment');assert.equal(v.holdExpiresMs,now+3600000);assert.equal(v.paidCents,0);
+ assert.equal(run({now:now+1000}).holdExpiresMs,v.holdExpiresMs);assert.equal(run({now:v.holdExpiresMs}).approval,'hold_expired');assert.deepEqual(f.counts(),{creates:0,reads:0});
+});
+test('driver approval respects existing coordinator schedule conflict',async t=>{
+ const f=fixture(t),active={...env,EXCURSION_RIDER_FIXTURE_ENABLED:'true'},actor={role:'rider',id:'brc-owner-sandbox-rider-v1'},now=60000000;
+ await f.run('request');await f.run('approve');
+ runFixtureRequest({env:active,ctx:{id:'BIG_RED'},coordinator:f.coordinator,actor,draft:{durationMinutes:120,passengers:2,acknowledged:true,policyVersion:POLICY.version},now:now-21*3600000});
+ const v=approveFixtureRequest({env:active,ctx:{id:'BIG_RED'},coordinator:f.coordinator,actor:owner,now});assert.equal(v.approval,'review_required');assert.equal(v.bookingStatus,'requested');assert.equal(v.paidCents,0);
+});
+test('driver page and approval route enforce owner, exact origin and empty POST',async()=>{
+ let calls=0;const active={...env,EXCURSION_RIDER_FIXTURE_ENABLED:'true',RESERVATION_LOCK:{idFromName:n=>n,get(n){assert.equal(n,'BIG_RED');return {approveFixtureRequest(a){assert.deepEqual(a,owner);calls++;return {approval:'approved'}}}}}};
+ const ctx={access:{aud:'test-aud',getIdentity:async()=>({email:owner.id})}},url=origin+'/secure-admin/excursion-request-approve';
+ const req=(method='POST',from=origin,body)=>new Request(url,{method,headers:{Origin:from},...(body===undefined?{}:{body})});
+ assert.equal((await handleStagingAdmin(req(),active,{})).status,403);assert.equal((await handleStagingAdmin(req('GET'),active,ctx)).status,405);assert.equal((await handleStagingAdmin(req('POST','https://evil.example'),active,ctx)).status,403);assert.equal((await handleStagingAdmin(req('POST',origin,'{}'),active,ctx)).status,400);assert.equal(calls,0);
+ const page=await handleStagingAdmin(new Request(origin+'/secure-admin/excursion-request-driver'),active,ctx);assert.equal(page.status,200);const html=await page.text();assert.match(html,/Approve test request/);assert.doesNotThrow(()=>new Function(html.match(/<script[^>]*>([\s\S]*?)<\/script>/)[1]));assert.equal(calls,0);
+ assert.equal((await handleStagingAdmin(req(),active,ctx)).status,200);assert.equal(calls,1);
+});
