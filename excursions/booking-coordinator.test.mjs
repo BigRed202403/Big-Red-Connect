@@ -472,3 +472,12 @@ test('owner board and rider view use private ownership and safe projections',t=>
  assert.deepEqual(f.lock.readOwnedExcursions(other,now).bookings.map(x=>x.id),['owned-b']);
  assert.equal(f.lock.readOwnedExcursions({role:'owner',id:'owner-a'},now),null);
 });
+
+test('general rider submission records terms acknowledgement once with authoritative time',t=>{
+ const {lock}=fixture(t),actor={id:'rider-a',role:'rider'};
+ const c={id:'general',commandId:'general-request',expectedRevision:0,action:'request',input:{...request,acknowledged:true}};
+ assert.equal(lock.executeGeneralRiderRequest({...c,input:{...c.input,acknowledged:false}},actor,now).ok,false);
+ const result=lock.executeGeneralRiderRequest(c,actor,now);assert.equal(result.ok,true);assert.equal(result.booking.termsAcknowledgedMs,now);
+ assert.deepEqual(lock.executeGeneralRiderRequest(c,actor,now+m),result);
+ assert.equal(lock.executeGeneralRiderRequest({...c,id:'past',commandId:'past-request'},actor,pickup).ok,false);
+});

@@ -1,3 +1,4 @@
+import {createGeneralRiderRequestHost,dispatchGeneralRiderRequest} from './general-rider-request-host.mjs';
 import {createOwnedExcursionHost} from './operational-app-host.mjs';
 import {createRiderEnrollment} from './rider-enrollment.mjs';
 import {createIdentityProofs} from './rider-identity-proof.mjs';
@@ -25,7 +26,7 @@ const sessionStore=stub=>({
 
 // Composition only. Never mount on production or connect production bindings.
 // authenticateOwner must be a verified server-side identity adapter, not a header.
-export function createStagingRiderAuth({env,origin,authenticateOwner,now=Date.now,fixtureOnly=false}={}){
+export function createStagingRiderAuth({env,origin,authenticateOwner,now=Date.now,fixtureOnly=false,resolvePricing}={}){
  if(!enabled(env))return {
   fetch:async()=>unavailable(),
   async issueEnrollment(){throw Error('Enrollment disabled')}
@@ -45,7 +46,8 @@ export function createStagingRiderAuth({env,origin,authenticateOwner,now=Date.no
  });
  const login=createRiderSessionHost({origin,sessions});
  const payment=createSecureRiderHost({origin,sessions});
- const trips=createOwnedExcursionHost({origin,sessions});
+ const general=typeof resolvePricing==='function'&&!fixtureOnly?createGeneralRiderRequestHost({origin,sessions,resolvePricing,dispatch:dispatchGeneralRiderRequest}):null;
+ const trips=createOwnedExcursionHost({origin,sessions,requestAvailable:general!==null});
  return {
   async authenticateFixture(request){return fixtureOnly&&enabled(env)?sessions.authenticate(request):null},
   // Private call for a verified operator adapter. No public issuance handler.
@@ -60,6 +62,7 @@ export function createStagingRiderAuth({env,origin,authenticateOwner,now=Date.no
    if(['/secure-rider/session','/secure-rider/logout'].includes(url.pathname))return login(request,env);
    if(url.pathname==='/secure-rider/payment')return payment(request,env);
    if(url.pathname==='/secure-rider/excursions')return trips(request,env);
+   if(general&&['/secure-rider/excursions/quote','/secure-rider/excursions/request'].includes(url.pathname))return general(request,env);
    return unavailable();
   }
  };

@@ -1,6 +1,34 @@
 // Shared permanent-app mount. No network call until explicitly mounted;
 // a disabled/unavailable server route leaves the existing screen unchanged.
 import {renderExcursionCard} from './command-center-card.mjs';
+import {riderTerms} from './rider-request.mjs';
+function renderRequest(container,{fetcher,refresh}){
+ const doc=container.ownerDocument,form=doc.createElement('form'),heading=doc.createElement('h3');heading.textContent='Request a private excursion';form.append(heading);
+ const fields={};
+ function field(key,label,type='text'){
+  const wrapper=doc.createElement('label'),input=doc.createElement('input');wrapper.textContent=label;input.type=type;input.required=true;input.name=key;wrapper.append(input);form.append(wrapper);fields[key]=input;return input;
+ }
+ field('pickup','Pickup address');field('dropoff','Final drop-off');field('description','Itinerary or destination');
+ field('pickupMs','Pickup date and time (device local time)','datetime-local');
+ const duration=field('durationMinutes','Duration (minutes)','number');duration.min='60';duration.max='1440';duration.step='15';duration.value='120';
+ const passengers=field('passengers','Passengers','number');passengers.min='1';passengers.max='4';passengers.value='1';
+ const estimate=doc.createElement('p'),terms=doc.createElement('details'),summary=doc.createElement('summary');summary.textContent='Excursion terms';terms.append(summary);
+ const ul=doc.createElement('ul');for(const text of riderTerms){const li=doc.createElement('li');li.textContent=text;ul.append(li)}terms.append(ul);
+ const consent=doc.createElement('label'),check=doc.createElement('input');check.type='checkbox';check.disabled=true;consent.append(check,doc.createTextNode(' I acknowledge the excursion terms and estimate.'));
+ const quoteButton=doc.createElement('button');quoteButton.type='button';quoteButton.textContent='Calculate estimate';
+ const submit=doc.createElement('button');submit.type='submit';submit.textContent='Submit request';submit.disabled=true;
+ const result=doc.createElement('p');result.setAttribute('role','status');form.append(quoteButton,estimate,terms,consent,submit,result);
+ let quote=null,requestId=null,busy=false;
+ function reset(){if(busy)return;quote=null;requestId=null;check.checked=false;check.disabled=true;submit.disabled=true;estimate.textContent='';result.textContent=''}
+ form.addEventListener('input',ev=>{if(ev.target===check){submit.disabled=!quote||!check.checked||busy;return}reset()});
+ function draft(){return {pickupMs:new Date(fields.pickupMs.value).getTime(),durationMinutes:Number(duration.value),passengers:Number(passengers.value),itinerary:{type:'private',pickup:fields.pickup.value.trim(),dropoff:fields.dropoff.value.trim(),description:fields.description.value.trim()}}}
+ async function post(path,body){const r=await fetcher(path,{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',redirect:'error',cache:'no-store',body:JSON.stringify(body)});if(!r.ok)throw Error();return r.json()}
+ function lock(v){busy=v;for(const f of Object.values(fields))f.disabled=v;quoteButton.disabled=v;check.disabled=v||!quote;submit.disabled=v||!quote||!check.checked}
+ quoteButton.addEventListener('click',async()=>{if(busy||!form.reportValidity())return;reset();lock(true);try{const d=draft();const q=await post('/secure-rider/excursions/quote',{draft:d});quote={...q,draft:d};requestId=crypto.randomUUID();estimate.textContent='Estimated total '+currency(q.estimatedTotalCents)+' · Pickup fee '+currency(q.pickupFeeCents)+' · Reservation credit '+currency(q.reservationCents)+' · Estimated balance '+currency(q.estimatedAfterReservationCents);result.textContent='Review terms before submitting.'}catch{result.textContent='Unable to verify estimate. Check the itinerary and minimum duration.'}finally{lock(false)}});
+ form.addEventListener('submit',async e=>{e.preventDefault();if(busy||!quote||!check.checked)return;lock(true);try{await post('/secure-rider/excursions/request',{draft:quote.draft,requestId,acknowledged:true,policyVersion:quote.policyVersion,estimatedTotalCents:quote.estimatedTotalCents,pickupFeeCents:quote.pickupFeeCents,minimumMinutes:quote.minimumMinutes});result.textContent='Request submitted for driver review. No payment has been taken.';quote=null;await refresh()}catch{result.textContent='Request could not be confirmed. Retry this request or calculate a new estimate.'}finally{lock(false)}});
+ container.append(form);
+}
+
 const currency=c=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(c/100);
 const get=async(path,fetcher)=>{const r=await fetcher(path,{credentials:'same-origin',cache:'no-store',redirect:'error'});if(!r.ok)return null;const v=await r.json();return Array.isArray(v?.bookings)&&Number.isSafeInteger(v.serverNowMs)?v:null};
 export function mountDriverExcursions(container,{fetcher=fetch}={}){
@@ -32,12 +60,12 @@ export function mountDriverExcursions(container,{fetcher=fetch}={}){
  refresh().finally(()=>{if(enabled&&!disposed)interval=setInterval(refresh,15000)});
  return ()=>{disposed=true;if(interval!==null)clearInterval(interval);container.hidden=true};
 }
-export function mountRiderExcursions(container,{fetcher=fetch}={}){
+export function mountRiderExcursions(container,{fetcher=fetch,allowRequest=false}={}){
  let disposed=false;
  async function refresh(){
   try{
    const board=await get('/secure-rider/excursions',fetcher);
-   if(disposed||!board?.bookings.length){container.hidden=true;return}
+   if(disposed||!board||(!board.bookings.length&&!(allowRequest&&board.requestsEnabled))){container.hidden=true;return}
    const doc=container.ownerDocument,nodes=[],heading=doc.createElement('h2');heading.textContent='Private excursions';nodes.push(heading);
    for(const view of board.bookings){
     const section=doc.createElement('section'),title=doc.createElement('h3'),detail=doc.createElement('p');
@@ -45,7 +73,7 @@ export function mountRiderExcursions(container,{fetcher=fetch}={}){
     detail.textContent=view.status.replaceAll('_',' ')+' · '+currency(fare.totalCents)+' · Remaining '+currency(fare.balanceCents);
     section.append(title,detail);nodes.push(section);
    }
-   const button=doc.createElement('button');button.type='button';button.textContent='Refresh excursions';button.addEventListener('click',refresh);nodes.push(button);container.replaceChildren(...nodes);container.hidden=false;
+   const button=doc.createElement('button');button.type='button';button.textContent='Refresh excursions';button.addEventListener('click',refresh);nodes.push(button);container.replaceChildren(...nodes);if(allowRequest&&board.requestsEnabled===true)renderRequest(container,{fetcher,refresh});container.hidden=false;
   }catch{container.hidden=true}
  }
  refresh();return ()=>{disposed=true;container.hidden=true};

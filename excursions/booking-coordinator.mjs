@@ -375,6 +375,10 @@ export class BookingCoordinator extends ReservationLock {
   return row?{booking:JSON.parse(row.record),riderId:owner.rider_id}:null;
  }
  // Read-only private projections. Upstream authenticates the owner or guarded rider.
+ executeGeneralRiderRequest(c,actor,now=Date.now()){
+  if(c?.action!=='request'||c.input?.acknowledged!==true||!whole(now)||!whole(c.input.pickupMs)||c.input.pickupMs<=now)return {ok:false,error:'invalid request'};
+  return this.executeForRider(c,actor,now);
+ }
  readOperationalBoard(actor,now=Date.now()){
   if(actor?.role!=='owner'||!nonempty(actor.id)||!whole(now))return null;
   const rows=this.sql.exec("SELECT revision,record FROM booking_state WHERE COALESCE(json_extract(record,'$.kind'),'excursion')<>'standard' AND json_extract(record,'$.status') IN ('requested','awaiting_payment','confirmed','active','awaiting_balance') ORDER BY json_extract(record,'$.pickupMs'),id LIMIT 50").toArray();
@@ -436,6 +440,7 @@ export class BookingCoordinator extends ReservationLock {
    }else if(c.action==='request'){
     if(old)return fail('booking exists');
     next=lifecycle.requestExcursion({...input,id:c.id,capacity:4});
+    if(input.acknowledged===true)next={...next,termsAcknowledgedMs:now};
    }else{
     if(!old)return fail('booking missing');
     if(c.action==='approve'){
