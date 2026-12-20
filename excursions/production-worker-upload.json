@@ -166,6 +166,46 @@
       "text": "60"
     },
     {
+      "name": "EXCURSION_LIVE_PAYMENT_ENABLED",
+      "type": "plain_text",
+      "text": "false"
+    },
+    {
+      "name": "SQUARE_LIVE_LOCATION_ID",
+      "type": "plain_text",
+      "text": ""
+    },
+    {
+      "name": "SQUARE_LIVE_API_VERSION",
+      "type": "plain_text",
+      "text": ""
+    },
+    {
+      "name": "EXCURSION_LIVE_REFUNDS_ENABLED",
+      "type": "plain_text",
+      "text": "false"
+    },
+    {
+      "name": "EXCURSION_STANDARD_DRIVER_READY",
+      "type": "plain_text",
+      "text": "false"
+    },
+    {
+      "name": "EXCURSION_STANDARD_MANUAL_READY",
+      "type": "plain_text",
+      "text": "false"
+    },
+    {
+      "name": "DRIVER_LOCATION",
+      "type": "service",
+      "service": "location-reader"
+    },
+    {
+      "name": "EXCURSION_STANDARD_FALLBACK_READY",
+      "type": "plain_text",
+      "text": "false"
+    },
+    {
       "type": "plain_text",
       "name": "EXCURSION_NOTIFICATIONS_ENABLED",
       "text": "false"
