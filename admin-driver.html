@@ -2034,7 +2034,7 @@ function renderColumn(containerId,items){
         ${manualTimeText?`<div class="eta-line">⏱ Manual time: ${manualTimeText}</div>`:""}
         <div class="eta-line">🕒 Created: ${escHtml(createdAt)}</div>
         ${notes?`<div class="eta-line">📝 Notes: ${notes}</div>`:""}
-        <div class="card-footer"><div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">${statusDropdownHtml(b.status,b.id)}${quickChipsHtml(b)}</div></div>
+        <div class="card-footer"><div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">${statusDropdownHtml(b.status,b.id)}${quickChipsHtml(b)}${secureDriverRelease&&b.status==="COMPLETED"?`<button type="button" class="chip" data-action="reviewPayment" data-id="${id}">Review payment</button>`:""}</div></div>
       </div>`;
   }).join("");
 }
@@ -2117,7 +2117,7 @@ function handleDispatchPageShow(){
 }
 async function updateBookingStatus(bookingId,newStatus){
   if(!bookingId||!newStatus)return;
-  if(secureDriverRelease){try{await(await secureDriverClient()).update(bookingId,newStatus);const updated=bookingCache.get(String(bookingId));if(updated)updated.status=newStatus;rescheduleGpsForRideStatus();showToast('Ride updated')}catch{showToast('Secure ride update unconfirmed')}finally{refreshDispatchNow({force:true})}return;}
+  if(secureDriverRelease){try{const {chooseAcceptanceTender}=await import("/excursions/secure-driver-booking-client.mjs");const method=chooseAcceptanceTender(bookingCache.get(String(bookingId)),newStatus);await(await secureDriverClient()).update(bookingId,newStatus,method);const updated=bookingCache.get(String(bookingId));if(updated)updated.status=newStatus;rescheduleGpsForRideStatus();showToast('Ride updated')}catch{showToast('Secure ride update unconfirmed')}finally{refreshDispatchNow({force:true})}return;}
   const prev=bookingCache.get(String(bookingId))?.status;
   try{
     log(`Status change → ${bookingId}: ${prev} -> ${newStatus}`);
@@ -2275,6 +2275,7 @@ function handleDispatchClick(e){
   if(chip){
     if(chip.tagName==="A"&&chip.getAttribute("href")){e.stopPropagation();return;}
     const action=chip.dataset?.action,id=chip.dataset?.id;
+    if(action==="reviewPayment"&&secureDriverRelease){e.stopPropagation();if(chip.disabled)return;chip.disabled=true;import("/excursions/secure-driver-booking-client.mjs").then(async m=>m.reviewDriverSettlement(await secureDriverClient(),id,{notify:showToast})).catch(()=>showToast("Payment requires review; no new charge initiated")).finally(()=>{chip.disabled=false});return;}
     if(action==="copyId"){copyText(id);e.stopPropagation();return;}
     if(action==="openEdit"){
       if(currentMode!=="admin"){showToast("Switch to Admin Mode to edit");return;}
