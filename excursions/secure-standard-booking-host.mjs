@@ -71,6 +71,7 @@ export function createSecureStandardBookingHost({origin,sessions,adapter,isReady
     return json({ok:true});
    }
    const result=await adapter.requestOwned(owner,b.requestId,b.draft);
+   if(result?.status==='quote_changed'&&integer(result.estimateCents,0,Number.MAX_SAFE_INTEGER))return json({error:'quote changed',estimateCents:result.estimateCents},409);
    if(result?.status==='conflict')return json({error:'request changed or unavailable'},409);
    if(result?.status!=='requested'||!id(result.id))throw Error();
    return json({id:result.id},201);

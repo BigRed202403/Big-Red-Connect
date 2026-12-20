@@ -1518,6 +1518,7 @@ UPDATED:
   async function resolveFairnessOrigin() {
     fairnessOrigin = { ...HQ };
     fairnessOriginSource = "HQ";
+    if(secureRequestMode)return fairnessOrigin; // Scheduled reservation origin is headquarters.
 
 
     const statusData = await fetchStatusData();
@@ -3197,6 +3198,19 @@ UPDATED:
 
     if (!response.ok) {
       requestInFlight = false;
+      if(secureRequestMode&&response.status===409){
+        let changed;try{changed=await response.json();}catch{}
+        if(changed?.error==="quote changed"&&Number.isSafeInteger(changed.estimateCents)&&changed.estimateCents>=0){
+          const amount=changed.estimateCents/100;
+          lastFare.total=amount;lastFare.publicEstimate=amount;
+          document.getElementById("estimateDisplay").value="$"+amount.toFixed(2);
+          const result=document.getElementById("result");result.replaceChildren();
+          const total=document.createElement("div");total.className="total";total.textContent="$"+amount.toFixed(2);
+          const note=document.createElement("p");note.textContent="Updated verified estimate. Review the new fare before requesting.";
+          const button=document.createElement("button");button.type="button";button.id="btnRequest";button.className="btn btn-primary";button.textContent="Request This Ride";button.addEventListener("click",sendRequest);
+          result.append(total,note,button);return;
+        }
+      }
       alert("Error sending request. Please text RED with your details.");
       return;
     }

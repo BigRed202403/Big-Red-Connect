@@ -30,7 +30,7 @@ export function standardQuote({scheduledMs,paymentMethod,route}={}){
  const estimate=paymentMethod==='card'?beforePayment+beforePayment*.033+beforePayment*.024:beforePayment;
  const estimateCents=Math.round(estimate*100);
  if(!Number.isSafeInteger(estimateCents))throw Error('Invalid standard estimate');
- return {verified:true,estimateCents,travelFeeCents:travelFee*100,miles,minutes,extendedTrip,baseType};
+ return {verified:true,estimateCents,travelFeeCents:travelFee*100,miles,minutes,extendedTrip,baseType,positioningMinutes:Math.ceil(route.positioningMinutes),verifiedPoints:route.verifiedPoints};
 }
 export function createStandardQuoteResolver({resolveRoute}={}){
  if(typeof resolveRoute!=='function')throw Error('Trusted route resolution required');

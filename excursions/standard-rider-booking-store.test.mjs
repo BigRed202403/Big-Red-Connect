@@ -12,7 +12,7 @@ function fixture(t){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  const storage={sql:{exec(q,...args){const stmt=db.prepare(q);if(/^SELECT\b/i.test(q))return {toArray:()=>stmt.all(...args)};stmt.run(...args);return {toArray:()=>[]};}},transactionSync(fn){db.exec('BEGIN IMMEDIATE');try{const r=fn();db.exec('COMMIT');return r}catch(e){db.exec('ROLLBACK');throw e}}};
  const lock=new BookingCoordinator({storage});let quotes=0;
- const adapter=createStandardBookingAdapter({coordinator:lock,profileStore:{get:async key=>JSON.stringify({riderId:key.slice(8),name:'Example Rider',phone:'4055550100',notifyPref:'both'})},resolveQuote:async()=>{quotes++;return {verified:true,estimateCents:2000,travelFeeCents:0,miles:5,minutes:20,extendedTrip:false}},clock:()=>now});
+ const adapter=createStandardBookingAdapter({coordinator:lock,profileStore:{get:async key=>JSON.stringify({riderId:key.slice(8),name:'Example Rider',phone:'4055550100',notifyPref:'both'})},resolveQuote:async()=>{quotes++;return {verified:true,estimateCents:2000,travelFeeCents:0,miles:5,minutes:20,extendedTrip:false,positioningMinutes:10,verifiedPoints:{pickup:{address:point.address,placeId:'p',lat:35,lng:-97},dropoff:{address:point.address,placeId:'d',lat:35.1,lng:-97},stops:[]}}},clock:()=>now});
  return {db,lock,adapter,quotes:()=>quotes,request:(o=owner,key='key',d=draft)=>adapter.requestOwned(o,key,d)};
 }
 test('secure standard booking uses canonical identity and server quote, replay is stable and private',async t=>{
@@ -20,7 +20,7 @@ test('secure standard booking uses canonical identity and server quote, replay i
  const r=await request();assert.equal(r.status,'requested');assert.equal(quotes(),1);
  assert.deepEqual(await request(),r);assert.equal(quotes(),1);
  assert.deepEqual(await request(owner,'key',{...draft,passengers:4}),{status:'conflict'});
- assert.deepEqual(await request(owner,'different',{...draft,estimatedFare:1}),{status:'conflict'});
+ assert.deepEqual(await request(owner,'different',{...draft,estimatedFare:1}),{status:'quote_changed',estimateCents:2000});assert.equal(quotes(),1);
  const another=await request(other,'key');assert.notEqual(another.id,r.id);
  const b=await adapter.readOwned(owner,r.id);assert.equal(b.rider.riderId,owner);assert.equal(b.rider.phone,'4055550100');assert.equal(b.pricing.estimate,20);
  assert.equal(await adapter.readOwned(other,r.id),null);

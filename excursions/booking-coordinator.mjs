@@ -5,6 +5,7 @@ import {paymentQuote} from './payment-policy.mjs';
 import {ReservationPaymentAttempts} from './reservation-payment-attempt.mjs';
 import {HostedCheckoutIntents} from './hosted-checkout-intents.mjs';
 import {PaymentIntents} from './payment-intents.mjs';
+import {StandardRouteBudget} from './standard-route-budget.mjs';
 import {StandardRiderBookingStore} from './standard-rider-booking-store.mjs';
 import {ReservationLock} from './reservation-lock.mjs';
 import * as lifecycle from './lifecycle.mjs';
@@ -47,6 +48,8 @@ export class BookingCoordinator extends ReservationLock {
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_projection (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, record TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS payment_references (reference TEXT PRIMARY KEY, booking_id TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS standard_payment_settlements (booking_id TEXT PRIMARY KEY, reference TEXT NOT NULL UNIQUE, method TEXT NOT NULL, amount_cents INTEGER NOT NULL, settled_ms INTEGER NOT NULL, confirmed_by TEXT)');
+  const routeLimit=v=>typeof v==='string'&&/^\d{1,8}$/.test(v)?Number(v):0;
+  this.standardRouteBudget=new StandardRouteBudget(this.storage,{dailyTotal:routeLimit(env.EXCURSION_ROUTE_DAILY_CAP),dailyPerRider:routeLimit(env.EXCURSION_ROUTE_RIDER_DAILY_CAP)});
   this.standardRiders=new StandardRiderBookingStore({storage:this.storage,commitDispatch:(c,now)=>this.commit(c,now)});
  }
  async flushProjection(){
@@ -359,6 +362,9 @@ export class BookingCoordinator extends ReservationLock {
  }
  // Private RPC: production wrapper must authorize the caller, supply verified quote/profile,
  // and keep rider PII in the coordinator rather than the KV projection.
+ reserveStandardRouteBudget(owner,calls){return this.standardRouteBudget.reserve(owner,calls)}
+ beginStandardQuote(owner,key,now=Date.now()){return this.standardRouteBudget.begin(owner,key,now)}
+ completeStandardQuote(owner,key,token,quote,now=Date.now()){return this.standardRouteBudget.complete(owner,key,token,quote,now)}
  findStandardRequest(owner,key,hash){return this.standardRiders.findRequest(owner,key,hash)}
  createOwnedStandard(owner,key,hash,booking){return this.standardRiders.createOwned(owner,key,hash,booking)}
  readOwnedStandard(owner,id){return this.standardRiders.readOwned(owner,id)}
