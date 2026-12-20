@@ -176,3 +176,10 @@ window.addEventListener("load", () => {
   enforceSession();
   setInterval(enforceSession, 60 * 1000);
 });
+
+// Explicit cutover entry point; never invoked by legacy pages automatically.
+// Call only after authenticated profile migration and legacy endpoint fencing.
+window.connectSecureRiderSession = async function(expectedRiderId){
+  const {connectAuthenticatedRiderGuard} = await import("/rider/secure-session-guard.mjs");
+  return connectAuthenticatedRiderGuard({expectedRiderId});
+};
