@@ -4,7 +4,7 @@ import {quote} from './domain.mjs';
 export function excursionView(record,revision,nowMs){
  if(!record||record.kind==='standard')return null;
  const {id,status,pickupMs,durationMinutes,minimum,passengers,paidCents,pickupFeeCents}=record;
- const itinerary={type:record.itinerary.type,pickup:record.itinerary.pickup,dropoff:record.itinerary.dropoff,description:record.itinerary.description};
+ const itinerary={type:record.itinerary.type,pickup:record.itinerary.pickup,dropoff:record.itinerary.dropoff,description:record.itinerary.description,...(typeof record.itinerary.venueLabel==="string"?{venueLabel:record.itinerary.venueLabel}:{})};
  const estimate=quote({elapsedMs:durationMinutes*60000,minimum,paidCents,pickupFeeCents});
  const elapsedMs=record.startMs==null?0:Math.max(0,(record.endMs??nowMs)-record.startMs);
  const accrued=status==='active'?quote({elapsedMs,minimum,paidCents,pickupFeeCents}):null;
@@ -32,3 +32,4 @@ export function createBookingViewGateway({authenticate,authorize,readBooking}={}
   }catch{return json({error:'service unavailable'},503)}
  };
 }
+

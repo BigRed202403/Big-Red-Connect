@@ -2,11 +2,16 @@
 // a disabled/unavailable server route leaves the existing screen unchanged.
 import {renderExcursionCard} from './command-center-card.mjs';
 import {riderTerms} from './rider-request.mjs';
-function renderRequest(container,{fetcher,refresh}){
+function renderRequest(container,{fetcher,refresh,venues}){
  const doc=container.ownerDocument,form=doc.createElement('form'),heading=doc.createElement('h3');heading.textContent='Request a private excursion';form.append(heading);
  const fields={};
  function field(key,label,type='text'){
   const wrapper=doc.createElement('label'),input=doc.createElement('input');wrapper.textContent=label;input.type=type;input.required=true;input.name=key;wrapper.append(input);form.append(wrapper);fields[key]=input;return input;
+ }
+ if(Array.isArray(venues)&&venues.length){
+  const label=doc.createElement('label'),select=doc.createElement('select');label.textContent='Destination';select.name='venueId';select.required=true;
+  for(const v of [{id:'',label:'Choose a destination'},...venues,{id:'custom',label:'Other / custom itinerary'}]){const option=doc.createElement('option');option.value=v.id;option.textContent=v.label;select.append(option)}
+  label.append(select);form.append(label);fields.venueId=select;
  }
  field('pickup','Pickup address');field('dropoff','Final drop-off');field('description','Itinerary or destination');
  field('pickupMs','Pickup date and time (device local time)','datetime-local');
@@ -21,7 +26,7 @@ function renderRequest(container,{fetcher,refresh}){
  let quote=null,requestId=null,busy=false;
  function reset(){if(busy)return;quote=null;requestId=null;check.checked=false;check.disabled=true;submit.disabled=true;estimate.textContent='';result.textContent=''}
  form.addEventListener('input',ev=>{if(ev.target===check){submit.disabled=!quote||!check.checked||busy;return}reset()});
- function draft(){return {pickupMs:new Date(fields.pickupMs.value).getTime(),durationMinutes:Number(duration.value),passengers:Number(passengers.value),itinerary:{type:'private',pickup:fields.pickup.value.trim(),dropoff:fields.dropoff.value.trim(),description:fields.description.value.trim()}}}
+ function draft(){return {pickupMs:new Date(fields.pickupMs.value).getTime(),durationMinutes:Number(duration.value),passengers:Number(passengers.value),itinerary:{type:'private',pickup:fields.pickup.value.trim(),dropoff:fields.dropoff.value.trim(),description:fields.description.value.trim(),...(fields.venueId?{venueId:fields.venueId.value}:{})}}}
  async function post(path,body){const r=await fetcher(path,{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',redirect:'error',cache:'no-store',body:JSON.stringify(body)});if(!r.ok)throw Error();return r.json()}
  function lock(v){busy=v;for(const f of Object.values(fields))f.disabled=v;quoteButton.disabled=v;check.disabled=v||!quote;submit.disabled=v||!quote||!check.checked}
  quoteButton.addEventListener('click',async()=>{if(busy||!form.reportValidity())return;reset();lock(true);try{const d=draft();const q=await post('/secure-rider/excursions/quote',{draft:d});quote={...q,draft:d};requestId=crypto.randomUUID();estimate.textContent='Estimated total '+currency(q.estimatedTotalCents)+' · Pickup fee '+currency(q.pickupFeeCents)+' · Reservation credit '+currency(q.reservationCents)+' · Estimated balance '+currency(q.estimatedAfterReservationCents);result.textContent='Review terms before submitting.'}catch{result.textContent='Unable to verify estimate. Check the itinerary and minimum duration.'}finally{lock(false)}});
@@ -69,11 +74,11 @@ export function mountRiderExcursions(container,{fetcher=fetch,allowRequest=false
    const doc=container.ownerDocument,nodes=[],heading=doc.createElement('h2');heading.textContent='Private excursions';nodes.push(heading);
    for(const view of board.bookings){
     const section=doc.createElement('section'),title=doc.createElement('h3'),detail=doc.createElement('p');
-    title.textContent=view.itinerary.description;const fare=view.receipt||view.accrued||view.estimate;
+    title.textContent=view.itinerary.venueLabel?view.itinerary.venueLabel+' — '+view.itinerary.description:view.itinerary.description;const fare=view.receipt||view.accrued||view.estimate;
     detail.textContent=view.status.replaceAll('_',' ')+' · '+currency(fare.totalCents)+' · Remaining '+currency(fare.balanceCents);
     section.append(title,detail);nodes.push(section);
    }
-   const button=doc.createElement('button');button.type='button';button.textContent='Refresh excursions';button.addEventListener('click',refresh);nodes.push(button);container.replaceChildren(...nodes);if(allowRequest&&board.requestsEnabled===true)renderRequest(container,{fetcher,refresh});container.hidden=false;
+   const button=doc.createElement('button');button.type='button';button.textContent='Refresh excursions';button.addEventListener('click',refresh);nodes.push(button);container.replaceChildren(...nodes);if(allowRequest&&board.requestsEnabled===true)renderRequest(container,{fetcher,refresh,venues:board.venues});container.hidden=false;
   }catch{container.hidden=true}
  }
  refresh();return ()=>{disposed=true;container.hidden=true};

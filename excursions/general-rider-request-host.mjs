@@ -6,7 +6,7 @@ const plain=x=>x&&typeof x==='object'&&!Array.isArray(x);
 const keys=(x,fields)=>plain(x)&&Object.keys(x).length===fields.length&&fields.every(k=>Object.hasOwn(x,k));
 const str=(x,max)=>typeof x==='string'&&x.trim()===x&&x.length>0&&x.length<=max;
 const int=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
-const validDraft=d=>keys(d,['pickupMs','durationMinutes','passengers','itinerary'])&&int(d.pickupMs,1,Number.MAX_SAFE_INTEGER)&&int(d.durationMinutes,60,1440)&&d.durationMinutes%15===0&&int(d.passengers,1,4)&&keys(d.itinerary,['type','pickup','dropoff','description'])&&['destination','neighborhood','multiple','private'].includes(d.itinerary.type)&&['pickup','dropoff','description'].every(k=>str(d.itinerary[k],300));
+const validDraft=d=>keys(d,['pickupMs','durationMinutes','passengers','itinerary'])&&int(d.pickupMs,1,Number.MAX_SAFE_INTEGER)&&int(d.durationMinutes,60,1440)&&d.durationMinutes%15===0&&int(d.passengers,1,4)&&(keys(d.itinerary,['type','pickup','dropoff','description'])||(keys(d.itinerary,['type','pickup','dropoff','description','venueId'])&&str(d.itinerary.venueId,80)&&/^[A-Za-z0-9_-]{1,80}$/.test(d.itinerary.venueId)))&&['destination','neighborhood','multiple','private'].includes(d.itinerary.type)&&['pickup','dropoff','description'].every(k=>str(d.itinerary[k],300));
 async function body(request){
  if(request.headers.get('Content-Type')?.split(';')[0].trim()!=='application/json'||!request.body)throw Error();
  const reader=request.body.getReader(),decode=new TextDecoder('utf-8',{fatal:true});let size=0,raw='';
@@ -41,7 +41,7 @@ export function createGeneralRiderRequestHost({origin,sessions,resolvePricing,di
    if(b.estimatedTotalCents!==estimate.estimatedTotalCents||b.pickupFeeCents!==estimate.pickupFeeCents||b.minimumMinutes!==estimate.minimumMinutes)return json({error:'quote changed',estimate},409);
    const id=await bookingId(actor.id,b.requestId);
    const p=riderRequestPayload(b.draft,true);
-   const command={id,action:'request',commandId:id+'-request',expectedRevision:0,input:{acknowledged:true,pickupMs:p.pickupMs,durationMinutes:p.durationMinutes,passengers:p.passengers,itinerary:p.itinerary,highDemand:pricing.highDemand,pickupFeeCents:pricing.pickupFeeCents}};
+   const command={id,action:'request',commandId:id+'-request',expectedRevision:0,input:{acknowledged:true,pickupMs:p.pickupMs,durationMinutes:p.durationMinutes,passengers:p.passengers,itinerary:{...p.itinerary,...(b.draft.itinerary.venueId?{venueId:b.draft.itinerary.venueId,...(pricing.venueLabel?{venueLabel:pricing.venueLabel}:{})}:{})},highDemand:pricing.highDemand,pickupFeeCents:pricing.pickupFeeCents}};
    const result=await dispatch(env,command,{id:actor.id,role:'rider'});
    if(result?.ok!==true)return json({error:'request unavailable'},409);
    return json({bookingId:id,revision:result.revision,status:'requested',estimate},200);

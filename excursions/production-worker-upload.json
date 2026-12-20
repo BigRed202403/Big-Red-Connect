@@ -144,6 +144,16 @@
       "type": "plain_text",
       "name": "EXCURSION_STANDARD_MIGRATION_ENABLED",
       "text": "false"
+    },
+    {
+      "name": "EXCURSION_REVIEWED_VENUES",
+      "type": "plain_text",
+      "text": "[]"
+    },
+    {
+      "name": "EXCURSION_OWNER_REVIEW_READY",
+      "type": "plain_text",
+      "text": "false"
     }
   ],
   "migrations": {

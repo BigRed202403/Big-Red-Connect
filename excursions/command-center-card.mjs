@@ -11,7 +11,7 @@ export function excursionCardModel(view,nowMs,{operationalTiming=false}={}){
   const arrived=Number.isSafeInteger(view.driverPresentMs);
   actions=arrived?['cancel',...(nowMs>=Math.max(view.pickupMs,view.driverPresentMs)?['start']:[]),...(nowMs>=Math.max(view.pickupMs,view.driverPresentMs)+15*60000?['no_show']:[])]:['arrive','cancel'];
  }
- return {id:view.id,revision:view.revision,status:view.status,title:view.itinerary.description,elapsed:clock(view.elapsedMs),remaining:remainingMs===null?'—':clock(remainingMs),estimated:money(view.estimate.totalCents),paid:money(view.paidCents),current:money(fare.totalCents),balance:money(fare.balanceCents),remainingMs,actions};
+ return {id:view.id,revision:view.revision,status:view.status,title:view.itinerary.venueLabel?view.itinerary.venueLabel+' — '+view.itinerary.description:view.itinerary.description,elapsed:clock(view.elapsedMs),remaining:remainingMs===null?'—':clock(remainingMs),estimated:money(view.estimate.totalCents),paid:money(view.paidCents),current:money(fare.totalCents),balance:money(fare.balanceCents),remainingMs,actions};
 }
 export function createHoldAlertTracker(){
  const seen=new Map();

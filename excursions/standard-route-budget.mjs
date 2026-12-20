@@ -12,7 +12,7 @@ export class StandardRouteBudget {
   this.sql.exec('CREATE TABLE IF NOT EXISTS standard_route_quotes (rider_id TEXT NOT NULL, draft_hash TEXT NOT NULL, state TEXT NOT NULL, token TEXT NOT NULL, expires_ms INTEGER NOT NULL, body TEXT, PRIMARY KEY(rider_id,draft_hash))');
  }
  reserve(owner,calls,now=Date.now()){
-  if(!ownerId(owner)||!whole(now)||calls!==3||this.dailyTotal<3||this.dailyPerRider<3)return false;
+  if(!ownerId(owner)||!whole(now)||![1,3].includes(calls)||this.dailyTotal<calls||this.dailyPerRider<calls)return false;
   const date=day(now);
   return this.storage.transactionSync(()=>{
    this.sql.exec('DELETE FROM standard_route_budget WHERE day<?',date);
