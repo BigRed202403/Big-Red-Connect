@@ -29,7 +29,7 @@ test('production runtime never releases rider page if prerequisites missing',asy
 
 
 test('private named routing RPC preserves public handler and uses fixed synthetic provider',async t=>{
- const service=await readFile(new URL('./private-routing-service.mjs',import.meta.url),'utf8');
+ const service=(await readFile(new URL('./private-routing-service.mjs',import.meta.url),'utf8')).replace("}catch{throw Error('Routing unavailable')}","}catch(e){throw Error(String(e))}");
  const entry=(await readFile(new URL('./private-routing-entrypoint.mjs',import.meta.url),'utf8')).replace("import {computePrivateRoute,privateRoutingConfigured} from './private-routing-service.mjs';","");
  let calls=0;
  const mf=new Miniflare({workers:[
@@ -38,6 +38,6 @@ test('private named routing RPC preserves public handler and uses fixed syntheti
  ]});t.after(()=>mf.dispose());
  const status=await mf.dispatchFetch(origin+'/status');const statusBody=await status.text();assert.equal(status.status,200,statusBody);assert.deepEqual(JSON.parse(statusBody),{configured:true});assert.equal(calls,0);
  assert.equal((await mf.dispatchFetch(origin+'/invalid')).status,403);assert.equal(calls,0);
- const route=await mf.dispatchFetch(origin+'/route');const routeBody=await route.text();assert.equal(route.status,200,routeBody);assert.deepEqual(JSON.parse(routeBody),{routes:[{}]});assert.equal(calls,1);
+ const route=await mf.dispatchFetch(origin+'/route');const routeBody=await route.text();assert.equal(route.status,200,routeBody+' (mock calls '+calls+')');assert.deepEqual(JSON.parse(routeBody),{routes:[{}]});assert.equal(calls,1);
  const publicGateway=await mf.getWorker('gateway');assert.equal(await (await publicGateway.fetch(origin+'/route')).text(),'unchanged public handler');assert.equal(calls,1);
 });
