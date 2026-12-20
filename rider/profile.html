@@ -362,6 +362,7 @@
 <div id="toast"></div>
 
 <script>
+let secureProfileContext = null;
 const PROFILE_API = "https://bigred-rider-profile.bigredtransportation.workers.dev";
 
 function showToast(msg){
@@ -462,14 +463,14 @@ document.getElementById("btnBack").onclick = () => {
    LOAD PROFILE
 ============================================================ */
 async function loadProfile(){
-  const riderId = localStorage.getItem("riderId");
+  const riderId = secureProfileContext?.profile.riderId || localStorage.getItem("riderId");
   if (!riderId){
     window.location.href = "/rider-login.html";
     return;
   }
 
   try{
-    const res = await fetch(`${PROFILE_API}/api/rider/profile?riderId=${encodeURIComponent(riderId)}`);
+    const res = secureProfileContext ? Response.json(await secureProfileContext.client.load()) : await fetch(`${PROFILE_API}/api/rider/profile?riderId=${encodeURIComponent(riderId)}`);
     if (!res.ok){
       if (res.status === 404) return;
       showToast("Error loading profile");
@@ -504,7 +505,7 @@ async function loadProfile(){
    SAVE PROFILE
 ============================================================ */
 async function saveProfile(){
-  const riderId     = localStorage.getItem("riderId");
+  const riderId     = secureProfileContext?.profile.riderId || localStorage.getItem("riderId");
   const name        = document.getElementById("name").value.trim();
   const phone       = document.getElementById("phone").value.trim().replace(/\D/g, "");
   const homeAddress = document.getElementById("homeAddress").value.trim();
@@ -520,7 +521,7 @@ async function saveProfile(){
   const body = { riderId, name, phone, homeAddress, gateCode, notes, notifyPref };
 
   try{
-    const res = await fetch(`${PROFILE_API}/api/rider/profile`, {
+    const res = secureProfileContext ? Response.json(await secureProfileContext.client.update({name,homeAddress,gateCode,notes,notifyPref})) : await fetch(`${PROFILE_API}/api/rider/profile`, {
       method:"PUT",
       headers:{ "Content-Type":"application/json" },
       body:JSON.stringify(body)
