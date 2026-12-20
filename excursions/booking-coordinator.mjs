@@ -399,6 +399,10 @@ export class BookingCoordinator extends ReservationLock {
  }
  readOwnedContext(id,actor){
   if(!nonempty(id)||actor?.role!=='rider'||!nonempty(actor.id))return null;
+  if(this.standardRiders.isManaged(id)){
+   if(!this.standardRiders.readOwned(actor.id,id))return null;
+   const row=this.sql.exec('SELECT record FROM booking_state WHERE id=?',id).toArray()[0];return row?{booking:JSON.parse(row.record),riderId:actor.id}:null;
+  }
   const owner=this.sql.exec('SELECT rider_id FROM booking_rider_owners WHERE booking_id=?',id).toArray()[0];
   if(owner?.rider_id!==actor.id)return null;
   const row=this.sql.exec('SELECT record FROM booking_state WHERE id=?',id).toArray()[0];

@@ -1,0 +1,57 @@
+// Private owner/driver gateway for the existing standard dispatch records.
+// Mount behind verified Access. Never accept browser-computed dispatch windows.
+import {standardRideWindow} from './bookings-adapter.mjs';
+const path='/secure-admin/standard-bookings';
+const ID=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,200}$/.test(x);
+const WHOLE=x=>Number.isSafeInteger(x)&&x>=0;
+const statuses=new Set(['ACCEPTED','ENROUTE','ARRIVED','PICKED_UP','COMPLETED','CANCELLED','DECLINED']);
+const json=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff'}});
+export function createVerifiedStandardWindowResolver({bufferMinutes}={}){
+ if(!WHOLE(bufferMinutes)||bufferMinutes>120)throw Error('Configured dispatch buffer required');
+ return async({booking,now})=>{
+  if(booking?.type!=='RESERVATION'||!WHOLE(now)||!WHOLE(booking.metrics?.minutes)||booking.metrics.minutes<=0||!WHOLE(booking.metadata?.verifiedPositioningMinutes))throw Error('Verified schedule required');
+  const planned=Date.parse(booking.scheduledFor);
+  if(!WHOLE(planned)||!['pickup','dropoff'].includes(booking.metadata.planBy))throw Error('Invalid scheduled time');
+  const pickupMs=booking.metadata.planBy==='dropoff'?planned-booking.metrics.minutes*60000:planned;
+  if(pickupMs<=now)throw Error('Pickup time passed');
+  return standardRideWindow(booking,{pickupMs,repositionMinutes:booking.metadata.verifiedPositioningMinutes,bufferMinutes});
+ };
+}
+async function bounded(req){
+ if(req.headers.get('Content-Type')?.split(';')[0].trim()!=='application/json'||!req.body)throw Error();
+ const reader=req.body.getReader(),decoder=new TextDecoder('utf-8',{fatal:true});let n=0,s='';
+ try{while(true){const {value,done}=await reader.read();if(done)break;n+=value.byteLength;if(n>2048){await reader.cancel();throw Error()}s+=decoder.decode(value,{stream:true})}s+=decoder.decode()}finally{reader.releaseLock()}
+ return JSON.parse(s);
+}
+export function createStandardDriverBookingHost({origin,authenticate,coordinator,resolveWindow,isReady,clock=Date.now}={}){
+ if(typeof origin!=='string'||!origin.startsWith('https://')||new URL(origin).origin!==origin||[authenticate,resolveWindow,isReady,clock].some(f=>typeof f!=='function')||['readDriverStandard','listDriverStandard','transitionDriverStandard'].some(k=>typeof coordinator?.[k]!=='function'))throw Error('Trusted driver dispatch services required');
+ return async(req,env)=>{
+  const u=new URL(req.url);
+  if(!isReady(env)||u.origin!==origin||u.pathname!==path||req.headers.get('Sec-Fetch-Site')==='cross-site'||(req.headers.has('Origin')&&req.headers.get('Origin')!==origin))return json({error:'not found'},404);
+  if(!['GET','POST'].includes(req.method))return json({error:'method not allowed'},405);
+  if(req.method==='POST'&&req.headers.get('Origin')!==origin)return json({error:'forbidden'},403);
+  const ids=u.searchParams.getAll('id'),id=ids[0];if(ids.length>1||[...u.searchParams.keys()].some(k=>k!=='id')||(ids.length&&!ID(id)))return json({error:'invalid request'},400);
+  let actor;try{actor=await authenticate(req,env)}catch{return json({error:'unauthorized'},401)}
+  // Owner email is permitted as an authenticated actor ID, never taken from JSON.
+  if(!['owner','admin','driver'].includes(actor?.role)||typeof actor.id!=='string'||!actor.id.trim()||actor.id.length>200)return json({error:'unauthorized'},401);
+  const trustedActor={id:actor.id,role:actor.role};
+  if(req.method==='GET'){
+   try{
+    if(id){const row=await coordinator.readDriverStandard(trustedActor,id);return row?.booking?.id===id?json(row):json({error:'not found'},404);}
+    const rows=await coordinator.listDriverStandard(trustedActor);if(!Array.isArray(rows))throw Error();return json({bookings:rows});
+   }catch{return json({error:'dispatch unavailable'},503)}
+  }
+  let b;try{b=await bounded(req);if(!id||!b||!statuses.has(b.status)||!WHOLE(b.expectedRevision)||!ID(b.commandId)||b.commandId.length>150||Object.keys(b).length!==3||!['status','expectedRevision','commandId'].every(k=>Object.hasOwn(b,k)))throw Error()}catch{return json({error:'invalid command'},400)}
+  try{
+   const record=await coordinator.readDriverStandard(trustedActor,id);
+   if(!record||record.booking?.id!==id)return json({error:'not found'},404);
+   // Revisions and terminal status are checked again atomically by the coordinator.
+   let window;
+   if(b.status==='ACCEPTED'&&record.booking.status==='REQUESTED')window=await resolveWindow({booking:record.booking,actor:trustedActor,now:clock()});
+   const result=await coordinator.transitionDriverStandard(trustedActor,{id,expectedRevision:b.expectedRevision,commandId:b.commandId,status:b.status,...(window?{window}:{})});
+   if(result?.status==='not_found')return json({error:'not found'},404);
+   if(result?.status!=='updated')return json({error:'dispatch conflict'},409);
+   return json({ok:true,revision:result.revision});
+  }catch{return json({error:'dispatch unavailable'},503)}
+ };
+}

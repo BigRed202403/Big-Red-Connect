@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {BookingCoordinator} from './booking-coordinator.mjs';
 import {createStandardBookingAdapter} from './standard-booking-adapter.mjs';
 const now=Date.parse('2026-01-01T00:00:00Z'),min=60000,pickup=now+120*min;
-const owner='rider-a',other='rider-b',driver={id:'driver-a',role:'owner'};
+const owner='rider-a',other='rider-b',driver={id:'owner@example.test',role:'owner'};
 const point={address:'Example Place',name:null,placeId:null,lat:null,lng:null};
 const draft={pickup:{...point,gate:'example'},dropoff:point,stops:[],scheduledFor:new Date(pickup).toISOString(),passengers:2,luggageCount:0,planBy:'pickup',paymentMethod:'cash',estimatedFare:20};
 const window={startMs:pickup-15*min,endMs:pickup+60*min,bufferMs:5*min};
@@ -31,7 +31,7 @@ test('owner-only cancellation releases a confirmed standard slot in same transac
  const {request,adapter,lock,db}=fixture(t);const {id}=await request();
  const accepted=await lock.transitionDriverStandard(driver,{id,status:'ACCEPTED',expectedRevision:1,commandId:'accept',window,fareCents:2000,paymentMethod:'cash'},now);
  assert.deepEqual(accepted,{status:'updated',revision:2});
- assert.deepEqual(await lock.transitionDriverStandard(driver,{id,status:'ACCEPTED',expectedRevision:1,commandId:'accept',window,fareCents:2000,paymentMethod:'cash'},now),accepted);
+ assert.deepEqual(await lock.transitionDriverStandard(driver,{id,status:'ACCEPTED',expectedRevision:1,commandId:'accept',fareCents:2000,paymentMethod:'cash'},now),accepted);
  assert.equal(db.prepare('SELECT count(*) AS n FROM reservations').get().n,1);
  assert.deepEqual(await adapter.cancelOwned(other,id),{status:'not_found'});
  assert.equal(lock.execute({id,action:'standard_cancel',expectedRevision:1,commandId:'bypass'},now).ok,false);

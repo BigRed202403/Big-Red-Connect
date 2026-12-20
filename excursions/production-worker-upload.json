@@ -1,0 +1,152 @@
+{
+  "main_module": "production-worker.mjs",
+  "compatibility_date": "2025-01-01",
+  "compatibility_flags": [
+    "fetch_redirect_error"
+  ],
+  "bindings": [
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_ENVIRONMENT",
+      "text": "production"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_PRODUCTION_RIDER_AUTH_ENABLED",
+      "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_REVIEWED_IDENTITY_READY",
+      "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_QUO_INBOUND_ENABLED",
+      "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_LEGACY_PROFILE_FENCED",
+      "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_TRANSACTIONAL_PROFILE_READY",
+      "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_STANDARD_BOOKINGS_READY",
+      "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_SHARED_DISPATCH_READY",
+      "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_LEGACY_BOOKINGS_FENCED",
+      "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_RIDER_PAGES_READY",
+      "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_ADMIN_ENABLED",
+      "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_RIDER_ENABLED",
+      "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_OPERATIONAL_TIMING_ENABLED",
+      "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_GENERAL_REQUEST_ENABLED",
+      "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_RIDER_ORIGIN",
+      "text": ""
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_IDENTITY_ADMIN_ORIGIN",
+      "text": ""
+    },
+    {
+      "type": "plain_text",
+      "name": "RIDER_STATIC_ORIGIN",
+      "text": ""
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_OWNER_EMAIL",
+      "text": ""
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_ACCESS_AUD",
+      "text": ""
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_ROUTE_DAILY_CAP",
+      "text": "0"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_ROUTE_RIDER_DAILY_CAP",
+      "text": "0"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_STANDARD_BUFFER_MINUTES",
+      "text": ""
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_EVENT_PLACE_IDS",
+      "text": "[]"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_AIRPORT_PLACE_IDS",
+      "text": "[]"
+    },
+    {
+      "type": "durable_object_namespace",
+      "name": "RIDER_AUTH_PRIVATE",
+      "class_name": "ProductionRiderAuth"
+    },
+    {
+      "type": "durable_object_namespace",
+      "name": "RIDER_PROFILE_PRIVATE",
+      "class_name": "RiderProfileStore"
+    },
+    {
+      "type": "durable_object_namespace",
+      "name": "RESERVATION_LOCK",
+      "class_name": "ProductionBookingCoordinator"
+    }
+  ],
+  "migrations": {
+    "new_tag": "production-v1",
+    "new_sqlite_classes": [
+      "ProductionRiderAuth",
+      "RiderProfileStore",
+      "ProductionBookingCoordinator"
+    ]
+  }
+}

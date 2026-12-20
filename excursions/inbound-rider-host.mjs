@@ -36,7 +36,7 @@ if(location.pathname==='/secure-rider/login'){
  const logout=$('logout').onclick;$('logout').onclick=async()=>{if(signingOut)return;signingOut=true;try{if(renewing)await renewing;await logout()}finally{signingOut=false}};
 }
 `;
-export function createInboundRiderHost({environment,productionReady=false,enabled,origin,login,sessions,authenticateOwner,resolveClientKey}={}){
+export function createInboundRiderHost({environment,productionReady=false,enabled,origin,login,sessions,authenticateOwner,resolveClientKey,continueToHub=false}={}){
  const live=environment==='production'&&productionReady===true;
  const prefix=live?'/secure-rider/login':'';
  const root=prefix||'/';
@@ -46,7 +46,7 @@ export function createInboundRiderHost({environment,productionReady=false,enable
   if(u.origin!==origin||u.search||site==='cross-site'&&!(req.method==='GET'&&u.pathname===root&&req.headers.get('Sec-Fetch-Mode')==='navigate')||from!==null&&from!==origin)return hidden();
   if(!live){try{if((await authenticateOwner(req))?.role!=='owner')return hidden()}catch{return hidden()}}
   if(req.method==='GET'){
-   if(u.pathname===root)return asset(live?page.replaceAll('/inbound-login',prefix+'/inbound-login'):page,'text/html; charset=utf-8');
+   if(u.pathname===root)return asset(live?page.replaceAll('/inbound-login',prefix+'/inbound-login').replace('<button id="logout">',''+(continueToHub?'<a href="/rider/rider.html">Continue to Rider Hub</a>':'')+'<button id="logout">'):page,'text/html; charset=utf-8');
    if(u.pathname===prefix+'/inbound-login.css')return asset(css,'text/css; charset=utf-8');
    if(u.pathname===prefix+'/inbound-login.js')return asset(live?script.replaceAll('/inbound/',prefix+'/inbound/').replace('brc-inbound-pending-v1','brc-live-inbound-pending-v1'):script,'text/javascript; charset=utf-8');
    if(u.pathname===prefix+'/inbound/session')return await sessions.authenticate(req)?json({ok:true}):json({error:'Not signed in'},401);

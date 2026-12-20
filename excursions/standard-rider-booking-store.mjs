@@ -4,6 +4,7 @@ import {standardDispatchTransition} from './standard-dispatch-cutover.mjs';
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,200}$/.test(v);
 const ownerId=v=>typeof v==='string'&&/^rider-[A-Za-z0-9_-]{1,122}$/.test(v);
 const hash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+const operator=v=>['owner','admin','driver'].includes(v?.role)&&typeof v.id==='string'&&v.id.trim()===v.id&&v.id.length>0&&v.id.length<=200&&!/[\u0000-\u001f\u007f]/.test(v.id);
 const whole=v=>Number.isSafeInteger(v)&&v>=0;
 const states=new Set(['REQUESTED','ACCEPTED','ENROUTE','ARRIVED','PICKED_UP','COMPLETED','CANCELLED','DECLINED']);
 const allowed={REQUESTED:['ACCEPTED','CANCELLED','DECLINED'],ACCEPTED:['ACCEPTED','ENROUTE','ARRIVED','PICKED_UP','COMPLETED','CANCELLED','DECLINED'],ENROUTE:['ARRIVED','PICKED_UP','COMPLETED','CANCELLED'],ARRIVED:['PICKED_UP','COMPLETED','CANCELLED'],PICKED_UP:['COMPLETED'],COMPLETED:[],CANCELLED:[],DECLINED:[]};
@@ -43,11 +44,11 @@ export class StandardRiderBookingStore{
  }
  // For a trusted driver gateway only. Existing UI can retain its legacy record shape.
  listDriver(actor){
-  if(!['owner','admin','driver'].includes(actor?.role)||!id(actor.id))return null;
+  if(!operator(actor))return null;
   return this.sql.exec("SELECT revision,record FROM standard_rider_records ORDER BY CASE WHEN json_extract(record,'$.status') IN ('COMPLETED','CANCELLED','DECLINED') THEN 1 ELSE 0 END,json_extract(record,'$.updatedAt') DESC,id DESC LIMIT 200").toArray().map(r=>({revision:r.revision,booking:JSON.parse(r.record)}));
  }
  readDriver(actor,bookingId){
-  if(!['owner','admin','driver'].includes(actor?.role)||!id(actor.id)||!id(bookingId))return null;
+  if(!operator(actor)||!id(bookingId))return null;
   const row=this.#row(bookingId);return row?{revision:row.revision,booking:JSON.parse(row.record)}:null;
  }
  #transition(row,nextStatus,{commandId,window,now,fareCents,paymentMethod}){
@@ -67,8 +68,8 @@ export class StandardRiderBookingStore{
   return {status:'updated',revision};
  }
  transitionDriver(actor,{id:bookingId,expectedRevision,commandId,status,window,fareCents,paymentMethod}={},now=Date.now()){
-  if(!['owner','admin','driver'].includes(actor?.role)||!id(actor.id)||!id(bookingId)||!id(commandId)||commandId.length>150||!whole(expectedRevision)||!whole(now))return {status:'conflict'};
-  const payload=JSON.stringify({actor:actor.id,bookingId,expectedRevision,status,window,fareCents,paymentMethod});
+  if(!operator(actor)||!id(bookingId)||!id(commandId)||commandId.length>150||!whole(expectedRevision)||!whole(now))return {status:'conflict'};
+  const payload=JSON.stringify({actor:actor.id,bookingId,expectedRevision,status,fareCents,paymentMethod});
   return this.storage.transactionSync(()=>{
    const old=this.sql.exec('SELECT * FROM standard_rider_commands WHERE command_id=?',commandId).toArray()[0];
    if(old)return old.payload===payload?JSON.parse(old.result):{status:'conflict'};

@@ -87,3 +87,26 @@ test('unreviewed canonical profile cannot finish even after genuine signed SMS',
  assert.equal((await auth.fetch(f.post(path+'/inbound/finish',{phone,browserToken:b.browserToken}))).status,401);
  assert.equal(f.db.prepare('SELECT count(*) AS n FROM rider_sessions').get().n,0);
 });
+
+test('reviewed production phone session gates owned standard bookings and never trusts caller identity',async()=>{
+ const f=fixture();f.owner();
+ Object.assign(f.env,{EXCURSION_TRANSACTIONAL_PROFILE_READY:'true',EXCURSION_STANDARD_BOOKINGS_READY:'true',EXCURSION_SHARED_DISPATCH_READY:'true',EXCURSION_LEGACY_BOOKINGS_FENCED:'true'});
+ const calls=[];
+ const records=[{id:'first',status:'REQUESTED',rider:{riderId:'rider-first',partySize:1},pickup:{address:'A'},dropoff:{address:'B'}},{id:'second',status:'REQUESTED',rider:{riderId:'rider-second',partySize:1},pickup:{address:'C'},dropoff:{address:'D'}}];
+ const auth=await createProductionRiderAuth({...f.config,standardBookingAdapter:{readOwned:async(actor,id)=>{calls.push(['read',actor,id]);return records.find(r=>r.id===id)},listOwned:async actor=>{calls.push(['list',actor]);return records},requestOwned:async()=>({status:'conflict'}),cancelOwned:async(actor,id)=>{calls.push(['cancel',actor,id]);return {status:id==='first'?'cancelled':'not_found'}}}});
+ const route='/secure-rider/bookings';
+ const get=(p,c='')=>new Request(origin+p,{headers:{Cookie:c}});
+ assert.equal((await auth.fetch(get(route))).status,401);
+ await auth.approveExisting(f.post('/secure-admin/rider-identity-review',{}),{riderId:'rider-first',verifiedContactPhone:phone,contactVerified:true});
+ const b=await (await auth.fetch(f.post(path+'/inbound/begin',{phone}))).json();
+ assert.equal((await auth.fetch(await f.signed(b.message,phone))).status,204);
+ const res=await auth.fetch(f.post(path+'/inbound/finish',{phone,browserToken:b.browserToken}));
+ const cookie=res.headers.get('Set-Cookie').split(';')[0];
+ const list=await (await auth.fetch(get(route,cookie))).json();assert.deepEqual(list.map(x=>x.id),['first']);
+ assert.equal((await auth.fetch(get(route+'?id=second',cookie))).status,404);
+ assert.equal((await auth.fetch(f.post(route+'?id=first',{action:'cancel',riderId:'rider-second'},origin,cookie))).status,400);
+ assert.equal((await auth.fetch(f.post(route+'?id=first',{action:'cancel'},origin,cookie))).status,200);
+ f.env.EXCURSION_LEGACY_BOOKINGS_FENCED='false';
+ assert.equal((await auth.fetch(get(route,cookie))).status,404);
+ assert.deepEqual(calls,[['list','rider-first'],['read','rider-first','second'],['cancel','rider-first','first']]);
+});

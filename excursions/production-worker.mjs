@@ -1,0 +1,136 @@
+// Production composition only. This file is not deployed by the test workflow.
+// The public entrypoint is a strict router; private SQLite namespaces are never
+// forwarded directly. All configuration values come from Worker bindings.
+import {DurableObject} from 'cloudflare:workers';
+import {BookingCoordinator} from './booking-coordinator.mjs';
+import {RiderProfileStore} from './rider-profile-store.mjs';
+import {createProductionRiderAuth,productionRiderAuthReady,PRODUCTION_RIDER_AUTH_OBJECT} from './production-rider-auth.mjs';
+import {createProductionProfileStorage} from './production-profile-storage.mjs';
+import {createProductionWorkerHost} from './production-worker-host.mjs';
+import {createStandardBookingAdapter,standardBookingCoordinatorBinding} from './standard-booking-adapter.mjs';
+import {createStandardQuoteResolver} from './standard-ride-pricing.mjs';
+import {createGoogleStandardRouteResolver} from './google-standard-route.mjs';
+import {createStandardDriverBookingHost,createVerifiedStandardWindowResolver} from './secure-standard-driver-host.mjs';
+import {createOwnedExcursionHost,createOperationalAdminHost} from './operational-app-host.mjs';
+import {createSecureRiderHost} from './secure-rider-host.mjs';
+import {DRIVER_LOCK_KEY} from './bookings-adapter.mjs';
+export {RiderProfileStore};
+const production=e=>e?.EXCURSION_ENVIRONMENT==='production';
+const standardReady=e=>production(e)&&e.EXCURSION_STANDARD_BOOKINGS_READY==='true'&&e.EXCURSION_SHARED_DISPATCH_READY==='true'&&e.EXCURSION_LEGACY_BOOKINGS_FENCED==='true';
+const hidden=()=>Response.json({error:'not found'},{status:404,headers:{'Cache-Control':'no-store, private'}});
+const fail=()=>Response.json({error:'service unavailable'},{status:503,headers:{'Cache-Control':'no-store, private'}});
+const ownerEmail=e=>typeof e?.EXCURSION_OWNER_EMAIL==='string'&&/^[^\s@]+@[^\s@]+$/.test(e.EXCURSION_OWNER_EMAIL)?e.EXCURSION_OWNER_EMAIL.toLowerCase():null;
+function ownerMatches(actor,env){return actor?.role==='owner'&&ownerEmail(env)!==null&&actor.id===ownerEmail(env);}
+function parseSecret(hex){if(typeof hex!=='string'||!/^[a-fA-F0-9]{64}$/.test(hex))throw Error('Private identity key unavailable');return Uint8Array.from(hex.match(/../g),x=>parseInt(x,16))}
+function intConfig(v){if(typeof v!=='string'||!/^\d{1,8}$/.test(v))throw Error('Policy configuration unavailable');return Number(v)}
+function parseIds(s){const ids=JSON.parse(s);if(!Array.isArray(ids)||ids.some(x=>typeof x!=='string'||!x))throw Error('Venue configuration unavailable');return ids}
+function trustedClientResolver(secret){
+ return async req=>{
+  const ip=req.headers.get('CF-Connecting-IP');
+  if(typeof ip!=='string'||!ip||ip.length>64||!/^[0-9a-fA-F:.]+$/.test(ip))throw Error('Trusted edge client unavailable');
+  const key=await crypto.subtle.importKey('raw',secret,{name:'HMAC',hash:'SHA-256'},false,['sign']);
+  return Array.from(new Uint8Array(await crypto.subtle.sign('HMAC',key,new TextEncoder().encode('brc-client-ip-v1:'+ip))),b=>b.toString(16).padStart(2,'0')).join('');
+ };
+}
+export function createProductionOwnerAuthenticator({ctx,env}={}){
+ return async()=>{
+  if(!production(env)||env.EXCURSION_ADMIN_ENABLED!=='true'||!ownerEmail(env)||typeof env.EXCURSION_ACCESS_AUD!=='string'||!env.EXCURSION_ACCESS_AUD)return null;
+  try{
+   if(ctx?.access?.aud!==env.EXCURSION_ACCESS_AUD||typeof ctx.access.getIdentity!=='function')return null;
+   const i=await ctx.access.getIdentity();
+   if(typeof i?.email!=='string'||i.email.toLowerCase()!==ownerEmail(env)||i.service_token_id||i.service_token_name)return null;
+   return {id:ownerEmail(env),role:'owner'};
+  }catch{return null}
+ };
+}
+export class ProductionBookingCoordinator extends DurableObject{
+ constructor(ctx,env){super(ctx,env);this.bindings=env;this.impl=new BookingCoordinator(ctx,env)}
+ #check(){if(!standardReady(this.bindings))throw Error('Standard bookings unavailable')}
+ // The clock is read within the production object, not from HTTP bodies.
+ findStandardRequest(...args){this.#check();return this.impl.findStandardRequest(...args)}
+ beginStandardQuote(owner,key){this.#check();return this.impl.beginStandardQuote(owner,key)}
+ completeStandardQuote(owner,key,token,quote){this.#check();return this.impl.completeStandardQuote(owner,key,token,quote)}
+ reserveStandardRouteBudget(owner,calls){this.#check();return this.impl.reserveStandardRouteBudget(owner,calls)}
+ createOwnedStandard(...args){this.#check();return this.impl.createOwnedStandard(...args)}
+ readOwnedStandard(...args){this.#check();return this.impl.readOwnedStandard(...args)}
+ listOwnedStandard(...args){this.#check();return this.impl.listOwnedStandard(...args)}
+ cancelOwnedStandard(owner,id){this.#check();return this.impl.cancelOwnedStandard(owner,id)}
+ readDriverStandard(actor,id){this.#check();if(!ownerMatches(actor,this.bindings))return null;return this.impl.readDriverStandard(actor,id)}
+ listDriverStandard(actor){this.#check();if(!ownerMatches(actor,this.bindings))return null;return this.impl.listDriverStandard(actor)}
+ transitionDriverStandard(actor,command){this.#check();if(!ownerMatches(actor,this.bindings))return {status:'conflict'};return this.impl.transitionDriverStandard(actor,command)}
+ #ops(){if(!production(this.bindings)||this.bindings.EXCURSION_SHARED_DISPATCH_READY!=='true'||this.bindings.EXCURSION_OPERATIONAL_TIMING_ENABLED!=='true')throw Error('Excursion operations unavailable')}
+ readOwnedExcursions(actor){this.#ops();return this.impl.readOwnedExcursions(actor)}
+ readOperationalBoard(actor){this.#ops();if(!ownerMatches(actor,this.bindings))return null;return this.impl.readOperationalBoard(actor)}
+ executeOperationalTiming(command,actor){this.#ops();if(!ownerMatches(actor,this.bindings))return {ok:false};return this.impl.executeOperationalTiming(command,actor)}
+ // Private namespace HTTP calls are restricted even within the project.
+ fetch(req){if(production(this.bindings)&&this.bindings.EXCURSION_RIDER_ENABLED==='true'&&new URL(req.url).pathname==='/owned-rider-payment'&&req.method==='POST')return this.impl.fetch(req);return hidden()}
+ alarm(){return this.impl.alarm()}
+}
+export class ProductionRiderAuth extends DurableObject{
+ constructor(ctx,env){super(ctx,env);this.ctxRef=ctx;this.bindings=env}
+ async #compose(owner=null){
+  const env=this.bindings;
+  if(!productionRiderAuthReady(env)||env.EXCURSION_TRANSACTIONAL_PROFILE_READY!=='true')throw Error('Production rider auth unavailable');
+  const secret=parseSecret(env.EXCURSION_PHONE_KEY_HEX),profileStore=createProductionProfileStorage(env.RIDER_PROFILE_PRIVATE);
+  let standardBookingAdapter;
+  if(standardReady(env)){
+   const coordinator=standardBookingCoordinatorBinding(env);
+   const resolveRoute=createGoogleStandardRouteResolver({apiKey:env.GOOGLE_MAPS_SERVER_KEY,hq:{lat:35.31810,lng:-97.49453},eventPlaceIds:parseIds(env.EXCURSION_EVENT_PLACE_IDS),airportPlaceIds:parseIds(env.EXCURSION_AIRPORT_PLACE_IDS||'[]'),reserveBudget:({owner,calls})=>coordinator.reserveStandardRouteBudget(owner,calls)});
+   standardBookingAdapter=createStandardBookingAdapter({coordinator,profileStore,resolveQuote:createStandardQuoteResolver({resolveRoute})});
+  }
+  return createProductionRiderAuth({ctx:this.ctxRef,env,phoneKeySecret:secret,profileStore,
+   loadExistingProfile:async id=>JSON.parse(await profileStore.get('profile:'+id)),
+   authenticateOwner:async()=>ownerMatches(owner,env)?owner:null,
+   resolveClientKey:trustedClientResolver(secret),standardBookingAdapter});
+ }
+ async fetch(req){try{
+  const auth=await this.#compose(),env=this.bindings,u=new URL(req.url),sessions={authenticate:r=>auth.authenticate(r)},origin=env.EXCURSION_RIDER_ORIGIN;
+  if(u.pathname==='/secure-rider/excursions')return createOwnedExcursionHost({origin,sessions,requestAvailable:false})(req,env);
+  if(u.pathname==='/secure-rider/payment')return createSecureRiderHost({origin,sessions})(req,env);
+  return await auth.fetch(req);
+ }catch{return fail()}}
+ async approveExisting(actor,input){
+  if(!ownerMatches(actor,this.bindings)||this.bindings.EXCURSION_ADMIN_ENABLED!=='true')throw Error('Owner authorization required');
+  const origin=this.bindings.EXCURSION_IDENTITY_ADMIN_ORIGIN;
+  const internal=new Request(origin+'/secure-admin/rider-identity-review',{method:'POST',headers:{Origin:origin}});
+  return (await this.#compose(actor)).approveExisting(internal,input);
+ }
+}
+async function readReview(req){
+ if(req.headers.get('Content-Type')?.split(';')[0].trim()!=='application/json'||!req.body)throw Error();
+ const reader=req.body.getReader(),decode=new TextDecoder('utf-8',{fatal:true});let raw='',n=0;
+ try{while(true){const {done,value}=await reader.read();if(done)break;n+=value.byteLength;if(n>1024){await reader.cancel();throw Error()}raw+=decode.decode(value,{stream:true})}raw+=decode.decode()}finally{reader.releaseLock()}
+ const b=JSON.parse(raw);
+ if(!b||Object.keys(b).length!==3||typeof b.riderId!=='string'||typeof b.verifiedContactPhone!=='string'||b.contactVerified!==true)throw Error();
+ return b;
+}
+function staticPageLoader(env){
+ return async path=>{
+  if(typeof env.RIDER_STATIC_ORIGIN!=='string'||!env.RIDER_STATIC_ORIGIN.startsWith('https://')||new URL(env.RIDER_STATIC_ORIGIN).origin!==env.RIDER_STATIC_ORIGIN||env.RIDER_STATIC_ORIGIN===env.EXCURSION_RIDER_ORIGIN)throw Error('Distinct trusted static origin required');
+  return fetch(new URL(path,env.RIDER_STATIC_ORIGIN),{redirect:'error',headers:{Accept:'text/html'}});
+ };
+}
+export default {
+ async fetch(req,env,ctx){
+  if(!production(env))return hidden();
+  try{
+   const u=new URL(req.url),origin=env.EXCURSION_RIDER_ORIGIN;
+   const authenticate=createProductionOwnerAuthenticator({ctx,env});
+   if(u.pathname==='/secure-admin/rider-identity-review'){
+    if(u.origin!==env.EXCURSION_IDENTITY_ADMIN_ORIGIN||u.search||req.method!=='POST'||req.headers.get('Origin')!==u.origin||req.headers.get('Sec-Fetch-Site')==='cross-site'||!productionRiderAuthReady(env))return hidden();
+    const actor=await authenticate();if(!ownerMatches(actor,env))return hidden();
+    let input;try{input=await readReview(req)}catch{return Response.json({error:'invalid review'},{status:400,headers:{'Cache-Control':'no-store'}})}
+    return Response.json(await env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).approveExisting(actor,input),{headers:{'Cache-Control':'no-store, private'}});
+   }
+   const loadPage=staticPageLoader(env);
+   let routeDriver;
+   if(standardReady(env)){
+    const coordinator=env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY);
+    routeDriver=createStandardDriverBookingHost({origin,authenticate,coordinator,isReady:standardReady,resolveWindow:createVerifiedStandardWindowResolver({bufferMinutes:intConfig(env.EXCURSION_STANDARD_BUFFER_MINUTES)})});
+   }
+   const routeOperations=createOperationalAdminHost({origin,authenticateOwner:authenticate});
+   const host=createProductionWorkerHost({origin,loadPage,routeRiderAuth:r=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).fetch(r),routeDriver,routeOperations});
+   return await host(req,env);
+  }catch{return fail()}
+ }
+};
