@@ -84,7 +84,7 @@ export class ProductionBookingCoordinator extends DurableObject{
  async transitionDriverStandard(actor,command){this.#check();if(!ownerMatches(actor,this.bindings))return {status:'conflict'};await this.impl.scheduleNotices();return this.impl.transitionDriverStandard(actor,command)}
  importLegacyStandardSnapshot(actor,plan){
   const e=this.bindings;
-  if(!migrationEnabled(e)||e.EXCURSION_LEGACY_BOOKINGS_FENCED!=='true'||e.EXCURSION_LEGACY_PROFILE_FENCED!=='true'||!ownerMatches(actor,e)||plan?.sourceDigest!==e.EXCURSION_MIGRATION_BOOKING_DIGEST)throw Error('Legacy migration unavailable');
+  if(!migrationEnabled(e)||e.EXCURSION_MIGRATION_EXECUTE_ENABLED!=='true'||e.EXCURSION_LEGACY_BOOKINGS_FENCED!=='true'||e.EXCURSION_LEGACY_PROFILE_FENCED!=='true'||!ownerMatches(actor,e)||plan?.sourceDigest!==e.EXCURSION_MIGRATION_BOOKING_DIGEST)throw Error('Legacy migration unavailable');
   return this.impl.importLegacyStandardSnapshot(plan)
  }
  async executeGeneralRiderRequest(command,actor){if(!generalReady(this.bindings))throw Error('Excursion request unavailable');await this.impl.scheduleNotices();return this.impl.executeGeneralRiderRequest(command,actor)}

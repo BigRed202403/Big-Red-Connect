@@ -1,3 +1,4 @@
+import {migrationPreviewPage} from './production-migration-preview.mjs';
 import {readPrivateProfileSnapshot,seedVerifiedProfiles} from './private-profile-migration.mjs';
 import {readPrivateStandardBookingSnapshot,prepareStandardBookingMigration} from './standard-booking-migration.mjs';
 const digest=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
@@ -13,7 +14,7 @@ function evidence(env,now){
  return {legacyIngressBlocked:true,directIngressBlocked:true,allLegacyWritersStopped:true,outstandingWritesDrained:true,sourceSnapshotVerified:true,sourceDigest:env.EXCURSION_MIGRATION_BOOKING_DIGEST};
 }
 export async function runProductionMigration({env,actor,action,expected,now=Date.now,readProfiles=()=>readPrivateProfileSnapshot(env.LEGACY_PROFILE_SOURCE,{bulk:true}),readBookings=()=>readPrivateStandardBookingSnapshot(env.LEGACY_BOOKINGS_SOURCE,{bulk:true}),commitBookings}={}){
- if(!migrationEnabled(env)||!owner(actor,env)||!['preview','execute'].includes(action))return {status:'unavailable'};
+ if(!migrationEnabled(env)||!owner(actor,env)||!['preview','execute'].includes(action)||(action==='execute'&&env.EXCURSION_MIGRATION_EXECUTE_ENABLED!=='true'))return {status:'unavailable'};
  try{
   const profiles=await readProfiles(),bookings=await readBookings();
   if(!profiles.complete||!bookings.complete||!digest(profiles.digest)||!digest(bookings.digest))throw Error();
@@ -40,15 +41,17 @@ export function createProductionMigrationHost({origin,authenticate,execute}){
  const json=(v,status)=>Response.json(v,{status,headers:{'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff'}});
  return async(req,env)=>{
   const u=new URL(req.url);if(!migrationEnabled(env)||u.origin!==origin||u.pathname!=='/secure-admin/migration'||u.search||req.headers.get('Sec-Fetch-Site')==='cross-site')return json({error:'not found'},404);
-  if(req.method!=='POST')return json({error:'method not allowed'},405);
-  if(req.headers.get('Origin')!==origin)return json({error:'forbidden'},403);
+  if(!['GET','POST'].includes(req.method))return json({error:'method not allowed'},405);
+  if(req.method==='POST'&&req.headers.get('Origin')!==origin)return json({error:'forbidden'},403);
   const actor=await authenticate(req,env);if(!owner(actor,env))return json({error:'unauthorized'},401);
+  if(req.method==='GET')return migrationPreviewPage();
   let b;try{
    if(req.headers.get('Content-Type')?.split(';')[0].trim()!=='application/json'||!req.body)throw Error();
    const reader=req.body.getReader(),d=new TextDecoder('utf-8',{fatal:true});let n=0,s='';
    try{while(true){const {done,value}=await reader.read();if(done)break;n+=value.byteLength;if(n>1024){await reader.cancel();throw Error()}s+=d.decode(value,{stream:true})}s+=d.decode()}finally{reader.releaseLock()}
    b=JSON.parse(s);if(b?.action==='preview'?Object.keys(b).length!==1:b?.action!=='execute'||Object.keys(b).length!==3||!digest(b.profileDigest)||!digest(b.bookingDigest))throw Error();
   }catch{return json({error:'invalid request'},400)}
+  if(b.action==='execute'&&env.EXCURSION_MIGRATION_EXECUTE_ENABLED!=='true')return json({error:'not found'},404);
   const result=await execute(actor,b);return json(result,result.status==='unavailable'?404:result.status==='review_required'?409:200);
  };
 }

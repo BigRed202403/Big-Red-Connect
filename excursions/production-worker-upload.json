@@ -254,6 +254,11 @@
       "type": "plain_text",
       "name": "EXCURSION_MIGRATION_FENCE_REFERENCE",
       "text": ""
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_MIGRATION_EXECUTE_ENABLED",
+      "text": "false"
     }
   ],
   "migrations": {

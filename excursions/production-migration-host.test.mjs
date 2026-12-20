@@ -9,7 +9,7 @@ async function fixture(){
  const stored=new Map();let calls=0;
  const profileKV=kv('profile:',profiles,'riderId'),bookingKV=kv('booking:',bookings,'id');
  const p=await readPrivateProfileSnapshot(profileKV,{bulk:true}),b=await readPrivateStandardBookingSnapshot(bookingKV,{bulk:true});
- const env={EXCURSION_ENVIRONMENT:'production',EXCURSION_MIGRATION_ENABLED:'true',EXCURSION_STANDARD_MIGRATION_ENABLED:'true',EXCURSION_OWNER_EMAIL:owner.id,EXCURSION_LEGACY_BOOKINGS_FENCED:'true',EXCURSION_LEGACY_PROFILE_FENCED:'true',EXCURSION_MIGRATION_DRAINED_MS:String(now-120000),EXCURSION_MIGRATION_FENCE_REFERENCE:'verified-test-deployment',EXCURSION_MIGRATION_BOOKING_DIGEST:b.digest,EXCURSION_MIGRATION_PROFILE_DIGEST:p.digest,LEGACY_PROFILE_SOURCE:profileKV,LEGACY_BOOKINGS_SOURCE:bookingKV,RIDER_PROFILE_PRIVATE:{getByName:id=>({read:async()=>stored.get(id)??null,seed:async(_,v)=>{stored.set(id,v);return {ok:true}}})}};
+ const env={EXCURSION_ENVIRONMENT:'production',EXCURSION_MIGRATION_ENABLED:'true',EXCURSION_MIGRATION_EXECUTE_ENABLED:'true',EXCURSION_STANDARD_MIGRATION_ENABLED:'true',EXCURSION_OWNER_EMAIL:owner.id,EXCURSION_LEGACY_BOOKINGS_FENCED:'true',EXCURSION_LEGACY_PROFILE_FENCED:'true',EXCURSION_MIGRATION_DRAINED_MS:String(now-120000),EXCURSION_MIGRATION_FENCE_REFERENCE:'verified-test-deployment',EXCURSION_MIGRATION_BOOKING_DIGEST:b.digest,EXCURSION_MIGRATION_PROFILE_DIGEST:p.digest,LEGACY_PROFILE_SOURCE:profileKV,LEGACY_BOOKINGS_SOURCE:bookingKV,RIDER_PROFILE_PRIVATE:{getByName:id=>({read:async()=>stored.get(id)??null,seed:async(_,v)=>{stored.set(id,v);return {ok:true}}})}};
  const expected={profileDigest:p.digest,bookingDigest:b.digest};
  const run=(action,patch={},extra={})=>runProductionMigration({env:{...env,...patch},actor:owner,action,expected,now:()=>now,commitBookings:async(a,plan)=>{calls++;assert.equal(plan.records[0].owner,null);assert.equal(plan.records[0].record.rider.riderId,null);return {status:calls===1?'imported':'already-imported',records:1,accepted:0}},...extra});
  return {run,env,stored,calls:()=>calls};
@@ -32,4 +32,12 @@ test('duplicate phone and active ride stop migration; owner endpoint rejects for
  const host=createProductionMigrationHost({origin,authenticate:async()=>null,execute:()=>assert.fail()});
  const r=new Request(origin+'/secure-admin/migration',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({action:'preview'})});
  assert.equal((await host(r,f.env)).status,401);
+});
+
+test('owner GET preview is read-only and execute is separately disabled',async()=>{
+ const f=await fixture(),env={...f.env,EXCURSION_MIGRATION_EXECUTE_ENABLED:'false'},path=origin+'/secure-admin/migration';
+ let calls=0;const host=createProductionMigrationHost({origin,authenticate:async()=>owner,execute:async()=>{calls++;return {status:'preview'}}});
+ const page=await host(new Request(path),env);assert.equal(page.status,200);assert.match(page.headers.get('Content-Security-Policy'),/frame-ancestors 'none'/);const html=await page.text();assert.match(html,/Check migration inventory/);assert.doesNotMatch(html,/action:'execute'/);
+ const req=new Request(path,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({action:'execute',profileDigest:'a'.repeat(64),bookingDigest:'b'.repeat(64)})});
+ assert.equal((await host(req,env)).status,404);assert.equal(calls,0);assert.equal((await f.run('execute',{EXCURSION_MIGRATION_EXECUTE_ENABLED:'false'})).status,'unavailable');
 });
