@@ -1,3 +1,4 @@
+import {createProductionStaticPageLoader} from './production-static-page-loader.mjs';
 import {migrationEnabled,runProductionMigration,createProductionMigrationHost} from './production-migration-host.mjs';
 import {standardHostedEnabled,runStandardHostedPayment,createStandardHostedPaymentHost} from './production-standard-hosted-payment.mjs';
 import {standardSettlementEnabled,readStandardSettlement,settleStandardReceived,createProductionStandardSettlementHost} from './production-standard-settlement.mjs';
@@ -170,12 +171,6 @@ async function readReview(req){
  if(!b||Object.keys(b).length!==3||typeof b.riderId!=='string'||typeof b.verifiedContactPhone!=='string'||b.contactVerified!==true)throw Error();
  return b;
 }
-function staticPageLoader(env){
- return async path=>{
-  if(typeof env.RIDER_STATIC_ORIGIN!=='string'||!env.RIDER_STATIC_ORIGIN.startsWith('https://')||new URL(env.RIDER_STATIC_ORIGIN).origin!==env.RIDER_STATIC_ORIGIN||env.RIDER_STATIC_ORIGIN===env.EXCURSION_RIDER_ORIGIN)throw Error('Distinct trusted static origin required');
-  return fetch(new URL(path,env.RIDER_STATIC_ORIGIN),{redirect:'error',headers:{Accept:'text/html'}});
- };
-}
 export default {
  async fetch(req,env,ctx){
   if(!production(env))return hidden();
@@ -189,7 +184,7 @@ export default {
     return Response.json(await env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).approveExisting(actor,input),{headers:{'Cache-Control':'no-store, private'}});
    }
    if(u.pathname==='/secure-admin/migration'||(req.method==='GET'&&u.pathname==='/secure-admin/migration/'))return createProductionMigrationHost({origin,authenticate,execute:(actor,b)=>runProductionMigration({env,actor,action:b.action,expected:b,commitBookings:(a,plan)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).importLegacyStandardSnapshot(a,plan)})})(req,env);
-   const loadPage=staticPageLoader(env);
+   const loadPage=createProductionStaticPageLoader(env);
    if(['/secure-admin/command-center','/secure-admin/driver'].includes(u.pathname))return createDriverPageRelease({origin,loadPage,authenticate})(req,env);
    if(u.pathname==='/secure-admin/driver/checkout')return createStandardHostedPaymentHost({origin,role:'owner',authenticate,dispatch:(actor,command)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).runStandardHostedPayment(actor,command)})(req,env);
    if(['/secure-admin/driver/payment','/secure-admin/driver/settlement'].includes(u.pathname)){
