@@ -250,8 +250,18 @@ function enableAlertsFromHub(){
 }
 
 async function loadActiveRide(){
-  // Secure booking endpoint must be wired before release; never use legacy lookup.
-  if(window.__brcSecurePageRelease === true)return;
+  if(window.__brcSecurePageRelease === true){
+    if(!secureHubContext)return;
+    try{
+      const bookings=await secureHubContext.bookings.list();
+      const active=bookings.find(b=>["REQUESTED","ACCEPTED","ENROUTE","ARRIVED","PICKED_UP"].includes(String(b.status||"").toUpperCase()));
+      if(!active)return;
+      document.getElementById("activeRideCard").style.display="block";
+      document.getElementById("activeRideDetails").textContent=`${active.status} • ${active.pickup?.address||"Pickup"} → ${active.dropoff?.address||"Dropoff"}`;
+      document.getElementById("openMyRideBtn").href=`/rider/myride.html?id=${encodeURIComponent(active.id)}`;
+    }catch{document.getElementById("activeRideCard").style.display="block";document.getElementById("activeRideDetails").textContent="Ride status unavailable. Open My Ride to retry.";document.getElementById("openMyRideBtn").href="/rider/myride.html";}
+    return;
+  }
   const profile = getProfile();
   const riderId = profile.riderId || localStorage.getItem("riderId") || "";
   const phone = (profile.phone || localStorage.getItem("riderPhone") || "").replace(/\D/g,"");
@@ -286,8 +296,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     try{
       const {bootstrapSecureRider}=await import("/rider/secure-rider-bootstrap.mjs");
       const {createSecureRiderLogout}=await import("/rider/secure-rider-logout.mjs");
-      secureHubContext=await bootstrapSecureRider();
-      window.__brcSecureLogout=createSecureRiderLogout({session:secureHubContext.session,clearLocalState:()=>{clearRiderAuthStorage();localStorage.removeItem("riderPhone");},logoutOneSignal:onesignalLogoutSafe,navigate:()=>location.replace("/secure-rider/login")});
+      const {createSecureStandardBookingClient}=await import("/rider/secure-standard-booking-client.mjs");
+      secureHubContext={...await bootstrapSecureRider(),bookings:createSecureStandardBookingClient()};
+      window.__brcSecureLogout=createSecureRiderLogout({session:secureHubContext.session,clearLocalState:()=>{clearSecureRiderLocalState();},logoutOneSignal:onesignalLogoutSafe,navigate:()=>location.replace("/secure-rider/login")});
     }catch{document.getElementById("welcomeName").textContent="Secure session unavailable. Please sign in again.";return;}
   }
   const profile = getProfile();
@@ -321,7 +332,11 @@ document.addEventListener("DOMContentLoaded", async () => {
     document.getElementById("a2hsHelper").style.display = "block";
   }
 
-  document.getElementById("repeatLastRideBtn").addEventListener("click", () => {
+  document.getElementById("repeatLastRideBtn").addEventListener("click", async () => {
+    if(window.__brcSecurePageRelease === true){
+      try{const rows=await secureHubContext.bookings.list();const last=rows.slice().sort((a,b)=>String(b.createdAt||"").localeCompare(String(a.createdAt||"")))[0];location.href=last?"/rider/ride-request.html?repeat="+encodeURIComponent(last.id):"/rider/ride-request.html";}catch{alert("Unable to load your recent rides. Please try again.");}
+      return;
+    }
     location.href = "/rider/ride-request.html?repeat=last";
   });
 
