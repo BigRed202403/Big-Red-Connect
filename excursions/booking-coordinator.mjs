@@ -419,6 +419,18 @@ export class BookingCoordinator extends ReservationLock {
   if(c?.action!=='request'||c.input?.acknowledged!==true||!whole(now)||!whole(c.input.pickupMs)||c.input.pickupMs<=now)return {ok:false,error:'invalid request'};
   return this.executeForRider(c,actor,now);
  }
+ executeOwnerExcursionReview(c,actor,{holdMinutes,bufferMinutes}={},now=Date.now()){
+  if(actor?.role!=='owner'||!nonempty(actor.id)||!nonempty(c?.id)||!nonempty(c.commandId)||!whole(c.expectedRevision)||!['approve','decline'].includes(c.action)||!whole(now)||!whole(holdMinutes)||holdMinutes<1||holdMinutes>180||!whole(bufferMinutes)||bufferMinutes>120||(c.action==='approve'&&(c.reviewed!==true||!whole(c.repositionMinutes)||c.repositionMinutes>180)))return {ok:false,error:'invalid review'};
+  const command={id:c.id,action:c.action==='approve'?'approve':'cancel',commandId:c.commandId,expectedRevision:c.expectedRevision,input:c.action==='approve'?{holdMinutes,repositionMinutes:c.repositionMinutes,bufferMinutes}:{reason:'driver'}};
+  return this.storage.transactionSync(()=>{
+   if(this.standardRiders.isManaged(c.id))return {ok:false,error:'review unavailable'};
+   const previous=this.sql.exec('SELECT * FROM booking_commands WHERE command_id=?',c.commandId).toArray()[0];
+   if(previous)return this.commit(command,now);
+   const row=this.sql.exec('SELECT record FROM booking_state WHERE id=?',c.id).toArray()[0],old=row?JSON.parse(row.record):null;
+   if(!old||old.kind==='standard'||old.status!=='requested'||!whole(old.termsAcknowledgedMs))return {ok:false,error:'request unavailable'};
+   return this.commit(command,now);
+  });
+ }
  readOperationalBoard(actor,now=Date.now()){
   if(actor?.role!=='owner'||!nonempty(actor.id)||!whole(now))return null;
   const rows=this.sql.exec("SELECT revision,record FROM booking_state WHERE COALESCE(json_extract(record,'$.kind'),'excursion')<>'standard' AND json_extract(record,'$.status') IN ('requested','awaiting_payment','confirmed','active','awaiting_balance') ORDER BY json_extract(record,'$.pickupMs'),id LIMIT 50").toArray();
@@ -555,3 +567,4 @@ export class BookingCoordinator extends ReservationLock {
   return result;
  }
 }
+

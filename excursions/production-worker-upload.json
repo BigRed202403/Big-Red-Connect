@@ -154,6 +154,16 @@
       "name": "EXCURSION_OWNER_REVIEW_READY",
       "type": "plain_text",
       "text": "false"
+    },
+    {
+      "name": "EXCURSION_LIVE_PAYMENTS_READY",
+      "type": "plain_text",
+      "text": "false"
+    },
+    {
+      "name": "EXCURSION_HOLD_MINUTES",
+      "type": "plain_text",
+      "text": "60"
     }
   ],
   "migrations": {

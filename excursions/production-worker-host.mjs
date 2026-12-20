@@ -21,7 +21,7 @@ export function createProductionWorkerHost({origin,routeRiderAuth,loadPage,route
    if(env.EXCURSION_STANDARD_BOOKINGS_READY!=='true'||env.EXCURSION_SHARED_DISPATCH_READY!=='true'||env.EXCURSION_LEGACY_BOOKINGS_FENCED!=='true')return hidden();
    try{return await routeDriver(req,env)}catch{return unavailable()}
   }
-  if(['/secure-admin/excursions/board','/secure-admin/excursions/timing'].includes(u.pathname)&&typeof routeOperations==='function'){
+  if(['/secure-admin/excursions/board','/secure-admin/excursions/timing','/secure-admin/excursions/review'].includes(u.pathname)&&typeof routeOperations==='function'){
    if(env.EXCURSION_SHARED_DISPATCH_READY!=='true'||env.EXCURSION_OPERATIONAL_TIMING_ENABLED!=='true')return hidden();
    try{return await routeOperations(req,env)}catch{return unavailable()}
   }

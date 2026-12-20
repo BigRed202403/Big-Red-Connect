@@ -4,7 +4,7 @@ const json=(body,status)=>Response.json(body,{status,headers:{'Cache-Control':'n
 const valid=id=>typeof id==='string'&&id.trim()===id&&id.length>0&&id.length<=200;
 const enabled=env=>env?.EXCURSION_OPERATIONAL_TIMING_ENABLED==='true'&&(env.EXCURSION_ENVIRONMENT!=='production'||env.EXCURSION_SHARED_DISPATCH_READY==='true');
 const canonical=env=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY);
-export function createOperationalAdminHost({origin,authenticateOwner,readBoard=(env,actor)=>canonical(env).readOperationalBoard(actor),dispatch=dispatchOperationalTiming}={}){
+export function createOperationalAdminHost({origin,authenticateOwner,ownerReviewAvailable=false,readBoard=(env,actor)=>canonical(env).readOperationalBoard(actor),dispatch=dispatchOperationalTiming}={}){
  if(!origin?.startsWith('https://')||new URL(origin).origin!==origin||typeof authenticateOwner!=='function')throw Error('Trusted owner service required');
  const authenticate=async(request,env)=>{const a=await authenticateOwner(request,env);return a?.role==='owner'&&valid(a.id)?a:null};
  const timing=createOperationalTimingGateway({origin,path:'/secure-admin/excursions/timing',authenticate,authorize:async({actor})=>actor.role==='owner',dispatch});
@@ -17,7 +17,7 @@ export function createOperationalAdminHost({origin,authenticateOwner,readBoard=(
   try{
    const actor=await authenticate(request,env);if(!actor)return json({error:'unauthorized'},401);
    const board=await readBoard(env,actor);if(!board||!Array.isArray(board.bookings)||!Number.isSafeInteger(board.serverNowMs))throw Error();
-   return json(board,200);
+   return json({...board,...(ownerReviewAvailable?{ownerReviewEnabled:true}:{})},200);
   }catch{return json({error:'unavailable'},503)}
  };
 }

@@ -14,12 +14,13 @@ import {createStandardDriverBookingHost,createVerifiedStandardWindowResolver} fr
 import {createOwnedExcursionHost,createOperationalAdminHost} from './operational-app-host.mjs';
 import {createGeneralRiderRequestHost,dispatchGeneralRiderRequest} from './general-rider-request-host.mjs';
 import {createProductionExcursionPricing,reviewedExcursionVenues} from './production-excursion-pricing.mjs';
+import {createOwnerExcursionReviewHost} from './owner-excursion-review-host.mjs';
 import {createSecureRiderHost} from './secure-rider-host.mjs';
 import {DRIVER_LOCK_KEY} from './bookings-adapter.mjs';
 export {RiderProfileStore};
 const production=e=>e?.EXCURSION_ENVIRONMENT==='production';
 const standardReady=e=>production(e)&&e.EXCURSION_STANDARD_BOOKINGS_READY==='true'&&e.EXCURSION_SHARED_DISPATCH_READY==='true'&&e.EXCURSION_LEGACY_BOOKINGS_FENCED==='true';
-const generalReady=e=>standardReady(e)&&e.EXCURSION_GENERAL_REQUEST_ENABLED==='true'&&e.EXCURSION_OPERATIONAL_TIMING_ENABLED==='true'&&e.EXCURSION_OWNER_REVIEW_READY==='true';
+const generalReady=e=>standardReady(e)&&e.EXCURSION_GENERAL_REQUEST_ENABLED==='true'&&e.EXCURSION_OPERATIONAL_TIMING_ENABLED==='true'&&e.EXCURSION_OWNER_REVIEW_READY==='true'&&e.EXCURSION_LIVE_PAYMENTS_READY==='true';
 const hidden=()=>Response.json({error:'not found'},{status:404,headers:{'Cache-Control':'no-store, private'}});
 const fail=()=>Response.json({error:'service unavailable'},{status:503,headers:{'Cache-Control':'no-store, private'}});
 const ownerEmail=e=>typeof e?.EXCURSION_OWNER_EMAIL==='string'&&/^[^\s@]+@[^\s@]+$/.test(e.EXCURSION_OWNER_EMAIL)?e.EXCURSION_OWNER_EMAIL.toLowerCase():null;
@@ -67,6 +68,10 @@ export class ProductionBookingCoordinator extends DurableObject{
   return this.impl.importLegacyStandardSnapshot(plan)
  }
  executeGeneralRiderRequest(command,actor){if(!generalReady(this.bindings))throw Error('Excursion request unavailable');return this.impl.executeGeneralRiderRequest(command,actor)}
+ executeOwnerExcursionReview(actor,command){
+  if(!generalReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Owner review unavailable');
+  return this.impl.executeOwnerExcursionReview(command,actor,{holdMinutes:intConfig(this.bindings.EXCURSION_HOLD_MINUTES),bufferMinutes:intConfig(this.bindings.EXCURSION_STANDARD_BUFFER_MINUTES)})
+ }
  #ops(){if(!production(this.bindings)||this.bindings.EXCURSION_SHARED_DISPATCH_READY!=='true'||this.bindings.EXCURSION_OPERATIONAL_TIMING_ENABLED!=='true')throw Error('Excursion operations unavailable')}
  readOwnedExcursions(actor){this.#ops();return this.impl.readOwnedExcursions(actor)}
  readOperationalBoard(actor){this.#ops();if(!ownerMatches(actor,this.bindings))return null;return this.impl.readOperationalBoard(actor)}
@@ -145,7 +150,9 @@ export default {
     const coordinator=env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY);
     routeDriver=createStandardDriverBookingHost({origin,authenticate,coordinator,isReady:standardReady,resolveWindow:createVerifiedStandardWindowResolver({bufferMinutes:intConfig(env.EXCURSION_STANDARD_BUFFER_MINUTES)})});
    }
-   const routeOperations=createOperationalAdminHost({origin,authenticateOwner:authenticate});
+   const routeOps=createOperationalAdminHost({origin,authenticateOwner:authenticate,ownerReviewAvailable:generalReady(env)});
+   const review=createOwnerExcursionReviewHost({origin,authenticate,isReady:generalReady,dispatch:(actor,command)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).executeOwnerExcursionReview(actor,command)});
+   const routeOperations=(req,e)=>new URL(req.url).pathname==='/secure-admin/excursions/review'?review(req,e):routeOps(req,e);
    const host=createProductionWorkerHost({origin,loadPage,routeRiderAuth:r=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).fetch(r),routeDriver,routeOperations});
    return await host(req,env);
   }catch{return fail()}

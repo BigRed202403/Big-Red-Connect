@@ -492,3 +492,16 @@ test('standard reschedule atomically replaces only a confirmed dispatch slot and
  assert.equal(cmd('standard','standard_start',2,{},pickup+15*m).ok,true);
  assert.equal(cmd('standard','standard_reschedule',3,{startMs:pickup+20*m,endMs:pickup+60*m,bufferMs:5*m}).ok,false);
 });
+
+test('owner review is atomic, restricted to acknowledged requested excursions and replay safe',t=>{
+ const {lock,db}=fixture(t);const actor={role:'owner',id:'owner'},rider={role:'rider',id:'rider-test'},terms={holdMinutes:60,bufferMinutes:15};
+ for(const id of ['a','b'])assert.equal(lock.executeGeneralRiderRequest({id,action:'request',commandId:id+'-request',expectedRevision:0,input:{...request,acknowledged:true}},rider,now).ok,true);
+ const a={id:'a',action:'approve',commandId:'a-review',expectedRevision:1,reviewed:true,repositionMinutes:15};
+ assert.equal(lock.executeOwnerExcursionReview(a,rider,terms,now).ok,false);
+ const first=lock.executeOwnerExcursionReview(a,actor,terms,now);assert.equal(first.booking.status,'awaiting_payment');assert.equal(first.booking.paidCents,0);
+ assert.deepEqual(lock.executeOwnerExcursionReview(a,actor,terms,now+1),first);
+ assert.equal(lock.executeOwnerExcursionReview({...a,id:'b',commandId:'b-review'},actor,terms,now).ok,false);
+ assert.equal(lock.executeOwnerExcursionReview({id:'a',action:'decline',commandId:'decline-a',expectedRevision:2},actor,terms,now).ok,false);
+ assert.equal(lock.executeOwnerExcursionReview({id:'b',action:'decline',commandId:'decline-b',expectedRevision:1},actor,terms,now).booking.status,'cancelled');
+ assert.equal(db.prepare('SELECT count(*) AS n FROM reservations').get().n,1);
+});

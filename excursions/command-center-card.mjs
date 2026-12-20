@@ -25,7 +25,7 @@ export function createHoldAlertTracker(){
   seen.set(key,stage);return stage;
  };
 }
-export function renderExcursionCard(container,view,{nowMs=Date.now(),onCommand,enabledActions=[],operationalTiming=false}={}){
+export function renderExcursionCard(container,view,{nowMs=Date.now(),onCommand,enabledActions=[],operationalTiming=false,hideDisabledActions=false}={}){
  const model=excursionCardModel(view,nowMs,{operationalTiming}),doc=container.ownerDocument;
  const section=doc.createElement('section');section.className='brc-excursion-card';
  const heading=doc.createElement('h3');heading.textContent=model.title;section.append(heading);
@@ -37,6 +37,7 @@ export function renderExcursionCard(container,view,{nowMs=Date.now(),onCommand,e
  section.append(dl);
  const labels={arrive:'Driver arrived',no_show:'Record no-show',approve:'Approve request',confirm:'Verify payment',start:'Start excursion',extend:'Extend excursion',finish:'End excursion',settle:'Verify balance',cancel:'Cancel reservation'};
  for(const action of model.actions){
+  if(hideDisabledActions&&!enabledActions.includes(action))continue;
   const button=doc.createElement('button');button.type='button';button.textContent=labels[action];
   button.disabled=typeof onCommand!=='function'||!enabledActions.includes(action);
   button.addEventListener('click',()=>onCommand({id:model.id,expectedRevision:model.revision,action}));

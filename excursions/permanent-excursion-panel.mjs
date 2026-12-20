@@ -49,14 +49,28 @@ export function mountDriverExcursions(container,{fetcher=fetch}={}){
    const nodes=[heading];
    if(!board.bookings.length){const p=doc.createElement('p');p.textContent='No active excursion bookings.';nodes.push(p)}
    for(const view of board.bookings){
-    const card=doc.createElement('div');renderExcursionCard(card,view,{nowMs:board.serverNowMs,operationalTiming:true,enabledActions:['arrive','start','finish','no_show'],onCommand:async command=>{
+    const card=doc.createElement('div');renderExcursionCard(card,view,{nowMs:board.serverNowMs,operationalTiming:true,hideDisabledActions:board.ownerReviewEnabled===true&&view.status==='requested',enabledActions:['arrive','start','finish','no_show'],onCommand:async command=>{
      if(disposed)return;
      const buttons=Array.from(card.querySelectorAll('button'));for(const b of buttons)b.disabled=true;
      try{
       const r=await fetcher('/secure-admin/excursions/timing',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',cache:'no-store',redirect:'error',body:JSON.stringify({...command,commandId:crypto.randomUUID()})});
       if(!r.ok)throw Error();await refresh();
      }catch{const p=doc.createElement('p');p.textContent='Action could not be confirmed. Refresh status before retrying.';card.append(p)}
-    }});nodes.push(card)
+    }});
+    if(board.ownerReviewEnabled===true&&view.status==='requested'){
+     const review=doc.createElement('form'),details=doc.createElement('p');details.textContent='Pickup: '+view.itinerary.pickup+' · Drop-off: '+view.itinerary.dropoff+' · '+new Date(view.pickupMs).toLocaleString()+' · '+view.durationMinutes+' min · '+view.passengers+' passengers · Minimum '+view.minimum+' min';review.append(details);
+     const label=doc.createElement('label'),minutes=doc.createElement('input');minutes.type='number';minutes.required=true;minutes.min='0';minutes.max='180';minutes.step='1';label.textContent='Positioning time (minutes)';label.append(minutes);review.append(label);
+     const confirm=doc.createElement('label'),checked=doc.createElement('input');checked.type='checkbox';checked.required=true;confirm.append(checked,doc.createTextNode(' I reviewed the itinerary, minimum duration and fare.'));review.append(confirm);
+     const approve=doc.createElement('button'),decline=doc.createElement('button'),status=doc.createElement('p');approve.type='submit';approve.textContent='Approve and hold';decline.type='button';decline.textContent='Decline request';status.setAttribute('role','status');review.append(approve,decline,status);
+     let busy=false,commandId=null,lastAction=null;
+     async function send(action){
+      if(busy)return;busy=true;approve.disabled=decline.disabled=true;
+      if(lastAction!==action){commandId=crypto.randomUUID();lastAction=action}
+      try{const r=await fetcher('/secure-admin/excursions/review',{method:'POST',credentials:'same-origin',redirect:'error',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:view.id,expectedRevision:view.revision,action,commandId,...(action==='approve'?{reviewed:checked.checked,repositionMinutes:Number(minutes.value)}:{})})});if(!r.ok)throw Error();await refresh()}catch{status.textContent='Review could not be confirmed. Refresh before retrying.'}finally{busy=false;approve.disabled=decline.disabled=false}
+     }
+     review.addEventListener('submit',e=>{e.preventDefault();if(review.reportValidity())send('approve')});decline.addEventListener('click',()=>send('decline'));card.append(review);
+    }
+    nodes.push(card)
    }
    const refreshButton=doc.createElement('button');refreshButton.type='button';refreshButton.textContent='Refresh excursions';refreshButton.addEventListener('click',()=>refresh());nodes.push(refreshButton);
    container.replaceChildren(...nodes);
