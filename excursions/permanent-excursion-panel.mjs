@@ -49,11 +49,12 @@ export function mountDriverExcursions(container,{fetcher=fetch}={}){
    const nodes=[heading];
    if(!board.bookings.length){const p=doc.createElement('p');p.textContent='No active excursion bookings.';nodes.push(p)}
    for(const view of board.bookings){
-    const card=doc.createElement('div');renderExcursionCard(card,view,{nowMs:board.serverNowMs,operationalTiming:true,hideDisabledActions:board.ownerReviewEnabled===true&&view.status==='requested',enabledActions:['arrive','start','finish','no_show'],onCommand:async command=>{
+    const card=doc.createElement('div');renderExcursionCard(card,view,{nowMs:board.serverNowMs,operationalTiming:true,hideDisabledActions:board.ownerReviewEnabled===true&&view.status==='requested',enabledActions:['arrive','start','finish','no_show',...(board.cancellationEnabled===true&&view.status!=='requested'?['cancel']:[])],onCommand:async command=>{
      if(disposed)return;
+     if(command.action==='cancel'&&!globalThis.confirm('Cancel this reservation? Any qualifying reservation payment will be refunded to the rider.'))return;
      const buttons=Array.from(card.querySelectorAll('button'));for(const b of buttons)b.disabled=true;
      try{
-      const r=await fetcher('/secure-admin/excursions/timing',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',cache:'no-store',redirect:'error',body:JSON.stringify({...command,commandId:crypto.randomUUID()})});
+      const r=await fetcher(command.action==='cancel'?'/secure-admin/excursions/cancel':'/secure-admin/excursions/timing',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',cache:'no-store',redirect:'error',body:JSON.stringify(command.action==='cancel'?{id:command.id,expectedRevision:command.expectedRevision,commandId:crypto.randomUUID()}:{...command,commandId:crypto.randomUUID()})});
       if(!r.ok)throw Error();await refresh();
      }catch{const p=doc.createElement('p');p.textContent='Action could not be confirmed. Refresh status before retrying.';card.append(p)}
     }});
@@ -71,6 +72,14 @@ export function mountDriverExcursions(container,{fetcher=fetch}={}){
      review.addEventListener('submit',e=>{e.preventDefault();if(review.reportValidity())send('approve')});decline.addEventListener('click',()=>send('decline'));card.append(review);
     }
     nodes.push(card)
+   }
+   if(board.refundMaintenanceEnabled===true){
+    const refunds=doc.createElement('button'),status=doc.createElement('p');refunds.type='button';refunds.textContent='Process pending reservation refunds';status.setAttribute('role','status');
+    refunds.addEventListener('click',async()=>{
+     if(!globalThis.confirm('Reconcile closed reservations and submit eligible refunds to the original payment method?'))return;
+     refunds.disabled=true;
+     try{const r=await fetcher('/secure-admin/excursions/refunds',{method:'POST',credentials:'same-origin',redirect:'error',cache:'no-store'});if(!r.ok)throw Error();const result=await r.json();status.textContent='Refunds completed: '+result.completed+' · Pending: '+result.pending+' · Review required: '+result.review;}catch{status.textContent='Refund status requires review. Check Square before retrying.'}finally{refunds.disabled=false}
+    });nodes.push(refunds,status);
    }
    const refreshButton=doc.createElement('button');refreshButton.type='button';refreshButton.textContent='Refresh excursions';refreshButton.addEventListener('click',()=>refresh());nodes.push(refreshButton);
    container.replaceChildren(...nodes);
@@ -109,6 +118,15 @@ export function mountRiderExcursions(container,{fetcher=fetch,allowRequest=false
       }catch{status.textContent='Payment could not be verified. Do not pay again until confirmed.'}finally{busy=false;open.disabled=verify.disabled=false}
      }
      open.addEventListener('click',()=>payment('open'));verify.addEventListener('click',()=>payment('verify'));section.append(open,link,verify,status);
+    }
+    if(view.status==='cancelled'&&view.refundStatus==='completed'){const refund=doc.createElement('p');refund.textContent='Reservation refund completed.';section.append(refund)}
+    if(view.status==='cancelled'&&view.refundDueCents>0){const refund=doc.createElement('p');refund.textContent='Refund '+currency(view.refundDueCents)+' · '+(view.refundStatus==='completed'?'Completed':'Pending verification');section.append(refund)}
+    if(board.cancellationEnabled===true&&['requested','awaiting_payment','confirmed'].includes(view.status)){
+     const cancel=doc.createElement('button'),status=doc.createElement('p');cancel.type='button';cancel.textContent='Cancel reservation';status.setAttribute('role','status');const commandId=crypto.randomUUID();
+     cancel.addEventListener('click',async()=>{
+      if(!globalThis.confirm('Cancel this reservation? Reservation payments are refundable only when you cancel at least 24 hours before pickup.'))return;
+      cancel.disabled=true;try{const r=await fetcher('/secure-rider/excursions/cancel',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',redirect:'error',cache:'no-store',body:JSON.stringify({id:view.id,expectedRevision:view.revision,commandId})});if(!r.ok)throw Error();await refresh()}catch{status.textContent='Unable to confirm cancellation. Refresh before retrying.';cancel.disabled=false}
+     });section.append(cancel,status);
     }
     nodes.push(section);
    }

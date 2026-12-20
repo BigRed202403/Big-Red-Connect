@@ -4,7 +4,7 @@ const json=(body,status)=>Response.json(body,{status,headers:{'Cache-Control':'n
 const valid=id=>typeof id==='string'&&id.trim()===id&&id.length>0&&id.length<=200;
 const enabled=env=>env?.EXCURSION_OPERATIONAL_TIMING_ENABLED==='true'&&(env.EXCURSION_ENVIRONMENT!=='production'||env.EXCURSION_SHARED_DISPATCH_READY==='true');
 const canonical=env=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY);
-export function createOperationalAdminHost({origin,authenticateOwner,ownerReviewAvailable=false,readBoard=(env,actor)=>canonical(env).readOperationalBoard(actor),dispatch=dispatchOperationalTiming}={}){
+export function createOperationalAdminHost({origin,authenticateOwner,ownerReviewAvailable=false,cancellationAvailable=false,refundMaintenanceAvailable=false,readBoard=(env,actor)=>canonical(env).readOperationalBoard(actor),dispatch=dispatchOperationalTiming}={}){
  if(!origin?.startsWith('https://')||new URL(origin).origin!==origin||typeof authenticateOwner!=='function')throw Error('Trusted owner service required');
  const authenticate=async(request,env)=>{const a=await authenticateOwner(request,env);return a?.role==='owner'&&valid(a.id)?a:null};
  const timing=createOperationalTimingGateway({origin,path:'/secure-admin/excursions/timing',authenticate,authorize:async({actor})=>actor.role==='owner',dispatch});
@@ -17,11 +17,11 @@ export function createOperationalAdminHost({origin,authenticateOwner,ownerReview
   try{
    const actor=await authenticate(request,env);if(!actor)return json({error:'unauthorized'},401);
    const board=await readBoard(env,actor);if(!board||!Array.isArray(board.bookings)||!Number.isSafeInteger(board.serverNowMs))throw Error();
-   return json({...board,...(ownerReviewAvailable?{ownerReviewEnabled:true}:{})},200);
+   return json({...board,...(ownerReviewAvailable?{ownerReviewEnabled:true}:{}),...(cancellationAvailable?{cancellationEnabled:true}:{}),...(refundMaintenanceAvailable?{refundMaintenanceEnabled:true}:{})},200);
   }catch{return json({error:'unavailable'},503)}
  };
 }
-export function createOwnedExcursionHost({origin,sessions,requestAvailable=false,paymentAvailable=false,venues,readOwned=(env,actor)=>canonical(env).readOwnedExcursions(actor)}={}){
+export function createOwnedExcursionHost({origin,sessions,requestAvailable=false,paymentAvailable=false,cancellationAvailable=false,venues,readOwned=(env,actor)=>canonical(env).readOwnedExcursions(actor)}={}){
  if(!origin?.startsWith('https://')||new URL(origin).origin!==origin||typeof sessions?.authenticate!=='function')throw Error('Guarded rider session required');
  return async(request,env)=>{
   const u=new URL(request.url);
@@ -29,6 +29,6 @@ export function createOwnedExcursionHost({origin,sessions,requestAvailable=false
   if(request.method!=='GET')return json({error:'method not allowed'},405);
   let actor;try{actor=await sessions.authenticate(request)}catch{return json({error:'unauthorized'},401)}
   if(actor?.role!=='rider'||!valid(actor.id))return json({error:'unauthorized'},401);
-  try{const board=await readOwned(env,{role:'rider',id:actor.id});if(!board||!Array.isArray(board.bookings)||!Number.isSafeInteger(board.serverNowMs))throw Error();return json({...board,requestsEnabled:requestAvailable===true&&env.EXCURSION_GENERAL_REQUEST_ENABLED==='true',...(paymentAvailable?{paymentsEnabled:true}:{}),...(requestAvailable&&Array.isArray(venues)?{venues:venues.map(v=>({id:v.id,label:v.label}))}:{})},200)}catch{return json({error:'unavailable'},503)}
+  try{const board=await readOwned(env,{role:'rider',id:actor.id});if(!board||!Array.isArray(board.bookings)||!Number.isSafeInteger(board.serverNowMs))throw Error();return json({...board,requestsEnabled:requestAvailable===true&&env.EXCURSION_GENERAL_REQUEST_ENABLED==='true',...(paymentAvailable?{paymentsEnabled:true}:{}),...(cancellationAvailable?{cancellationEnabled:true}:{}),...(requestAvailable&&Array.isArray(venues)?{venues:venues.map(v=>({id:v.id,label:v.label}))}:{})},200)}catch{return json({error:'unavailable'},503)}
  };
 }

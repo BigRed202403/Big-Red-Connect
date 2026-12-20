@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {BookingCoordinator} from './booking-coordinator.mjs';
 import {runOwnedHostedPayment} from './production-hosted-payment.mjs';
+import {runLiveRefundQueue} from './production-refunds.mjs';
+import {runLiveCheckoutMaintenance} from './production-checkout-maintenance.mjs';
 const m=60000,pickup=1000*m,now=pickup-120*m;
 const request={pickupMs:pickup,durationMinutes:120,passengers:4,itinerary:{type:'destination',pickup:'A',dropoff:'B',description:'Tour'}};
 const approval={repositionMinutes:15,bufferMinutes:15};
@@ -538,4 +540,26 @@ test('production owned hosted checkout composes durable reservation and balance 
  assert.equal((await run('balance','open')).status,'created');assert.equal(creates,2);
  assert.equal((await run('balance','verify')).status,'paid_in_full');
  const context=lock.readOwnedContext(bookingId,actor);assert.equal(context.booking.status,'completed');assert.equal(context.booking.finalFare.balanceCents,0);
+});
+test('rider cancellation is ownership-bound and replay safe; owner may cancel independently',t=>{
+ const {lock}=fixture(t),owner={role:'owner',id:'owner'},rider={role:'rider',id:'rider-a'},other={role:'rider',id:'rider-b'};
+ for(const id of ['a','b'])assert.equal(lock.executeGeneralRiderRequest({id,action:'request',commandId:id+'-request',expectedRevision:0,input:{...request,acknowledged:true}},rider,now).ok,true);
+ const command={id:'a',commandId:'a-cancel',expectedRevision:1};
+ assert.equal(lock.executeExcursionCancellation(command,other,now).ok,false);
+ const result=lock.executeExcursionCancellation(command,rider,now);assert.equal(result.booking.status,'cancelled');assert.equal(result.booking.cancelReason,'rider');assert.deepEqual(lock.executeExcursionCancellation(command,rider,now+1),result);
+ assert.equal(lock.executeExcursionCancellation({id:'b',commandId:'b-cancel',expectedRevision:1},owner,now).booking.cancelReason,'driver');
+});
+test('production cancellation creates the policy refund obligation, verified refund is applied once',async t=>{
+ const env={EXCURSION_ENVIRONMENT:'production',EXCURSION_LIVE_PAYMENT_ENABLED:'true',EXCURSION_LIVE_PAYMENTS_READY:'true',EXCURSION_LIVE_REFUNDS_ENABLED:'true',EXCURSION_SHARED_DISPATCH_READY:'true',EXCURSION_OWNER_EMAIL:'owner@example.test'};
+ const {lock}=fixture(t,env),actor={role:'rider',id:'rider-a'},owner={role:'owner',id:'owner@example.test'},bookingId='excursion-refund';
+ assert.equal(lock.executeGeneralRiderRequest({id:bookingId,action:'request',commandId:'request-refund',expectedRevision:0,input:{...request,pickupMs:pickup+2*86400000,acknowledged:true}},actor,now).ok,true);
+ assert.equal(lock.executeOwnerExcursionReview({id:bookingId,action:'approve',commandId:'review-refund',expectedRevision:1,reviewed:true,repositionMinutes:15},owner,{holdMinutes:60,bufferMinutes:15},now).ok,true);
+ const checkout={linkId:'link',orderId:'order',locationId:'location',url:'https://square.link/u/test'};
+ const squareFactory=()=>({createReservationLink:async()=>checkout,inspectReservation:async()=>({status:'paid',payment:{reference:'payment',...checkout,amountCents:6000,method:'square',verified:true}})});
+ const run=action=>runOwnedHostedPayment({env,coordinator:lock,actor,bookingId,purpose:'reservation',action,now:()=>now,squareFactory});
+ assert.equal((await run('open')).status,'created');assert.equal((await run('verify')).status,'confirmed');
+ const cancel=lock.executeExcursionCancellation({id:bookingId,commandId:'cancel-refund',expectedRevision:3},actor,now);assert.equal(cancel.booking.refundDueCents,6000);
+ let refunds=0;const drain=()=>runLiveRefundQueue({env,coordinator:lock,actor:owner,squareFactory:()=>({refundReservation:async intent=>{refunds++;assert.equal(intent.paymentId,'payment');assert.equal(intent.amountCents,6000);return {reference:'refund',paymentId:'payment',amountCents:6000,status:'COMPLETED',verified:true}}})});
+ assert.deepEqual(await drain(),{completed:1,pending:0,review:0});assert.deepEqual(await drain(),{completed:0,pending:0,review:0});assert.equal(refunds,1);assert.equal(lock.readOwnedContext(bookingId,actor).booking.refundStatus,'completed');
+ assert.deepEqual(await runLiveCheckoutMaintenance({env,coordinator:lock,actor:owner,now:()=>now,squareFactory:()=>({inspectReservation:()=>assert.fail()})}),{closed:0,refundPending:0,review:0});
 });

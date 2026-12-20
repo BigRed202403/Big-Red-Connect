@@ -8,12 +8,17 @@ function fixture(t,patch={}){
 test('production runtime template defaults deny, binds only new private SQLite classes, and has zero route budget',async t=>{
  const mf=fixture(t);
  const vars=Object.fromEntries(meta.bindings.filter(b=>b.type==='plain_text').map(b=>[b.name,b.text]));
+ for(const gate of ['EXCURSION_GENERAL_REQUEST_ENABLED','EXCURSION_OWNER_REVIEW_READY','EXCURSION_LIVE_PAYMENTS_READY','EXCURSION_LIVE_PAYMENT_ENABLED','EXCURSION_LIVE_REFUNDS_ENABLED','EXCURSION_STANDARD_MIGRATION_ENABLED'])assert.equal(vars[gate],'false');
  assert.equal(vars.EXCURSION_ROUTE_DAILY_CAP,'0');assert.equal(vars.EXCURSION_ROUTE_RIDER_DAILY_CAP,'0');
  assert.equal(meta.bindings.some(b=>b.script_name||b.namespace_id||b.type==='secret_text'),false);
- for(const path of ['/secure-rider/login','/secure-rider/profile','/secure-rider/bookings','/secure-rider/excursions','/secure-admin/standard-bookings','/secure-admin/excursions/board','/webhooks/quo/inbound-verification','/finance','/owned-rider-payment'])assert.equal((await mf.dispatchFetch(origin+path)).status,404);
+ for(const path of ['/secure-rider/login','/secure-rider/profile','/secure-rider/bookings','/secure-rider/excursions','/secure-rider/excursions/quote','/secure-rider/excursions/request','/secure-rider/excursions/payment','/secure-admin/excursions/review','/secure-admin/excursions/cancel','/secure-admin/excursions/refunds','/secure-rider/excursions/cancel','/secure-admin/standard-bookings','/secure-admin/excursions/board','/webhooks/quo/inbound-verification','/finance','/owned-rider-payment'])assert.equal((await mf.dispatchFetch(origin+path)).status,404);
  const lock=(await mf.getDurableObjectNamespace('RESERVATION_LOCK')).getByName('BIG_RED');
  assert.equal((await lock.fetch('https://private.invalid/finance')).status,404);
  await assert.rejects(async()=>lock.readOwnedStandard('rider-a','id'));
+ await assert.rejects(async()=>lock.executeOwnerExcursionReview({role:'owner',id:'forged'},{}));
+ await assert.rejects(async()=>lock.importLegacyStandardSnapshot({role:'owner',id:'forged'},{}));
+ await assert.rejects(async()=>lock.runRefundMaintenance({role:'owner',id:'forged'}));
+ assert.deepEqual(await lock.runOwnedHostedPayment({role:'rider',id:'rider-a'},{bookingId:'id',purpose:'reservation',action:'open'}),{status:'unavailable'});
 });
 test('production runtime never releases rider page if prerequisites missing',async t=>{
  const mf=fixture(t,{EXCURSION_RIDER_PAGES_READY:'true'});

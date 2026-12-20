@@ -442,6 +442,17 @@ export class BookingCoordinator extends ReservationLock {
    return this.commit(command,now);
   });
  }
+ // Cancellation uses the authenticated actor and canonical clock; no client refund amount.
+ executeExcursionCancellation(c,actor,now=Date.now()){
+  if(!['rider','owner'].includes(actor?.role)||!nonempty(actor.id)||!nonempty(c?.id)||!nonempty(c.commandId)||!whole(c.expectedRevision)||!whole(now))return {ok:false,error:'invalid cancellation'};
+  const command={id:c.id,action:'cancel',commandId:c.commandId,expectedRevision:c.expectedRevision,input:{reason:actor.role==='rider'?'rider':'driver'}};
+  return this.storage.transactionSync(()=>{
+   if(this.standardRiders.isManaged(c.id)||(actor.role==='rider'&&!this.readOwnedContext(c.id,actor)))return {ok:false,error:'booking unavailable'};
+   const row=this.sql.exec('SELECT record FROM booking_state WHERE id=?',c.id).toArray()[0],old=row?JSON.parse(row.record):null;
+   if(!old||old.kind==='standard')return {ok:false,error:'booking unavailable'};
+   return this.commit(command,now);
+  });
+ }
  readOperationalBoard(actor,now=Date.now()){
   if(actor?.role!=='owner'||!nonempty(actor.id)||!whole(now))return null;
   const rows=this.sql.exec("SELECT revision,record FROM booking_state WHERE COALESCE(json_extract(record,'$.kind'),'excursion')<>'standard' AND json_extract(record,'$.status') IN ('requested','awaiting_payment','confirmed','active','awaiting_balance') ORDER BY json_extract(record,'$.pickupMs'),id LIMIT 50").toArray();
@@ -578,5 +589,6 @@ export class BookingCoordinator extends ReservationLock {
   return result;
  }
 }
+
 
 
