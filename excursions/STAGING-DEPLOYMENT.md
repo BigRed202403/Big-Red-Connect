@@ -241,3 +241,5 @@ Quo connector independently confirmed correctly formatted fresh verification tex
 
 ### Approved excursion pricing lock — 2026-12-19
 Owner-approved pickup-distance-only policy now enforced in the excursion-specific pricing adapter; removes alternative route-waiver mode, defaults only to the approved rule, rejects unverified distance/route facts and preserves independent server-classified high-demand windows. Exact >10 and >15 mile thresholds and long-itinerary non-waiver covered by three focused passing tests. This does not change standard-ride pricing or deploy/activate production. Trusted route service and shared dispatch cutover are still required at the production mount.
+
+CI 50557958676 succeeded for 331660e8df44f59baaf7f8a18576145b67bda58f: 373 unit and eight runtime tests, 381/381 total, zero failures or skips. Production remains unchanged.
