@@ -34,7 +34,7 @@ export async function seedVerifiedProfiles({snapshot,expectedDigest,namespace}){
  for(const p of snapshot.records){
   const stub=namespace.getByName(p.riderId),current=await stub.read(p.riderId);
   if(current!==null){if(JSON.stringify(stable(JSON.parse(JSON.stringify(current))))!==JSON.stringify(stable(p)))throw Error('Profile migration collision');already++;continue}
-  const result=await stub.seed(p.riderId,p);if(result?.ok!==true)throw Error('Profile seed unconfirmed');inserted++;
+  const result=await stub.seed(p.riderId,p);if(result?.ok!==true)throw Error('Profile seed unconfirmed');const verified=await stub.read(p.riderId);if(verified===null||JSON.stringify(stable(verified))!==JSON.stringify(stable(p)))throw Error('Profile seed readback mismatch');inserted++;
  }
  return {inserted,already,total:inserted+already};
 }

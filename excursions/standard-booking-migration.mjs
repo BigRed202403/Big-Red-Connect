@@ -44,20 +44,36 @@ export async function prepareStandardBookingMigration({readEvidence,readSnapshot
   if(snap?.complete!==true||!Array.isArray(snap.records)||snap.records.length>5000||snap.digest!==evidence.sourceDigest||await standardSnapshotDigest(snap.records)!==snap.digest)return notReady('snapshot not verified');
   const dispatch=await planStandardDispatchCutover({snapshot:snap.records,complete:true,mutationsFenced:true,resolveWindow,now});
   if(!dispatch.ready)return notReady(dispatch.reason);
-  const records=[];let unassignedClosed=0;
-  for(const b of snap.records){
-   const status=String(b.status).toUpperCase();
-   const decision=await resolveReviewedOwner(b);
-   const owner=decision?.attested===true&&validOwner(decision.riderId)?decision.riderId:null;
-   if(!owner&&active.has(status))return notReady('active booking ownership needs owner review');
-   if(!owner)unassignedClosed++;
-   const record={...b,status,rider:{...(b.rider||{}),riderId:owner}};
-   const digest=await hash(JSON.stringify(stable(record)));
-   records.push({id:b.id,owner,digest,record});
-  }
+  const plan=await buildLegacyPlan(snap,dispatch.commands,resolveReviewedOwner);
   const final=await readEvidence();
   if(!fenced(final)||final.sourceDigest!==snap.digest)return notReady('cutover evidence changed');
-  const planDigest=await hash(JSON.stringify(stable({records:records.map(r=>({id:r.id,owner:r.owner,digest:r.digest})).sort((a,b)=>a.id.localeCompare(b.id)),commands:dispatch.commands.slice().sort((a,b)=>a.id.localeCompare(b.id))})));
-  return {ready:true,sourceDigest:snap.digest,planDigest,records,commands:dispatch.commands,counts:{records:records.length,accepted:dispatch.commands.length,unassignedClosed}};
+  return plan;
  }catch{return notReady('snapshot preparation unavailable')}
+}
+
+// Pure transformation shared by the unfenced, read-only rehearsal and the
+// actual fenced migration. Rehearsal cannot return a committable plan.
+async function buildLegacyPlan(snap,commands,resolveReviewedOwner){
+ const records=[];let unassignedClosed=0;
+ for(const b of snap.records){
+  const status=String(b.status).toUpperCase();
+  const decision=await resolveReviewedOwner(b);
+  const owner=decision?.attested===true&&validOwner(decision.riderId)?decision.riderId:null;
+  if(!owner&&active.has(status))return {ready:false,reason:'active booking ownership needs owner review'};
+  if(!owner)unassignedClosed++;
+  const record={...b,status,rider:{...(b.rider||{}),riderId:owner}};
+  const digest=await hash(JSON.stringify(stable(record)));
+  records.push({id:b.id,owner,digest,record});
+ }
+ const planDigest=await hash(JSON.stringify(stable({records:records.map(r=>({id:r.id,owner:r.owner,digest:r.digest})).sort((a,b)=>a.id.localeCompare(b.id)),commands:commands.slice().sort((a,b)=>a.id.localeCompare(b.id))})));
+ return {ready:true,sourceDigest:snap.digest,planDigest,records,commands,counts:{records:records.length,accepted:commands.length,unassignedClosed}};
+}
+export async function previewClosedLegacyPlan(snap,validate){
+ try{
+  if(snap?.complete!==true||!Array.isArray(snap.records)||snap.records.length>5000||!validHash(snap.digest)||await standardSnapshotDigest(snap.records)!==snap.digest||snap.records.some(b=>!['COMPLETED','CANCELLED','DECLINED'].includes(String(b.status).toUpperCase())))return {status:'review_required'};
+  const plan=await buildLegacyPlan(snap,[],async()=>null);
+  if(!plan.ready||typeof validate!=='function')return {status:'review_required'};
+  validate(plan);
+  return {status:'rehearsed',records:plan.counts.records,driverOnlyHistory:plan.counts.unassignedClosed,planDigest:plan.planDigest};
+ }catch{return {status:'review_required'}}
 }

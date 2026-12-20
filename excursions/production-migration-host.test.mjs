@@ -56,3 +56,12 @@ test('cross-site mobile navigation permits only authenticated read-only page acc
  }
  assert.equal(calls,0);
 });
+
+test('unfenced rehearsal validates actual conversion but cannot seed or commit',async()=>{
+ const f=await fixture();const r=await f.run('rehearse',{EXCURSION_LEGACY_BOOKINGS_FENCED:'false',EXCURSION_LEGACY_PROFILE_FENCED:'false',EXCURSION_MIGRATION_EXECUTE_ENABLED:'false'});
+ assert.equal(r.status,'rehearsed');assert.equal(r.records,1);assert.equal(r.driverOnlyHistory,1);assert.equal(r.profiles,1);assert.equal(f.stored.size,0);assert.equal(f.calls(),0);assert.doesNotMatch(JSON.stringify(r),/4055550100|rider-a|private/);
+ const active=await readPrivateStandardBookingSnapshot(kv('booking:',[{id:'pending',status:'REQUESTED'}],'id'));assert.equal((await f.run('rehearse',{}, {readBookings:async()=>active})).status,'review_required');
+ const host=createProductionMigrationHost({origin,authenticate:async()=>owner,execute:(actor,b)=>f.run(b.action,{EXCURSION_MIGRATION_EXECUTE_ENABLED:'false'})});
+ const req=new Request(origin+'/secure-admin/migration',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({action:'rehearse'})});
+ assert.equal((await host(req,f.env)).status,200);assert.equal(f.stored.size,0);
+});

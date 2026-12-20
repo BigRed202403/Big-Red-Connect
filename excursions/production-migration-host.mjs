@@ -1,7 +1,8 @@
 import {checkProductionConnections,mapsSmokeEnabled} from './production-connection-check.mjs';
 import {migrationPreviewPage} from './production-migration-preview.mjs';
 import {readPrivateProfileSnapshot,seedVerifiedProfiles} from './private-profile-migration.mjs';
-import {readPrivateStandardBookingSnapshot,prepareStandardBookingMigration} from './standard-booking-migration.mjs';
+import {readPrivateStandardBookingSnapshot,prepareStandardBookingMigration,previewClosedLegacyPlan} from './standard-booking-migration.mjs';
+import {validateLegacySnapshotPlan} from './standard-rider-booking-store.mjs';
 const digest=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const owner=(a,e)=>a?.role==='owner'&&typeof e.EXCURSION_OWNER_EMAIL==='string'&&a.id===e.EXCURSION_OWNER_EMAIL.toLowerCase();
 const closed=new Set(['COMPLETED','CANCELLED','DECLINED']);
@@ -15,13 +16,14 @@ function evidence(env,now){
  return {legacyIngressBlocked:true,directIngressBlocked:true,allLegacyWritersStopped:true,outstandingWritesDrained:true,sourceSnapshotVerified:true,sourceDigest:env.EXCURSION_MIGRATION_BOOKING_DIGEST};
 }
 export async function runProductionMigration({env,actor,action,expected,now=Date.now,readProfiles=()=>readPrivateProfileSnapshot(env.LEGACY_PROFILE_SOURCE,{bulk:true}),readBookings=()=>readPrivateStandardBookingSnapshot(env.LEGACY_BOOKINGS_SOURCE,{bulk:true}),commitBookings}={}){
- if(!migrationEnabled(env)||!owner(actor,env)||!['preview','execute'].includes(action)||(action==='execute'&&env.EXCURSION_MIGRATION_EXECUTE_ENABLED!=='true'))return {status:'unavailable'};
+ if(!migrationEnabled(env)||!owner(actor,env)||!['preview','rehearse','execute'].includes(action)||(action==='execute'&&env.EXCURSION_MIGRATION_EXECUTE_ENABLED!=='true'))return {status:'unavailable'};
  try{
   const profiles=await readProfiles(),bookings=await readBookings();
   if(!profiles.complete||!bookings.complete||!digest(profiles.digest)||!digest(bookings.digest))throw Error();
   const active=bookings.records.filter(b=>!closed.has(String(b.status).toUpperCase())).length;
   const summary={profiles:profiles.records.length,bookings:bookings.records.length,active,profileDigest:profiles.digest,bookingDigest:bookings.digest};
   if(action==='preview')return {status:'preview',...summary};
+  if(action==='rehearse'){const plan=await previewClosedLegacyPlan(bookings,validateLegacySnapshotPlan);if(plan.status!=='rehearsed')return {status:'review_required'};return {...plan,...summary};}
   evidence(env,now());
   if(active||expected?.profileDigest!==profiles.digest||expected?.bookingDigest!==bookings.digest||profiles.digest!==env.EXCURSION_MIGRATION_PROFILE_DIGEST||bookings.digest!==env.EXCURSION_MIGRATION_BOOKING_DIGEST) return {status:'review_required'};
   // Historical records remain owner-only until separately reviewed. Do not
@@ -52,7 +54,7 @@ export function createProductionMigrationHost({origin,authenticate,execute,check
    if(req.headers.get('Content-Type')?.split(';')[0].trim()!=='application/json'||!req.body)throw Error();
    const reader=req.body.getReader(),d=new TextDecoder('utf-8',{fatal:true});let n=0,s='';
    try{while(true){const {done,value}=await reader.read();if(done)break;n+=value.byteLength;if(n>1024){await reader.cancel();throw Error()}s+=d.decode(value,{stream:true})}s+=d.decode()}finally{reader.releaseLock()}
-   b=JSON.parse(s);if(['preview','connections','maps_smoke'].includes(b?.action)?Object.keys(b).length!==1:b?.action!=='execute'||Object.keys(b).length!==3||!digest(b.profileDigest)||!digest(b.bookingDigest))throw Error();
+   b=JSON.parse(s);if(['preview','rehearse','connections','maps_smoke'].includes(b?.action)?Object.keys(b).length!==1:b?.action!=='execute'||Object.keys(b).length!==3||!digest(b.profileDigest)||!digest(b.bookingDigest))throw Error();
   }catch{return json({error:'invalid request'},400)}
   if(b.action==='maps_smoke'){if(!mapsSmokeEnabled(env)||typeof runMapsSmoke!=='function')return json({error:'not found'},404);return json(await runMapsSmoke(actor),200);}
   if(b.action==='connections'){const result=await checkConnections(env);return json(result,result.status==='unavailable'?404:200);}
