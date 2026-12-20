@@ -61,6 +61,22 @@ export class StandardRiderBookingStore{
    return {status:'requested',id:booking.id};
   });
  }
+ // Owner-assisted requests are driver-only until a phone has a reviewed
+ // canonical rider association. No phone-based implicit claim is permitted.
+ findManual(actor,bookingId,draftHash){
+  if(!operator(actor)||actor.role!=='owner'||!id(bookingId)||!hash(draftHash))throw Error('Invalid manual request');
+  const row=this.#row(bookingId);if(!row)return null;
+  return row.request_key==='manual:'+bookingId&&row.draft_hash===draftHash?{status:'requested',id:row.id}:{status:'conflict'};
+ }
+ createManual(actor,owner,draftHash,booking){
+  if(!operator(actor)||actor.role!=='owner'||!(owner===null||ownerId(owner))||!id(booking?.id)||!hash(draftHash)||booking.rider?.riderId!==owner||booking.status!=='REQUESTED'||!['RESERVATION','ASAP'].includes(booking.type)||booking.source!=='MANUAL'||JSON.stringify(booking).length>32768)throw Error('Invalid owner-assisted booking');
+  return this.storage.transactionSync(()=>{
+   const existing=this.findManual(actor,booking.id,draftHash);if(existing)return existing;
+   if(this.sql.exec('SELECT id FROM booking_state WHERE id=?',booking.id).toArray()[0])return {status:'conflict'};
+   this.sql.exec('INSERT INTO standard_rider_records VALUES (?,?,?,?,?,?)',booking.id,owner||'unassigned','manual:'+booking.id,draftHash,1,JSON.stringify(booking));
+   return {status:'requested',id:booking.id};
+  });
+ }
  readOwned(owner,bookingId){
   if(!ownerId(owner)||!id(bookingId))return null;
   const row=this.#row(bookingId);return row?.rider_id===owner?JSON.parse(row.record):null;

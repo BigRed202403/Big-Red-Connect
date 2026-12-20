@@ -72,3 +72,11 @@ test('driver status progression and pickup cancellation protection',async t=>{
  assert.equal((await change('COMPLETED',5,pickup+20*min)).status,'updated');
  assert.equal(lock.readDriverStandard(driver,id).booking.status,'COMPLETED');
 });
+test('owner manual booking is durable and private until verified canonical ownership',async t=>{
+ const {lock}=fixture(t),draftHash='a'.repeat(64),booking={id:'BR-manual-example',type:'ASAP',source:'MANUAL',status:'REQUESTED',createdAt:new Date(now).toISOString(),updatedAt:new Date(now).toISOString(),rider:{riderId:null,name:'Example',phone:'4055550100'},metrics:{minutes:20},metadata:{verifiedPositioningMinutes:10}};
+ assert.deepEqual(lock.createManualStandard(driver,null,draftHash,booking),{status:'requested',id:booking.id});
+ assert.deepEqual(lock.createManualStandard(driver,null,draftHash,booking),{status:'requested',id:booking.id});
+ assert.deepEqual(lock.createManualStandard(driver,null,'b'.repeat(64),booking),{status:'conflict'});
+ assert.equal(lock.readOwnedStandard(owner,booking.id),null);assert.equal(lock.readDriverStandard(driver,booking.id).booking.rider.riderId,null);
+ const known={...booking,id:'BR-manual-reviewed',rider:{...booking.rider,riderId:owner}};assert.equal(lock.createManualStandard(driver,owner,draftHash,known).status,'requested');assert.equal(lock.readOwnedStandard(owner,known.id).id,known.id);
+});

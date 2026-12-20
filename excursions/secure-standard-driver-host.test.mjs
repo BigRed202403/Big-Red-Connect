@@ -32,3 +32,8 @@ test('drop-off planning derives pickup time and fails if pickup has passed',asyn
  await assert.rejects(resolve({booking:{...booking,metadata:{planBy:'pickup'}},now}));
  await assert.rejects(resolve({booking,now:now+61*m}));
 });
+test('owner-assisted immediate ride reserves positioning and passenger time from authoritative now',async()=>{
+ const resolve=createVerifiedStandardWindowResolver({bufferMinutes:5});
+ assert.deepEqual(await resolve({booking:{...booking,type:'ASAP',source:'MANUAL',scheduledFor:null},now}),{startMs:now,endMs:now+35*m,bufferMs:5*m});
+ await assert.rejects(resolve({booking:{...booking,type:'ASAP',source:'RIDE_REQUEST'},now}));
+});

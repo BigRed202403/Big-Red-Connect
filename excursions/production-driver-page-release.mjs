@@ -1,0 +1,22 @@
+// Protected Command Center release. Never attach this route until the manual
+// and fallback driver flows have passed their own production acceptance.
+export function productionDriverPageReady(e){
+ return e?.EXCURSION_ENVIRONMENT==='production'&&['EXCURSION_ADMIN_ENABLED','EXCURSION_SHARED_DISPATCH_READY','EXCURSION_STANDARD_BOOKINGS_READY','EXCURSION_LEGACY_BOOKINGS_FENCED','EXCURSION_STANDARD_DRIVER_READY','EXCURSION_STANDARD_MANUAL_READY','EXCURSION_STANDARD_FALLBACK_READY','EXCURSION_TRANSACTIONAL_PROFILE_READY','EXCURSION_LEGACY_PROFILE_FENCED','EXCURSION_PRODUCTION_RIDER_AUTH_ENABLED','EXCURSION_REVIEWED_IDENTITY_READY','EXCURSION_QUO_INBOUND_ENABLED'].every(k=>e[k]==='true');
+}
+const hidden=()=>new Response('Not found',{status:404,headers:{'Cache-Control':'no-store, private'}});
+export function createDriverPageRelease({origin,loadPage,authenticate}={}){
+ if(!origin?.startsWith('https://')||new URL(origin).origin!==origin||typeof loadPage!=='function'||typeof authenticate!=='function')throw Error('Trusted driver page required');
+ return async(req,env)=>{
+  const u=new URL(req.url);
+  if(!productionDriverPageReady(env)||u.origin!==origin||u.pathname!=='/secure-admin/command-center'||u.search||req.method!=='GET')return hidden();
+  try{
+   const actor=await authenticate(req,env);if(actor?.role!=='owner'||!actor.id)return hidden();
+   const res=await loadPage('/command-center.html');if(!res?.ok||!res.headers.get('Content-Type')?.includes('text/html'))throw Error();
+   const html=await res.text(),head=/<head(?:\s[^>]*)?>/i.exec(html);
+   if(!head||!html.includes('window.__brcSecureDriverRelease===true')||html.includes('window.__brcSecureDriverRelease = true;'))throw Error('Verified Command Center source required');
+   const marker='<script>window.__brcSecureDriverRelease = true;</script>',next=html.slice(0,head.index+head[0].length)+marker+html.slice(head.index+head[0].length);
+   const h=new Headers(res.headers);for(const k of ['Content-Length','Content-Encoding','Age','ETag','Last-Modified'])h.delete(k);h.set('Cache-Control','no-store, private');h.set('X-Content-Type-Options','nosniff');
+   return new Response(next,{headers:h});
+  }catch{return new Response('Secure dispatch unavailable. Do not use a legacy write route.',{status:503,headers:{'Cache-Control':'no-store, private'}})}
+ };
+}

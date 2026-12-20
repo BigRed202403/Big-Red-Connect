@@ -1,0 +1,70 @@
+// Owner-assisted standard ride creation. Canonical price and location come
+// from private server adapters, and an unreviewed phone never claims a profile.
+import {normalizeRiderPhone} from './verified-phone-login.mjs';
+import {manualStandardQuote} from './manual-standard-pricing.mjs';
+const budgetOwner='rider-admin-manual';
+const id=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(v);
+const exact=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+const str=(v,n,min=1)=>typeof v==='string'&&v.trim()===v&&v.length>=min&&v.length<=n;
+const whole=n=>Number.isSafeInteger(n)&&n>=0;
+const hash=async v=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(v)))),b=>b.toString(16).padStart(2,'0')).join('');
+const point=address=>({address,name:null,placeId:null,lat:null,lng:null});
+const draftKeys=['phone','name','pickup','dropoff','stops','scheduledFor','passengers','notes','airport','tracking'];
+function validDraft(d,now,quoteOnly=false){
+ return exact(d,draftKeys)&&(quoteOnly&&d.phone===''||!!normalizeRiderPhone(d.phone))&&str(d.name,120,0)&&str(d.pickup,400)&&str(d.dropoff,400)&&Array.isArray(d.stops)&&d.stops.length<=3&&d.stops.every(s=>str(s,400))&&
+ (d.scheduledFor===null||(typeof d.scheduledFor==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(d.scheduledFor)&&Date.parse(d.scheduledFor)>now))&&Number.isSafeInteger(d.passengers)&&d.passengers>=1&&d.passengers<=6&&str(d.notes,500,0)&&['auto','yes','no'].includes(d.airport)&&typeof d.tracking==='boolean';
+}
+const projection=q=>Object.fromEntries(['estimateCents','travelFeeCents','miles','minutes','extendedTrip','origin'].map(k=>[k,q[k]]));
+export function createManualStandardBookingService({coordinator,resolveRoute,resolveReviewedRider,clock=Date.now}={}){
+ if(!coordinator||typeof resolveRoute!=='function'||typeof resolveReviewedRider!=='function'||typeof clock!=='function')throw Error('Trusted manual dispatch required');
+ async function quote(d){
+  const key=await hash(['manual-quote-v1',d.pickup,d.dropoff,d.stops,d.scheduledFor,d.airport,d.tracking]);
+  const entry=await coordinator.beginStandardQuote(budgetOwner,key);
+  if(entry?.state==='ready')return entry.quote;
+  if(entry?.state!=='new')throw Error('Quote processing; retry shortly');
+  const route=await resolveRoute({pickup:point(d.pickup),dropoff:point(d.dropoff),stops:d.stops.map(point),owner:budgetOwner,origin:d.scheduledFor===null&&d.tracking?'MANUAL_LIVE':'HQ'});
+  const q=manualStandardQuote({route,airportOverride:d.airport});
+  if(!await coordinator.completeStandardQuote(budgetOwner,key,entry.token,q))throw Error('Quote expired');
+  return q;
+ }
+ return async(actor,input)=>{
+  const now=clock(),d=input?.draft;
+  if(actor?.role!=='owner'||typeof actor.id!=='string'||!actor.id||!whole(now)||!validDraft(d,now,input?.action==='quote'))throw Error('Invalid manual request');
+  if(input.action==='quote')return {status:'quote',...projection(await quote(d))};
+  if(input.action!=='create'||!id(input.requestId)||!whole(input.estimateCents))throw Error('Invalid manual submission');
+  const bookingId='BR-manual-'+await hash([actor.id,input.requestId]),draftHash=await hash(d);
+  const old=await coordinator.findManualStandard(actor,bookingId,draftHash);if(old)return old;
+  const q=await quote(d);
+  if(q.estimateCents!==input.estimateCents)return {status:'quote_changed',...projection(q)};
+  const phone=normalizeRiderPhone(d.phone),identity=await resolveReviewedRider(actor,phone);
+  if(identity&&(!/^rider-[A-Za-z0-9_-]{1,122}$/.test(identity.riderId)||identity.phone!==phone))throw Error('Reviewed identity mismatch');
+  const owner=identity?.riderId??null;
+  const ts=new Date(now).toISOString(),points=q.verifiedPoints;
+  const verified=(p,address)=>{if(p?.address!==address||!str(p.placeId,300)||!Number.isFinite(p.lat)||Math.abs(p.lat)>90||!Number.isFinite(p.lng)||Math.abs(p.lng)>180)throw Error('Route point not verified');return p};
+  if(!Array.isArray(points?.stops)||points.stops.length!==d.stops.length)throw Error('Verified itinerary unavailable');
+  const booking={id:bookingId,source:'MANUAL',type:d.scheduledFor?'RESERVATION':'ASAP',status:'REQUESTED',createdAt:ts,updatedAt:ts,scheduledFor:d.scheduledFor,
+   pickup:{...verified(points.pickup,d.pickup),gate:''},dropoff:verified(points.dropoff,d.dropoff),stops:points.stops.map((p,i)=>verified(p,d.stops[i])),
+   rider:{riderId:owner,name:d.name,phone:phone.slice(2),partySize:d.passengers},pricing:{estimate:q.estimateCents/100,travelFee:q.travelFeeCents/100},metrics:{miles:q.miles,minutes:q.minutes},
+   metadata:{notes:d.notes,planBy:'pickup',luggageCount:0,pricingOrigin:q.origin,verifiedPositioningMinutes:q.positioningMinutes,extendedTrip:q.extendedTrip,availabilityConfirmationRequired:q.extendedTrip,identityReviewRequired:owner===null}};
+  return coordinator.createManualStandard(actor,owner,draftHash,booking);
+ };
+}
+export function createManualStandardBookingHost({origin,authenticate,service,isReady,clock=Date.now}={}){
+ if(!origin?.startsWith('https://')||new URL(origin).origin!==origin||[authenticate,service,isReady,clock].some(f=>typeof f!=='function'))throw Error('Trusted manual dispatch required');
+ const json=(b,status)=>Response.json(b,{status,headers:{'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff'}});
+ return async(req,env)=>{
+  const u=new URL(req.url);if(!isReady(env)||u.origin!==origin||u.pathname!=='/secure-admin/standard-bookings/manual'||u.search||req.headers.get('Sec-Fetch-Site')==='cross-site')return json({error:'not found'},404);
+  if(req.method!=='POST')return json({error:'method not allowed'},405);
+  if(req.headers.get('Origin')!==origin)return json({error:'forbidden'},403);
+  let actor;try{actor=await authenticate(req,env)}catch{return json({error:'unauthorized'},401)}
+  if(actor?.role!=='owner'||typeof actor.id!=='string'||!actor.id)return json({error:'unauthorized'},401);
+  let b;try{
+   if(req.headers.get('Content-Type')?.split(';')[0].trim()!=='application/json'||!req.body)throw Error();
+   const reader=req.body.getReader(),decoder=new TextDecoder('utf-8',{fatal:true});let n=0,s='';
+   try{while(true){const {done,value}=await reader.read();if(done)break;n+=value.byteLength;if(n>4096){await reader.cancel();throw Error()}s+=decoder.decode(value,{stream:true})}s+=decoder.decode()}finally{reader.releaseLock()}
+   b=JSON.parse(s);const keys=b?.action==='quote'?['action','draft']:['action','draft','requestId','estimateCents'];
+   if(!exact(b,keys)||!['quote','create'].includes(b.action)||!validDraft(b.draft,clock(),b.action==='quote')||(b.action==='create'&&(!id(b.requestId)||!whole(b.estimateCents))))throw Error();
+  }catch{return json({error:'invalid manual request'},400)}
+  try{const r=await service({role:'owner',id:actor.id},b);if(!['quote','quote_changed','requested','conflict'].includes(r?.status))throw Error();return json(r,r.status==='quote_changed'||r.status==='conflict'?409:200)}catch{return json({error:'manual dispatch unavailable'},503)}
+ };
+}

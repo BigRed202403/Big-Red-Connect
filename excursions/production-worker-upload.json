@@ -184,6 +184,26 @@
       "name": "EXCURSION_LIVE_REFUNDS_ENABLED",
       "type": "plain_text",
       "text": "false"
+    },
+    {
+      "name": "EXCURSION_STANDARD_DRIVER_READY",
+      "type": "plain_text",
+      "text": "false"
+    },
+    {
+      "name": "EXCURSION_STANDARD_MANUAL_READY",
+      "type": "plain_text",
+      "text": "false"
+    },
+    {
+      "name": "DRIVER_LOCATION",
+      "type": "service",
+      "service": "location-reader"
+    },
+    {
+      "name": "EXCURSION_STANDARD_FALLBACK_READY",
+      "type": "plain_text",
+      "text": "false"
     }
   ],
   "migrations": {

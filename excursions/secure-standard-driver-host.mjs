@@ -9,7 +9,8 @@ const json=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Control
 export function createVerifiedStandardWindowResolver({bufferMinutes}={}){
  if(!WHOLE(bufferMinutes)||bufferMinutes>120)throw Error('Configured dispatch buffer required');
  return async({booking,now})=>{
-  if(booking?.type!=='RESERVATION'||!WHOLE(now)||!WHOLE(booking.metrics?.minutes)||booking.metrics.minutes<=0||!WHOLE(booking.metadata?.verifiedPositioningMinutes))throw Error('Verified schedule required');
+  if(!['RESERVATION','ASAP'].includes(booking?.type)||!WHOLE(now)||!WHOLE(booking.metrics?.minutes)||booking.metrics.minutes<=0||!WHOLE(booking.metadata?.verifiedPositioningMinutes))throw Error('Verified schedule required');
+  if(booking.type==='ASAP'){if(booking.source!=='MANUAL')throw Error('Immediate ride requires owner-assisted booking');return standardRideWindow(booking,{pickupMs:now+booking.metadata.verifiedPositioningMinutes*60000,repositionMinutes:booking.metadata.verifiedPositioningMinutes,bufferMinutes})}
   const planned=Date.parse(booking.scheduledFor);
   if(!WHOLE(planned)||!['pickup','dropoff'].includes(booking.metadata.planBy))throw Error('Invalid scheduled time');
   const pickupMs=booking.metadata.planBy==='dropoff'?planned-booking.metrics.minutes*60000:planned;

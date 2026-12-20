@@ -1,0 +1,30 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {createManualStandardBookingService,createManualStandardBookingHost} from './manual-standard-booking.mjs';import {createTrustedManualPosition,manualStandardQuote} from './manual-standard-pricing.mjs';
+const actor={id:'owner@example.test',role:'owner'},now=Date.parse('2026-12-19T20:00:00Z'),origin='https://example.test';
+const draft={phone:'4055550123',name:'Example',pickup:'A',dropoff:'B',stops:['C'],scheduledFor:null,passengers:4,notes:'',airport:'auto',tracking:true};
+const p=address=>({address,placeId:address,lat:35,lng:-97});
+test('manual pricing retains legacy stop rule and manual airport override',()=>{
+ const route={verified:true,origin:'LIVE',passengerMiles:12,passengerMinutes:30,pickupDistanceMiles:11,positioningMiles:11,positioningMinutes:15,returnMiles:5,returnMinutes:10,airport:false,verifiedPoints:{stops:[p('C')]}};
+ const q=manualStandardQuote({route,airportOverride:'auto'});assert.equal(q.estimateCents,2750);
+ assert.equal(manualStandardQuote({route,airportOverride:'yes'}).estimateCents,3750);
+});
+test('manual GPS uses trusted binding only when fresh; otherwise HQ is available',async()=>{
+ const fresh=createTrustedManualPosition({clock:()=>now,locationService:{fetch:async()=>Response.json({lat:35,lng:-97,timestamp:new Date(now-1000).toISOString()})}});assert.deepEqual(await fresh(),{lat:35,lng:-97});
+ const stale=createTrustedManualPosition({clock:()=>now,locationService:{fetch:async()=>Response.json({lat:35,lng:-97,timestamp:new Date(now-900000).toISOString()})}});assert.equal(await stale(),null);
+});
+test('manual request quotes from live GPS only for ASAP; unreviewed phone remains driver-only and retry is stable',async()=>{
+ let stored=null,routeCalls=0,quotes=new Map(),selectedOrigin;
+ const coordinator={beginStandardQuote:async(_,k)=>quotes.has(k)?{state:'ready',quote:quotes.get(k)}:{state:'new',token:'token'},completeStandardQuote:async(_,k,t,q)=>{quotes.set(k,q);return true},findManualStandard:async()=>stored?{status:'requested',id:stored.id}:null,createManualStandard:async(a,o,h,b)=>{assert.equal(o,null);stored=b;return {status:'requested',id:b.id}}};
+ const service=createManualStandardBookingService({coordinator,clock:()=>now,resolveReviewedRider:async()=>null,resolveRoute:async input=>{routeCalls++;selectedOrigin=input.origin;return {verified:true,origin:input.origin==='HQ'?'HQ':'LIVE',passengerMiles:12,passengerMinutes:30,pickupDistanceMiles:11,positioningMiles:11,positioningMinutes:15,returnMiles:5,returnMinutes:10,airport:false,verifiedPoints:{pickup:p('A'),dropoff:p('B'),stops:[p('C')]}}}});
+ const quote=await service(actor,{action:'quote',draft});assert.equal(selectedOrigin,'MANUAL_LIVE');assert.equal(quote.estimateCents,2750);
+ assert.equal((await service(actor,{action:'create',draft,requestId:'id',estimateCents:1})).status,'quote_changed');assert.equal(stored,null);
+ const saved=await service(actor,{action:'create',draft,requestId:'id',estimateCents:2750});assert.equal(stored.type,'ASAP');assert.equal(stored.rider.riderId,null);assert.equal(stored.metadata.identityReviewRequired,true);
+ assert.deepEqual(await service(actor,{action:'create',draft,requestId:'id',estimateCents:2750}),saved);assert.equal(routeCalls,1);
+ await service(actor,{action:'quote',draft:{...draft,scheduledFor:new Date(now+3600000).toISOString()}});assert.equal(selectedOrigin,'HQ');
+});
+test('manual host prevents client price, coordinates or rider identity injection',async()=>{
+ let calls=0;const host=createManualStandardBookingHost({origin,authenticate:async()=>actor,isReady:e=>e.on,clock:()=>now,service:async()=>{calls++;return {status:'quote',estimateCents:2750}}});
+ const req=b=>new Request(origin+'/secure-admin/standard-bookings/manual',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(b)});
+ assert.equal((await host(req({action:'quote',draft}),{on:false})).status,404);
+ assert.equal((await host(req({action:'quote',draft:{...draft,riderId:'rider-injected'}}),{on:true})).status,400);
+ assert.equal((await host(req({action:'quote',draft}),{on:true})).status,200);assert.equal(calls,1);
+});

@@ -2,7 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';
 import {createProductionWorkerHost} from './production-worker-host.mjs';
 import {productionRiderPagesReady} from './production-rider-page-release.mjs';
 const origin='https://example.test';
-const ready={EXCURSION_ENVIRONMENT:'production',EXCURSION_PRODUCTION_RIDER_AUTH_ENABLED:'true',EXCURSION_REVIEWED_IDENTITY_READY:'true',EXCURSION_QUO_INBOUND_ENABLED:'true',EXCURSION_LEGACY_PROFILE_FENCED:'true',EXCURSION_TRANSACTIONAL_PROFILE_READY:'true',EXCURSION_STANDARD_BOOKINGS_READY:'true',EXCURSION_SHARED_DISPATCH_READY:'true',EXCURSION_LEGACY_BOOKINGS_FENCED:'true',EXCURSION_RIDER_PAGES_READY:'true'};
+const ready={EXCURSION_ENVIRONMENT:'production',EXCURSION_PRODUCTION_RIDER_AUTH_ENABLED:'true',EXCURSION_REVIEWED_IDENTITY_READY:'true',EXCURSION_QUO_INBOUND_ENABLED:'true',EXCURSION_LEGACY_PROFILE_FENCED:'true',EXCURSION_TRANSACTIONAL_PROFILE_READY:'true',EXCURSION_STANDARD_BOOKINGS_READY:'true',EXCURSION_SHARED_DISPATCH_READY:'true',EXCURSION_LEGACY_BOOKINGS_FENCED:'true',EXCURSION_STANDARD_DRIVER_READY:'true',EXCURSION_STANDARD_MANUAL_READY:'true',EXCURSION_STANDARD_FALLBACK_READY:'true',EXCURSION_RIDER_PAGES_READY:'true'};
 function fixture(){const calls=[];const host=createProductionWorkerHost({origin,routeRiderAuth:async r=>{calls.push(['auth',new URL(r.url).pathname]);return Response.json({ok:true})},loadPage:async p=>{calls.push(['page',p]);return new Response('<!doctype html><html><head><script>existing()</script></head><body></body></html>',{headers:{'Content-Type':'text/html','ETag':'old'}})},routeDriver:async r=>{calls.push(['driver',new URL(r.url).pathname]);return Response.json({ok:true})}});return {calls,run:(p,e=ready,o=origin)=>host(new Request(o+p),e)}}
 test('page release requires all gates, never silently drops to legacy when explicitly enabled',async()=>{
  const {run,calls}=fixture();assert.equal(productionRiderPagesReady(ready),true);
@@ -24,3 +24,4 @@ test('production router forwards only approved routes and never private namespac
  assert.equal((await run('/secure-rider/bookings',ready,'https://other.test')).status,404);
  assert.deepEqual(calls,[['auth','/secure-rider/bookings'],['driver','/secure-admin/standard-bookings']]);
 });
+

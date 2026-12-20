@@ -11,7 +11,7 @@ const duration=v=>{if(typeof v!=='string'||!/^\d+(?:\.\d+)?s$/.test(v))throw Err
 function distance(v){if(typeof v!=='number'||!Number.isFinite(v)||v<0)throw Error('Invalid route distance');return v/1609.34;}
 function haversine(a,b){const rad=d=>d*Math.PI/180,lat=rad(b.lat-a.lat),lng=rad(b.lng-a.lng);const h=Math.sin(lat/2)**2+Math.cos(rad(a.lat))*Math.cos(rad(b.lat))*Math.sin(lng/2)**2;return 6378137*2*Math.asin(Math.sqrt(Math.min(1,Math.max(0,h))))/1609.34;}
 const geocoded=g=>{if(!g||g.partialMatch===true||(g.geocoderStatus?.code??0)!==0||typeof g.placeId!=='string'||!g.placeId||!Array.isArray(g.type))throw Error('Exact resolved address required');return g};
-export function createGoogleStandardRouteResolver({apiKey,hq,eventPlaceIds,airportPlaceIds=[],reserveBudget,request=globalThis.fetch}={}){
+export function createGoogleStandardRouteResolver({apiKey,hq,eventPlaceIds,airportPlaceIds=[],reserveBudget,resolvePositionOrigin,request=globalThis.fetch}={}){
  if(typeof apiKey!=='string'||!apiKey.trim()||!pos(hq)||!Array.isArray(eventPlaceIds)||!eventPlaceIds.length||!Array.isArray(airportPlaceIds)||[...eventPlaceIds,...airportPlaceIds].some(x=>typeof x!=='string'||!x)||typeof reserveBudget!=='function'||typeof request!=='function')throw Error('Trusted routing configuration required');
  const events=new Set(eventPlaceIds),airports=new Set(airportPlaceIds);
  async function route(origin,destination,intermediates=[],geocode=false){
@@ -22,7 +22,8 @@ export function createGoogleStandardRouteResolver({apiKey,hq,eventPlaceIds,airpo
   return {miles:distance(r.distanceMeters),minutes:duration(r.duration),legs:r.legs,geocoding:data.geocodingResults};
  }
  return async({pickup,dropoff,stops,owner,origin}={})=>{
-  if(origin!=='HQ'||!Array.isArray(stops)||stops.length>3)throw Error('Scheduled route required');
+  if(!['HQ','MANUAL_LIVE'].includes(origin)||!Array.isArray(stops)||stops.length>3||(origin==='MANUAL_LIVE'&&typeof resolvePositionOrigin!=='function'))throw Error('Trusted route origin required');
+  const live=origin==='MANUAL_LIVE'?await resolvePositionOrigin():null,position=pos(live)?live:hq,source=pos(live)?'LIVE':'HQ';
   const a=address(pickup),b=address(dropoff),mid=stops.map(address);
   // Reserve all three calls before any external request, even if a call fails.
   if(await reserveBudget({owner,calls:3})!==true)throw Error('Routing budget unavailable');
@@ -37,9 +38,9 @@ export function createGoogleStandardRouteResolver({apiKey,hq,eventPlaceIds,airpo
    return {address:s.address,placeId:g.placeId,...coord(passenger.legs[i].endLocation)};
   });
   if((pickup.placeId&&pickup.placeId!==gp.placeId)||(dropoff.placeId&&dropoff.placeId!==gd.placeId))throw Error('Selected address changed');
-  const [positioning,returning]=await Promise.all([route(location(hq),location(start)),route(location(end),location(hq))]);
-  return {verified:true,origin:'HQ',airport:[gp,gd].some(g=>g.type.includes('airport')||airports.has(g.placeId)),event:[gp,gd].some(g=>events.has(g.placeId)),
-   passengerMiles:passenger.miles,passengerMinutes:passenger.minutes,pickupDistanceMiles:haversine(hq,start),
+  const [positioning,returning]=await Promise.all([route(location(position),location(start)),route(location(end),location(hq))]);
+  return {verified:true,origin:source,airport:[gp,gd].some(g=>g.type.includes('airport')||airports.has(g.placeId)),event:[gp,gd].some(g=>events.has(g.placeId)),
+   passengerMiles:passenger.miles,passengerMinutes:passenger.minutes,pickupDistanceMiles:haversine(position,start),
    positioningMiles:positioning.miles,positioningMinutes:positioning.minutes,returnMiles:returning.miles,returnMinutes:returning.minutes,
    verifiedPoints:{pickup:{address:pickup.address,placeId:gp.placeId,...start},dropoff:{address:dropoff.address,placeId:gd.placeId,...end},stops:stopPoints}};
  };
