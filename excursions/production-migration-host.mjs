@@ -1,3 +1,4 @@
+import {checkProductionConnections} from './production-connection-check.mjs';
 import {migrationPreviewPage} from './production-migration-preview.mjs';
 import {readPrivateProfileSnapshot,seedVerifiedProfiles} from './private-profile-migration.mjs';
 import {readPrivateStandardBookingSnapshot,prepareStandardBookingMigration} from './standard-booking-migration.mjs';
@@ -37,7 +38,7 @@ export async function runProductionMigration({env,actor,action,expected,now=Date
   return {status:'migrated',profiles:seeds.total,bookings:imported.records,driverOnlyHistory:plan.counts.unassignedClosed};
  }catch{return {status:'review_required'}}
 }
-export function createProductionMigrationHost({origin,authenticate,execute}){
+export function createProductionMigrationHost({origin,authenticate,execute,checkConnections=checkProductionConnections}){
  const json=(v,status)=>Response.json(v,{status,headers:{'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff'}});
  return async(req,env)=>{
   // An authenticated, read-only top-level navigation may originate in another app.
@@ -51,8 +52,9 @@ export function createProductionMigrationHost({origin,authenticate,execute}){
    if(req.headers.get('Content-Type')?.split(';')[0].trim()!=='application/json'||!req.body)throw Error();
    const reader=req.body.getReader(),d=new TextDecoder('utf-8',{fatal:true});let n=0,s='';
    try{while(true){const {done,value}=await reader.read();if(done)break;n+=value.byteLength;if(n>1024){await reader.cancel();throw Error()}s+=d.decode(value,{stream:true})}s+=d.decode()}finally{reader.releaseLock()}
-   b=JSON.parse(s);if(b?.action==='preview'?Object.keys(b).length!==1:b?.action!=='execute'||Object.keys(b).length!==3||!digest(b.profileDigest)||!digest(b.bookingDigest))throw Error();
+   b=JSON.parse(s);if(['preview','connections'].includes(b?.action)?Object.keys(b).length!==1:b?.action!=='execute'||Object.keys(b).length!==3||!digest(b.profileDigest)||!digest(b.bookingDigest))throw Error();
   }catch{return json({error:'invalid request'},400)}
+  if(b.action==='connections'){const result=await checkConnections(env);return json(result,result.status==='unavailable'?404:200);}
   if(b.action==='execute'&&env.EXCURSION_MIGRATION_EXECUTE_ENABLED!=='true')return json({error:'not found'},404);
   const result=await execute(actor,b);return json(result,result.status==='unavailable'?404:result.status==='review_required'?409:200);
  };
