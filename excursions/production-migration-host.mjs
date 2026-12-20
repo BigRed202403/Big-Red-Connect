@@ -40,7 +40,9 @@ export async function runProductionMigration({env,actor,action,expected,now=Date
 export function createProductionMigrationHost({origin,authenticate,execute}){
  const json=(v,status)=>Response.json(v,{status,headers:{'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff'}});
  return async(req,env)=>{
-  const u=new URL(req.url);if(!migrationEnabled(env)||u.origin!==origin||u.pathname!=='/secure-admin/migration'||u.search||req.headers.get('Sec-Fetch-Site')==='cross-site')return json({error:'not found'},404);
+  // An authenticated, read-only top-level navigation may originate in another app.
+  // Keep all POST requests on the canonical same-origin endpoint.
+  const u=new URL(req.url),page=req.method==='GET';if(!migrationEnabled(env)||u.origin!==origin||!(u.pathname==='/secure-admin/migration'||(page&&u.pathname==='/secure-admin/migration/'))||(!page&&(u.search||req.headers.get('Sec-Fetch-Site')==='cross-site')))return json({error:'not found'},404);
   if(!['GET','POST'].includes(req.method))return json({error:'method not allowed'},405);
   if(req.method==='POST'&&req.headers.get('Origin')!==origin)return json({error:'forbidden'},403);
   const actor=await authenticate(req,env);if(!owner(actor,env))return json({error:'unauthorized'},401);

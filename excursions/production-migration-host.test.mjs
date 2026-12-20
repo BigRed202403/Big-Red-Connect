@@ -41,3 +41,18 @@ test('owner GET preview is read-only and execute is separately disabled',async()
  const req=new Request(path,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({action:'execute',profileDigest:'a'.repeat(64),bookingDigest:'b'.repeat(64)})});
  assert.equal((await host(req,env)).status,404);assert.equal(calls,0);assert.equal((await f.run('execute',{EXCURSION_MIGRATION_EXECUTE_ENABLED:'false'})).status,'unavailable');
 });
+
+test('cross-site mobile navigation permits only authenticated read-only page access',async()=>{
+ const f=await fixture(),path=origin+'/secure-admin/migration',headers={'Sec-Fetch-Site':'cross-site'};
+ let calls=0;const make=actor=>createProductionMigrationHost({origin,authenticate:async()=>actor,execute:async()=>{calls++;return {status:'preview'}}});
+ const host=make(owner);
+ for(const url of [path,path+'?from=app',path+'/']){
+  assert.equal((await host(new Request(url,{headers}),f.env)).status,200);
+  assert.equal((await make(null)(new Request(url,{headers}),f.env)).status,401);
+ }
+ for(const [url,h] of [[path,headers],[path+'?from=app',{}],[path+'/',{}]]){
+  const req=new Request(url,{method:'POST',headers:{...h,Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({action:'preview'})});
+  assert.equal((await host(req,f.env)).status,404);
+ }
+ assert.equal(calls,0);
+});
