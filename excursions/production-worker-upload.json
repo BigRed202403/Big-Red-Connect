@@ -139,6 +139,11 @@
       "type": "durable_object_namespace",
       "name": "RESERVATION_LOCK",
       "class_name": "ProductionBookingCoordinator"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_STANDARD_MIGRATION_ENABLED",
+      "text": "false"
     }
   ],
   "migrations": {

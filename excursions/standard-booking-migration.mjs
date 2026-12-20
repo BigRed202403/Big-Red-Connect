@@ -1,0 +1,61 @@
+// Private cutover planner. No live record data is logged, returned to the
+// browser or committed to source control. This runs only after real operational
+// fencing/drain evidence; a boolean feature flag alone is insufficient.
+import {planStandardDispatchCutover} from './standard-dispatch-cutover.mjs';
+const validId=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,200}$/.test(v);
+const validOwner=v=>typeof v==='string'&&/^rider-[A-Za-z0-9_-]{1,122}$/.test(v);
+const hash=async v=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(v))),b=>b.toString(16).padStart(2,'0')).join('');
+const validHash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+const fenced=e=>e?.legacyIngressBlocked===true&&e?.directIngressBlocked===true&&e?.allLegacyWritersStopped===true&&e?.outstandingWritesDrained===true&&e?.sourceSnapshotVerified===true&&validHash(e.sourceDigest);
+const states=new Set(['REQUESTED','ACCEPTED','ENROUTE','ARRIVED','PICKED_UP','COMPLETED','CANCELLED','DECLINED']);
+const active=new Set(['REQUESTED','ACCEPTED','ENROUTE','ARRIVED','PICKED_UP']);
+const stable=v=>Array.isArray(v)?v.map(stable):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,stable(v[k])])):v;
+export async function standardSnapshotDigest(records){
+ if(!Array.isArray(records)||records.some(b=>!validId(b?.id)))throw Error('Invalid snapshot');
+ return hash(JSON.stringify(records.slice().sort((a,b)=>a.id.localeCompare(b.id)).map(stable)));
+}
+export async function readPrivateStandardBookingSnapshot(kv,{maxRecords=5000}={}){
+ if(typeof kv?.list!=='function'||typeof kv?.get!=='function'||!Number.isSafeInteger(maxRecords)||maxRecords<1)throw Error('Private snapshot source required');
+ const records=[],seen=new Set(),cursors=new Set();let cursor;
+ do{
+  const page=await kv.list({prefix:'booking:',limit:Math.min(1000,maxRecords),...(cursor?{cursor}:{})});
+  if(!Array.isArray(page?.keys)||typeof page.list_complete!=='boolean')throw Error('Incomplete snapshot');
+  for(const key of page.keys){
+   if(typeof key?.name!=='string'||!key.name.startsWith('booking:')||seen.has(key.name))throw Error('Invalid snapshot key');
+   seen.add(key.name);if(seen.size>maxRecords)throw Error('Snapshot exceeds reviewed batch limit');
+   const raw=await kv.get(key.name);if(typeof raw!=='string'||raw.length>32768)throw Error('Incomplete snapshot record');
+   const b=JSON.parse(raw);
+   if(!validId(b?.id)||key.name!=='booking:'+b.id||!states.has(String(b.status).toUpperCase()))throw Error('Invalid snapshot record');
+   records.push(b);
+  }
+  if(page.list_complete){cursor=undefined;break;}
+  cursor=page.cursor;if(typeof cursor!=='string'||!cursor||cursors.has(cursor))throw Error('Incomplete snapshot pagination');cursors.add(cursor);
+ }while(cursor);
+ return {complete:true,digest:await standardSnapshotDigest(records),records};
+}
+export async function prepareStandardBookingMigration({readEvidence,readSnapshot,resolveReviewedOwner,resolveWindow,now=Date.now()}={}){
+ if([readEvidence,readSnapshot,resolveReviewedOwner,resolveWindow].some(f=>typeof f!=='function')||!Number.isSafeInteger(now))throw Error('Trusted cutover services required');
+ const notReady=reason=>({ready:false,reason});
+ try{
+  const evidence=await readEvidence();if(!fenced(evidence))return notReady('legacy writer drain and verified source digest required');
+  const snap=await readSnapshot();
+  if(snap?.complete!==true||!Array.isArray(snap.records)||snap.records.length>5000||snap.digest!==evidence.sourceDigest||await standardSnapshotDigest(snap.records)!==snap.digest)return notReady('snapshot not verified');
+  const dispatch=await planStandardDispatchCutover({snapshot:snap.records,complete:true,mutationsFenced:true,resolveWindow,now});
+  if(!dispatch.ready)return notReady(dispatch.reason);
+  const records=[];let unassignedClosed=0;
+  for(const b of snap.records){
+   const status=String(b.status).toUpperCase();
+   const decision=await resolveReviewedOwner(b);
+   const owner=decision?.attested===true&&validOwner(decision.riderId)?decision.riderId:null;
+   if(!owner&&active.has(status))return notReady('active booking ownership needs owner review');
+   if(!owner)unassignedClosed++;
+   const record={...b,status,rider:{...(b.rider||{}),riderId:owner}};
+   const digest=await hash(JSON.stringify(stable(record)));
+   records.push({id:b.id,owner,digest,record});
+  }
+  const final=await readEvidence();
+  if(!fenced(final)||final.sourceDigest!==snap.digest)return notReady('cutover evidence changed');
+  const planDigest=await hash(JSON.stringify(stable({records:records.map(r=>({id:r.id,owner:r.owner,digest:r.digest})).sort((a,b)=>a.id.localeCompare(b.id)),commands:dispatch.commands.slice().sort((a,b)=>a.id.localeCompare(b.id))})));
+  return {ready:true,sourceDigest:snap.digest,planDigest,records,commands:dispatch.commands,counts:{records:records.length,accepted:dispatch.commands.length,unassignedClosed}};
+ }catch{return notReady('snapshot preparation unavailable')}
+}

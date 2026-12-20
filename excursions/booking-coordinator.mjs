@@ -365,6 +365,12 @@ export class BookingCoordinator extends ReservationLock {
  reserveStandardRouteBudget(owner,calls){return this.standardRouteBudget.reserve(owner,calls)}
  beginStandardQuote(owner,key,now=Date.now()){return this.standardRouteBudget.begin(owner,key,now)}
  completeStandardQuote(owner,key,token,quote,now=Date.now()){return this.standardRouteBudget.complete(owner,key,token,quote,now)}
+ async importLegacyStandardSnapshot(plan,now=Date.now()){
+  if(this.env.BOOKING_PROJECTION_KV)await this.scheduleProjection();
+  const result=this.standardRiders.importLegacySnapshot(plan,now);
+  if(this.env.BOOKING_PROJECTION_KV){try{await this.flushProjection()}catch{}}
+  return result;
+ }
  findStandardRequest(owner,key,hash){return this.standardRiders.findRequest(owner,key,hash)}
  createOwnedStandard(owner,key,hash,booking){return this.standardRiders.createOwned(owner,key,hash,booking)}
  readOwnedStandard(owner,id){return this.standardRiders.readOwned(owner,id)}

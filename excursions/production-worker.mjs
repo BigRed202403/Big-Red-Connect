@@ -58,6 +58,11 @@ export class ProductionBookingCoordinator extends DurableObject{
  readDriverStandard(actor,id){this.#check();if(!ownerMatches(actor,this.bindings))return null;return this.impl.readDriverStandard(actor,id)}
  listDriverStandard(actor){this.#check();if(!ownerMatches(actor,this.bindings))return null;return this.impl.listDriverStandard(actor)}
  transitionDriverStandard(actor,command){this.#check();if(!ownerMatches(actor,this.bindings))return {status:'conflict'};return this.impl.transitionDriverStandard(actor,command)}
+ importLegacyStandardSnapshot(actor,plan){
+  const e=this.bindings;
+  if(!production(e)||e.EXCURSION_STANDARD_MIGRATION_ENABLED!=='true'||e.EXCURSION_LEGACY_BOOKINGS_FENCED!=='true'||!ownerMatches(actor,e)||e.EXCURSION_STANDARD_BOOKINGS_READY==='true')throw Error('Legacy migration unavailable');
+  return this.impl.importLegacyStandardSnapshot(plan)
+ }
  #ops(){if(!production(this.bindings)||this.bindings.EXCURSION_SHARED_DISPATCH_READY!=='true'||this.bindings.EXCURSION_OPERATIONAL_TIMING_ENABLED!=='true')throw Error('Excursion operations unavailable')}
  readOwnedExcursions(actor){this.#ops();return this.impl.readOwnedExcursions(actor)}
  readOperationalBoard(actor){this.#ops();if(!ownerMatches(actor,this.bindings))return null;return this.impl.readOperationalBoard(actor)}

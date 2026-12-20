@@ -15,6 +15,33 @@ export class StandardRiderBookingStore{
   this.sql.exec('CREATE TABLE IF NOT EXISTS standard_rider_records (id TEXT PRIMARY KEY, rider_id TEXT NOT NULL, request_key TEXT NOT NULL, draft_hash TEXT NOT NULL, revision INTEGER NOT NULL, record TEXT NOT NULL, UNIQUE(rider_id,request_key))');
   this.sql.exec('CREATE INDEX IF NOT EXISTS standard_rider_owner_idx ON standard_rider_records(rider_id)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS standard_rider_commands (command_id TEXT PRIMARY KEY, payload TEXT NOT NULL, result TEXT NOT NULL)');
+  this.sql.exec('CREATE TABLE IF NOT EXISTS standard_rider_migration (slot INTEGER PRIMARY KEY CHECK(slot=1), source_digest TEXT NOT NULL, plan_digest TEXT NOT NULL, record_count INTEGER NOT NULL, accepted_count INTEGER NOT NULL)');
+ }
+ // Private one-time cutover. Upstream must authenticate the owner and verify
+ // real source fence/drain evidence before constructing the migration plan.
+ importLegacySnapshot(plan,now=Date.now()){
+  if(plan?.ready!==true||!hash(plan.sourceDigest)||!hash(plan.planDigest)||!Array.isArray(plan.records)||plan.records.length>5000||!Array.isArray(plan.commands)||!whole(now))throw Error('Verified migration plan required');
+  const ids=new Set(),accepted=new Set();
+  for(const r of plan.records){
+   if(!id(r?.id)||ids.has(r.id)||!hash(r.digest)||r.record?.id!==r.id||!states.has(r.record?.status)||r.record?.rider?.riderId!==r.owner||!(r.owner===null||ownerId(r.owner))||JSON.stringify(r.record).length>32768)throw Error('Invalid migration record');
+   if(['ENROUTE','ARRIVED','PICKED_UP'].includes(r.record.status)||(!r.owner&&['REQUESTED','ACCEPTED'].includes(r.record.status)))throw Error('Active legacy ride requires review');
+   ids.add(r.id);if(r.record.status==='ACCEPTED')accepted.add(r.id);
+  }
+  const commands=new Map();
+  for(const c of plan.commands){if(!accepted.has(c?.id)||commands.has(c.id)||c.action!=='standard_reserve'||c.expectedRevision!==0||c.commandId!=='legacy-cutover:'+c.id)throw Error('Invalid migration protection');commands.set(c.id,c);}
+  if(commands.size!==accepted.size)throw Error('Missing standard protection');
+  return this.storage.transactionSync(()=>{
+   const old=this.sql.exec('SELECT * FROM standard_rider_migration WHERE slot=1').toArray()[0];
+   if(old){if(old.source_digest!==plan.sourceDigest||old.plan_digest!==plan.planDigest)throw Error('Migration already completed with different source');return {status:'already-imported',records:old.record_count,accepted:old.accepted_count};}
+   for(const r of plan.records){
+    if(this.isManaged(r.id)||this.sql.exec('SELECT id FROM booking_state WHERE id=?',r.id).toArray().length)throw Error('Migration collision');
+    const command=commands.get(r.id);if(command&&this.commitDispatch(command,now)?.ok!==true)throw Error('Migration dispatch conflict');
+    // Unassigned closed history is driver-only until separately reviewed.
+    this.sql.exec('INSERT INTO standard_rider_records VALUES (?,?,?,?,?,?)',r.id,r.owner||'unassigned','legacy:'+r.id,r.digest,1,JSON.stringify(r.record));
+   }
+   this.sql.exec('INSERT INTO standard_rider_migration VALUES (1,?,?,?,?)',plan.sourceDigest,plan.planDigest,plan.records.length,accepted.size);
+   return {status:'imported',records:plan.records.length,accepted:accepted.size};
+  });
  }
  isManaged(bookingId){return !!this.sql.exec('SELECT id FROM standard_rider_records WHERE id=?',bookingId).toArray()[0]}
  #row(bookingId){return this.sql.exec('SELECT * FROM standard_rider_records WHERE id=?',bookingId).toArray()[0]}
