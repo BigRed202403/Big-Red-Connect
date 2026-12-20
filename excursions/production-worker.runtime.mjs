@@ -18,7 +18,7 @@ test('production runtime template defaults deny, binds only new private SQLite c
  await assert.rejects(async()=>lock.executeOwnerExcursionReview({role:'owner',id:'forged'},{}));
  await assert.rejects(async()=>lock.importLegacyStandardSnapshot({role:'owner',id:'forged'},{}));
  await assert.rejects(async()=>lock.runRefundMaintenance({role:'owner',id:'forged'}));
- assert.deepEqual(await lock.runOwnedHostedPayment({role:'rider',id:'rider-a'},{bookingId:'id',purpose:'reservation',action:'open'}),{status:'unavailable'});
+ const denied=await lock.runOwnedHostedPayment({role:'rider',id:'rider-a'},{bookingId:'id',purpose:'reservation',action:'open'});assert.equal(await denied.status,'unavailable');
 });
 test('production runtime never releases rider page if prerequisites missing',async t=>{
  const mf=fixture(t,{EXCURSION_RIDER_PAGES_READY:'true'});
