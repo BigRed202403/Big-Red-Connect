@@ -40,3 +40,16 @@ test('explicit mount accepts trusted events and removes listeners on disposal',a
  assert.equal(await mounted.logout(),true);assert.equal(logouts,1);
  mounted.dispose();assert.equal(listeners.size,0);
 });
+
+test('canonical identity must match before browser controller mounts',async()=>{
+ const {connectAuthenticatedRiderGuard}=await import('../rider/secure-session-guard.mjs');
+ let mounts=0;
+ const target={addEventListener:()=>mounts++,removeEventListener:()=>mounts--};
+ for(const request of [async()=>({ok:false}),async()=>{throw Error('offline')},async()=>({ok:true,json:async()=>({riderId:'other'})})]){
+  assert.equal(await connectAuthenticatedRiderGuard({target,request,expectedRiderId:'rider-one'}),null);
+  assert.equal(mounts,0);
+ }
+ const request=async(url,opts)=>{assert.equal(url,'/secure-rider/identity');assert.equal(opts.credentials,'same-origin');return {ok:true,json:async()=>({riderId:'rider-one'})}};
+ const guard=await connectAuthenticatedRiderGuard({target,request,expectedRiderId:'rider-one'});
+ assert.ok(guard);assert.equal(mounts,4);guard.dispose();assert.equal(mounts,0);
+});
