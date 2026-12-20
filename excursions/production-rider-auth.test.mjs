@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {createProductionRiderAuth,productionRiderAuthReady,PRODUCTION_LOGIN_PATH as path,PRODUCTION_QUO_PATH as hook} from './production-rider-auth.mjs';
 
 const origin='https://example.test',phone='+12025550101',other='+12025550102',business='+12025550100',secretBytes=new Uint8Array(32).fill(7);
-const envBase={EXCURSION_ENVIRONMENT:'production',EXCURSION_PRODUCTION_RIDER_AUTH_ENABLED:'true',EXCURSION_REVIEWED_IDENTITY_READY:'true',EXCURSION_QUO_INBOUND_ENABLED:'true',EXCURSION_RIDER_ORIGIN:origin,EXCURSION_IDENTITY_ADMIN_ORIGIN:origin,QUO_BUSINESS_PHONE:business,QUO_ORG_ID:'ORexample',QUO_INBOX_ID:'PNexample',QUO_WEBHOOK_SECRET:'whsec_'+Buffer.from(secretBytes).toString('base64')};
+const envBase={EXCURSION_ENVIRONMENT:'production',EXCURSION_PRODUCTION_RIDER_AUTH_ENABLED:'true',EXCURSION_REVIEWED_IDENTITY_READY:'true',EXCURSION_QUO_INBOUND_ENABLED:'true',EXCURSION_LEGACY_PROFILE_FENCED:'true',EXCURSION_RIDER_ORIGIN:origin,EXCURSION_IDENTITY_ADMIN_ORIGIN:origin,QUO_BUSINESS_PHONE:business,QUO_ORG_ID:'ORexample',QUO_INBOX_ID:'PNexample',QUO_WEBHOOK_SECRET:'whsec_'+Buffer.from(secretBytes).toString('base64')};
 function fixture(){
  const db=new DatabaseSync(':memory:'),sql={exec:(q,...args)=>{const rows=db.prepare(q).all(...args);return {toArray:()=>rows}}};
  const storage={sql,transactionSync:fn=>{db.exec('BEGIN');try{const v=fn();db.exec('COMMIT');return v}catch(e){db.exec('ROLLBACK');throw e}}};
@@ -23,7 +23,7 @@ function fixture(){
 }
 test('production authority fails closed unless distinct gates and trusted dependencies are present',async()=>{
  const f=fixture();
- for(const k of ['EXCURSION_ENVIRONMENT','EXCURSION_PRODUCTION_RIDER_AUTH_ENABLED','EXCURSION_REVIEWED_IDENTITY_READY','EXCURSION_QUO_INBOUND_ENABLED']){
+ for(const k of ['EXCURSION_ENVIRONMENT','EXCURSION_PRODUCTION_RIDER_AUTH_ENABLED','EXCURSION_REVIEWED_IDENTITY_READY','EXCURSION_QUO_INBOUND_ENABLED','EXCURSION_LEGACY_PROFILE_FENCED']){
   const env={...f.env,[k]:'false'};assert.equal(productionRiderAuthReady(env),false);await assert.rejects(createProductionRiderAuth({...f.config,env}));
  }
  for(const k of ['loadExistingProfile','authenticateOwner','resolveClientKey','phoneKeySecret'])await assert.rejects(createProductionRiderAuth({...f.config,[k]:undefined}));
@@ -55,6 +55,9 @@ test('public login accepts only signed inbound proof for reviewed canonical iden
  const first=await login(phone),second=await login(other);
  assert.deepEqual(await auth.authenticate(get(path,first)),{id:'rider-first',role:'rider'});
  assert.deepEqual(await auth.authenticate(get(path,second)),{id:'rider-second',role:'rider'});
+ assert.deepEqual(await (await auth.fetch(get('/secure-rider/identity',second))).json(),{riderId:'rider-second'});
+ assert.equal((await auth.fetch(get('/secure-rider/identity?riderId=rider-first',second))).status,404);
+ assert.equal((await auth.fetch(get('/secure-rider/identity'))).status,401);
  assert.equal(await auth.authenticate(new Request('https://different.test/',{headers:{Cookie:second}})),null);
  f.profiles.set('rider-first',{riderId:'rider-first',phone:business});
  assert.equal(await auth.authenticate(get(path,first)),null);
