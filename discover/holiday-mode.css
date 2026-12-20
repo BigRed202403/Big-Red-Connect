@@ -167,3 +167,65 @@ body.holiday-newyear .panel-card {
     font-size:9px;
   }
 }
+
+
+/* Seasonal trivia only: the permanent wrapper dock overlays the full-size iframe.
+   Reserve its space and compact the question/review/answers without scaling the app. */
+#gamePanel:has(#holidayTriviaReview) {
+  padding: calc(8px + var(--safe-top, 0px)) 10px calc(100px + var(--safe-bottom, 0px)) !important;
+}
+#gamePanel:has(#holidayTriviaReview) .game-panel-card {
+  position: relative;
+  box-sizing: border-box;
+  width: min(920px, 100%);
+  height: auto !important;
+  max-height: 100% !important;
+  min-height: 0 !important;
+  padding: 8px 12px !important;
+  display: flex !important;
+  flex-direction: column !important;
+  overflow: hidden !important;
+}
+#gamePanel:has(#holidayTriviaReview) .game-panel-card > .back-button {
+  position: static !important;
+  flex: 0 0 auto;
+  align-self: flex-start;
+  min-height: 36px !important;
+  margin: 0 0 4px !important;
+  padding: 0 12px !important;
+  font-size: 13px !important;
+}
+#gamePanel #gameContent:has(#holidayTriviaReview) {
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: flex-start !important;
+  height: auto !important;
+  min-height: 0 !important;
+  padding: 2px 4px !important;
+  gap: 5px !important;
+  overflow-y: auto !important;
+  -webkit-overflow-scrolling: touch;
+}
+#gamePanel #gameContent:has(#holidayTriviaReview) > * { flex-shrink: 0 !important; }
+#gamePanel:has(#holidayTriviaReview) .holiday-game-label { margin: 0 auto !important; }
+#gamePanel:has(#holidayTriviaReview) .game-statusbar { width: 100% !important; gap: 4px !important; margin: 0 auto !important; }
+#gamePanel:has(#holidayTriviaReview) .game-status-pill,
+#gamePanel:has(#holidayTriviaReview) .difficulty-pill {
+  min-width: 0 !important; padding: 4px 8px !important; font-size: 12px !important;
+}
+#gamePanel:has(#holidayTriviaReview) .game-title { font-size: clamp(20px, 3.6vh, 32px) !important; line-height: 1.05 !important; margin: 0 !important; }
+#gamePanel:has(#holidayTriviaReview) .game-prompt { width: 100% !important; font-size: clamp(16px, 3vh, 24px) !important; line-height: 1.15 !important; margin: 0 auto !important; }
+#gamePanel:has(#holidayTriviaReview) .answer-grid { width: min(820px, 100%) !important; gap: 6px !important; margin: 0 auto !important; }
+#gamePanel:has(#holidayTriviaReview) .answer-btn,
+#gamePanel #holidayTriviaNext { min-height: 44px !important; padding: 5px 9px !important; font-size: clamp(14px, 2.7vh, 19px) !important; line-height: 1.15 !important; overflow-wrap: anywhere; }
+#gamePanel #holidayTriviaReview:not([hidden]) { display: flex !important; gap: 4px !important; }
+#gamePanel #holidayTriviaResult { min-height: 0 !important; margin: 0 !important; font-size: 14px !important; line-height: 1.15 !important; }
+@media (min-width: 600px) {
+  #gamePanel:has(#holidayTriviaReview) .answer-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+}
+
+/* Compact Word Scramble-style countdown, scoped to seasonal trivia. */
+#gamePanel #gameContent:has(#holidayTriviaReview) .holiday-trivia-timer {
+  width: min(720px, 100%); height: 6px; min-height: 6px;
+  margin: 0 auto; flex: 0 0 6px !important;
+}
