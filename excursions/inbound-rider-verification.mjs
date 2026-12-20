@@ -10,6 +10,7 @@ const time=x=>Number.isSafeInteger(x)&&x>=0;
 const sms=x=>typeof x==='string'&&/^BRC VERIFY [a-f0-9]{32}$/.test(x);
 const rider=x=>typeof x==='string'&&/^rider-[A-Za-z0-9_-]{1,122}$/.test(x);
 export const INBOUND_TTL_MS=300000;
+export class InboundVerificationRateLimitError extends Error { constructor(){super("Verification temporarily limited");this.name="InboundVerificationRateLimitError"} }
 export class InboundRiderChallenges {
  constructor(ctx){
   this.storage=ctx.storage;this.sql=ctx.storage.sql;
@@ -53,7 +54,7 @@ export async function createInboundRiderVerification({environment,enabled,store,
   async begin({phone:input}={},trustedClientKey){
    const phone=normalizeRiderPhone(input);if(!phone||phone===businessPhone||!hash(trustedClientKey))throw Error('Verification unavailable');
    const issuedAt=clock(), p=await phoneKey(phone);
-   if(await limiter.reserve({phoneKey:p,clientKey:trustedClientKey,nowMs:issuedAt})!==true)throw Error('Verification unavailable');
+   if(await limiter.reserve({phoneKey:p,clientKey:trustedClientKey,nowMs:issuedAt})!==true)throw new InboundVerificationRateLimitError();
    const message='BRC VERIFY '+token(16),browserToken=token(32);
    await store.create({smsKey:await digest(message),browserKey:await digest(browserToken),phoneKey:p,issuedAt,expiresAt:issuedAt+INBOUND_TTL_MS});
    return {browserToken,recipient:businessPhone,message,expiresAt:issuedAt+INBOUND_TTL_MS};

@@ -103,3 +103,23 @@ test('existing private fixture composition admits only configured owner test pho
  const result=await routeInboundFixture(post('/inbound/finish',{phone,browserToken:b.browserToken}),env,ownerCtx);assert.equal(result.status,200);
  assert.equal((await routeQuoStagingIngress(new Request('https://staging.example.test/webhooks/quo/inbound-verification',{method:'POST'}),env)).status,404);
 });
+
+test('abandoned verification request is rate-limited, then a fresh request works without weakening proof',async()=>{
+ const {createInboundFixture}=await import('./inbound-phone-staging.mjs');
+ const db=new DatabaseSync(':memory:'),sql={exec:(query,...args)=>{const rows=db.prepare(query).all(...args);return {toArray:()=>rows}}};
+ const storage={sql,transactionSync:fn=>{db.exec('BEGIN');try{const r=fn();db.exec('COMMIT');return r}catch(e){db.exec('ROLLBACK');throw e}}};
+ let t=Date.parse('2026-12-19T22:00:00Z');
+ const env={EXCURSION_ENVIRONMENT:'staging',PHONE_FIXTURE_ENABLED:'true',PHONE_INBOUND_ENABLED:'true',PHONE_FIXTURE_ORIGIN:origin,EXCURSION_STAGING_ORIGIN:'https://staging.example.test',PHONE_INBOUND_TEST_PHONE:phone,QUO_BUSINESS_PHONE:businessPhone};
+ const f=await createInboundFixture({ctx:{storage},env,now:()=>t});
+ const post=(path,data)=>f.fetch(new Request(origin+path,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(data)}));
+ const abandoned=await (await post('/inbound/begin',{phone})).json();
+ const denied=await post('/inbound/begin',{phone});assert.equal(denied.status,429);assert.match(await denied.text(),/temporarily limited/);
+ assert.equal((await post('/inbound/begin',{phone:other})).status,401);
+ assert.equal(db.prepare('SELECT COUNT(*) AS n FROM phone_verification_starts').get().n,1);
+ t+=60000;
+ const fresh=await (await post('/inbound/begin',{phone})).json();assert.notEqual(fresh.browserToken,abandoned.browserToken);assert.notEqual(fresh.message,abandoned.message);
+ assert.equal(await f.acceptVerifiedMessage({phone,message:fresh.message,eventAt:t}),true);
+ assert.equal((await post('/inbound/finish',{phone,browserToken:abandoned.browserToken})).status,401);
+ assert.equal((await post('/inbound/finish',{phone,browserToken:fresh.browserToken})).status,200);
+ const script=await (await f.fetch(new Request(origin+'/inbound-login.js'))).text();assert.match(script,/e.status===429/);assert.match(script,/Wait at least one minute/);
+});
