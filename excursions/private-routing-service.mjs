@@ -25,7 +25,7 @@ export async function computePrivateRoute(env,kind,input,request=globalThis.fetc
  if(kind==='excursion'&&(!origin.location||!destination.address||intermediates.length))throw Error('Pickup routing required');
  const body={origin,destination,intermediates,travelMode:'DRIVE',routingPreference:'TRAFFIC_UNAWARE',computeAlternativeRoutes:false,languageCode:'en-US',units:'IMPERIAL'};
  try{
-  const r=await request(endpoint,{method:'POST',redirect:'error',signal:AbortSignal.timeout(12000),headers:{'Content-Type':'application/json','X-Goog-Api-Key':env.GOOGLE_MAPS_SERVER_KEY,'X-Goog-FieldMask':fields[kind]},body:JSON.stringify(body)});
+  const r=await request(endpoint,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(12000),headers:{'Content-Type':'application/json','X-Goog-Api-Key':env.GOOGLE_MAPS_SERVER_KEY,'X-Goog-FieldMask':fields[kind]},body:JSON.stringify(body)});
   if(!r.ok){await r.body?.cancel();throw Error('Routing unavailable')}
   const data=await r.json();
   if(!record(data)||!Array.isArray(data.routes))throw Error('Routing unavailable');

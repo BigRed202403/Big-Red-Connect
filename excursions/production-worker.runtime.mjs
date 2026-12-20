@@ -29,7 +29,7 @@ test('production runtime never releases rider page if prerequisites missing',asy
 
 
 test('private named routing RPC preserves public handler and uses fixed synthetic provider',async t=>{
- const service=(await readFile(new URL('./private-routing-service.mjs',import.meta.url),'utf8')).replace("}catch{throw Error('Routing unavailable')}","}catch(e){throw Error(String(e))}");
+ const service=await readFile(new URL('./private-routing-service.mjs',import.meta.url),'utf8');
  const entry=(await readFile(new URL('./private-routing-entrypoint.mjs',import.meta.url),'utf8')).replace("import {computePrivateRoute,privateRoutingConfigured} from './private-routing-service.mjs';","");
  let calls=0;
  const mf=new Miniflare({workers:[

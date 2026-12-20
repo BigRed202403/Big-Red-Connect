@@ -11,7 +11,7 @@ test('private routing has an explicit deny-default gate, fixed provider URL and 
  for(const [kind,input] of [['arbitrary',{origin:location,destination:address}],['excursion',{origin:location,destination:address,url:'https://evil.test'}],['standard',{origin:address,destination:location}],['excursion',{origin:location,destination:address,intermediates:[address]}]])await assert.rejects(computePrivateRoute(env,kind,input,no));
  assert.equal(privateRoutingConfigured(env),true);
  const r=await computePrivateRoute(env,'excursion',{origin:location,destination:address},async(url,o)=>{
-  assert.equal(url,'https://routes.googleapis.com/directions/v2:computeRoutes');assert.equal(o.redirect,'error');assert.equal(o.headers['X-Goog-Api-Key'],'synthetic-secret');
+  assert.equal(url,'https://routes.googleapis.com/directions/v2:computeRoutes');assert.equal(o.redirect,'manual');assert.equal(o.headers['X-Goog-Api-Key'],'synthetic-secret');
   assert.equal(o.headers['X-Goog-FieldMask'],'routes.legs.endLocation,geocodingResults.destination');return Response.json({routes:[{}]})
  });assert.deepEqual(r,{routes:[{}]});
 });
@@ -31,3 +31,5 @@ test('excursion private transport preserves one-call budget, verified venue and 
  await assert.rejects(denied({draft:{pickupMs:200,itinerary:{pickup:address.address,venueId:'v'}},actor:{id:'rider'},now:1}));assert.equal(calls,1);
 });
 test('missing binding never falls back to a public provider',async()=>{assert.throws(()=>createPrivateRouteTransport(undefined));await assert.rejects(createPrivateRouteTransport({computeRoute:async()=>{throw Error('secret details')}})('excursion',{origin:location,destination:address}),/^Error: Routing unavailable$/);});
+
+test('private provider rejects redirects without following credential-bearing requests',async()=>{let calls=0;await assert.rejects(computePrivateRoute(env,'excursion',{origin:location,destination:address},async(u,o)=>{calls++;assert.equal(o.redirect,'manual');return new Response(null,{status:302,headers:{Location:'https://other.example'}})}));assert.equal(calls,1)});
