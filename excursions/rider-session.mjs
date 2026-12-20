@@ -13,10 +13,11 @@ function readToken(request) {
  const token=matches[0].slice(SESSION_COOKIE.length+1);
  return tokenPattern.test(token)?token:null;
 }
-export function createRiderSessions({store,consumeVerifiedProof,origin,now=Date.now,ttlMs=12*60*60*1000}={}) {
+export function createRiderSessions({store,consumeVerifiedProof,origin,now=Date.now,ttlMs=12*60*60*1000,rolling=false}={}) {
  if(!store||!['create','get','delete'].every(k=>typeof store[k]==='function')||typeof consumeVerifiedProof!=='function')throw Error('Trusted identity and session storage required');
  const parsed=new URL(origin);
- if(parsed.protocol!=='https:'||parsed.origin!==origin||!Number.isSafeInteger(ttlMs)||ttlMs<1000||ttlMs>12*60*60*1000)throw Error('Invalid session configuration');
+ if(parsed.protocol!=='https:'||parsed.origin!==origin||!Number.isSafeInteger(ttlMs)||ttlMs<1000||ttlMs>(rolling?30*24*60*60*1000:12*60*60*1000))throw Error('Invalid session configuration');
+ if(rolling&&typeof store.renew!=='function')throw Error('Atomic renewal required');
  const sameOrigin=request=>request.headers.get('Origin')===origin;
  const cookie=(token,maxAge)=>SESSION_COOKIE+'='+token+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+maxAge;
  return {
@@ -38,6 +39,13 @@ export function createRiderSessions({store,consumeVerifiedProof,origin,now=Date.
     if(!validId(r?.riderId)||!Number.isSafeInteger(t)||!Number.isSafeInteger(r.issuedAt)||!Number.isSafeInteger(r.expiresAt)||r.issuedAt>t||r.expiresAt<=t||r.expiresAt-r.issuedAt>ttlMs)return null;
     return {id:r.riderId,role:'rider'};
    }catch{return null}
+  },
+  async renew(request){
+   if(!rolling||request.method!=='POST'||!sameOrigin(request))return null;
+   const token=readToken(request);if(!token)return null;
+   const key=await digest(token),t=now();
+   if(!await store.renew(key,t,ttlMs))return null;
+   return {setCookie:cookie(token,Math.floor(ttlMs/1000))};
   },
   async revoke(request){
    if(request.method!=='POST'||!sameOrigin(request))throw Error('Unauthorized');
