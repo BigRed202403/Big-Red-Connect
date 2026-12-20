@@ -108,6 +108,11 @@ function shouldLogout(hasActiveForSession){
 /* ------------------ LOGOUT ------------------ */
 
 async function onesignalLogoutSafe(){
+  if(window.__brcSecurePageRelease === true){
+    // Do not queue a delayed logout that could run after another rider signs in.
+    try{if(typeof window.OneSignal?.logout === 'function')await window.OneSignal.logout();}catch{}
+    return;
+  }
   try {
     window.OneSignalDeferred = window.OneSignalDeferred || [];
     OneSignalDeferred.push(async function(OneSignal){
@@ -129,6 +134,14 @@ function clearRiderAuthStorage(){
   ].forEach(k => {
     try { localStorage.removeItem(k); } catch {}
   });
+}
+
+function clearSecureRiderLocalState(){
+  clearRiderAuthStorage();
+  ["riderPhone","riderHome","riderGate","notifyPref","brc_pickup_handoff","brc_dropoff_handoff"].forEach(k=>{try{localStorage.removeItem(k)}catch{}});
+  try{
+    for(const key of Object.keys(sessionStorage))if(key==="brc_pickup_handoff"||key==="brc_dropoff_handoff"||key.startsWith("brc_place_"))sessionStorage.removeItem(key);
+  }catch{}
 }
 
 window.forceLogout = async function(reason){
