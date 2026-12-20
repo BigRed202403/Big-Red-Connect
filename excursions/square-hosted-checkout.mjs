@@ -11,8 +11,8 @@ export function validateHostedCheckout(intent,purpose='reservation'){
  if(!['reservation','balance'].includes(purpose)||!valid(intent?.bookingId)||!valid(intent.bookingReference,40)||!valid(intent.idempotencyKey,192)||intent.purpose!==purpose||!Number.isSafeInteger(intent.amountCents)||intent.amountCents<=0||(purpose==='reservation'&&intent.amountCents!==6000)||intent.authorized!==true)throw Error('Invalid authorized checkout');
 }
 export const validateReservationCheckout=intent=>validateHostedCheckout(intent,'reservation');
-export function createSquareHostedCheckout({accessToken,locationId,apiVersion,fetcher=fetch,purpose='reservation',environment='sandbox',liveEnabled=false}={}){
- if(!Object.hasOwn(BASES,environment)||(environment==='production'&&liveEnabled!==true)||!['reservation','balance'].includes(purpose)||![accessToken,locationId,apiVersion].every(x=>valid(x,500)))throw Error('Checkout configuration unavailable');
+export function createSquareHostedCheckout({accessToken,locationId,apiVersion,fetcher=fetch,purpose='reservation',environment='sandbox',liveEnabled=false,rideKind='excursion'}={}){
+ if(!['standard','excursion'].includes(rideKind)||(rideKind==='standard'&&purpose!=='balance')||!Object.hasOwn(BASES,environment)||(environment==='production'&&liveEnabled!==true)||!['reservation','balance'].includes(purpose)||![accessToken,locationId,apiVersion].every(x=>valid(x,500)))throw Error('Checkout configuration unavailable');
  const BASE=BASES[environment],safeLink=url=>safeHostedCheckoutLink(url,environment);
  async function call(path,method='GET',body){
   try{
@@ -25,7 +25,7 @@ export function createSquareHostedCheckout({accessToken,locationId,apiVersion,fe
   validateHostedCheckout(intent,purpose);
   const data=await call('/online-checkout/payment-links','POST',{
    idempotency_key:intent.idempotencyKey,
-   order:{location_id:locationId,reference_id:intent.bookingReference,line_items:[{name:'Big Red Connect excursion '+purpose,quantity:'1',base_price_money:{amount:intent.amountCents,currency:'USD'}}]},
+   order:{location_id:locationId,reference_id:intent.bookingReference,line_items:[{name:rideKind==='standard'?'Big Red Connect ride fare':'Big Red Connect excursion '+purpose,quantity:'1',base_price_money:{amount:intent.amountCents,currency:'USD'}}]},
    checkout_options:{allow_tipping:false,ask_for_shipping_address:false}
   });
   const link=data?.payment_link;
@@ -100,7 +100,8 @@ export function createSquareHostedCheckout({accessToken,locationId,apiVersion,fe
 }
 
 // Never call this until the owner explicitly approves live financial activation.
-export function createLiveSquareHostedCheckout({env,purpose='reservation',fetcher=fetch}={}){
+export function createLiveSquareHostedCheckout({env,purpose='reservation',fetcher=fetch,rideKind='excursion'}={}){
  if(env?.EXCURSION_ENVIRONMENT!=='production'||env.EXCURSION_LIVE_PAYMENT_ENABLED!=='true'||env.EXCURSION_SHARED_DISPATCH_READY!=='true')throw Error('Live checkout disabled');
- return createSquareHostedCheckout({accessToken:env.SQUARE_LIVE_ACCESS_TOKEN,locationId:env.SQUARE_LIVE_LOCATION_ID,apiVersion:env.SQUARE_LIVE_API_VERSION,purpose,fetcher,environment:'production',liveEnabled:true});
+ return createSquareHostedCheckout({accessToken:env.SQUARE_LIVE_ACCESS_TOKEN,locationId:env.SQUARE_LIVE_LOCATION_ID,apiVersion:env.SQUARE_LIVE_API_VERSION,purpose,fetcher,rideKind,environment:'production',liveEnabled:true});
 }
+

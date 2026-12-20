@@ -199,6 +199,27 @@ export class BookingCoordinator extends ReservationLock {
    if((actor.role==='rider'&&!this.readOwnedContext(bookingId,actor))||this.sql.exec('SELECT revision FROM booking_state WHERE id=?',bookingId).toArray()[0]?.revision!==row.revision)throw Error('Balance changed');
   }).intent;
  }
+ // Standard ride payment only after completion; amount comes from the locked final fare.
+ async beginStandardHostedBalance({bookingId,actor},now){
+  if(!nonempty(bookingId)||!whole(now)||!['owner','rider'].includes(actor?.role)||!nonempty(actor.id)||!this.standardRiders.isManaged(bookingId)||(actor.role==='rider'&&!this.readOwnedContext(bookingId,actor)))throw Error('Booking unavailable');
+  const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(['brc-standard-hosted-balance-v1',bookingId])));
+  const key=Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,'0')).join('');
+  const row=this.sql.exec('SELECT revision,record FROM booking_state WHERE id=?',bookingId).toArray()[0],b=row?JSON.parse(row.record):null;
+  if(b?.kind!=='standard'||b.status!=='completed'||b.paymentStatus!=='awaiting_payment'||b.paymentMethod!=='square'||b.paidCents!==0||!whole(b.fareCents)||b.fareCents<=0||b.finalFare?.totalCents!==b.fareCents||b.finalFare.surchargeCents!==0)throw Error('Standard balance unavailable');
+  const intent={bookingId,bookingReference:'brc-'+key.slice(0,36),idempotencyKey:'brc-hosted-'+key,purpose:'balance',amountCents:b.fareCents,authorized:true};
+  return this.hostedBalance.prepare(intent,()=>{
+   if((actor.role==='rider'&&!this.readOwnedContext(bookingId,actor))||this.sql.exec('SELECT revision FROM booking_state WHERE id=?',bookingId).toArray()[0]?.revision!==row.revision||this.hostedCheckout.get(bookingId)||this.paymentAttempts.get(bookingId)||this.paymentIntents.get(bookingId,'reservation'))throw Error('Payment channel or fare changed');
+  }).intent;
+ }
+ finalizeStandardHostedBalance({bookingId,paymentReference},now){
+  return this.storage.transactionSync(()=>{
+   const p=this.hostedBalance.get(bookingId);
+   if(!this.standardRiders.isManaged(bookingId)||p?.state!=='verified'||p.paymentReference!==paymentReference||p.intent.bookingId!==bookingId||this.paymentIntents.get(bookingId,'balance')||this.paymentIntents.get(bookingId,'reservation')||this.hostedCheckout.get(bookingId))throw Error('Verified standard hosted payment required');
+   const row=this.sql.exec('SELECT revision FROM booking_state WHERE id=?',bookingId).toArray()[0];
+   if(!row)throw Error('Booking unavailable');
+   return this.#settleStandard({bookingId,reference:paymentReference,method:'square',amountCents:p.intent.amountCents,confirmedBy:null,expectedRevision:row.revision,hosted:true},now);
+  });
+ }
  finalizeHostedBalance({bookingId,paymentReference},now){
   const p=this.hostedBalance.get(bookingId);
   if(p?.state!=='verified'||p.paymentReference!==paymentReference)throw Error('Verified hosted balance required');
@@ -317,13 +338,13 @@ export class BookingCoordinator extends ReservationLock {
  recordStandardTender({bookingId,reference,method,amountCents,confirmedBy,expectedRevision},now){
   if(!['cash','cash_app','venmo'].includes(method)||!nonempty(confirmedBy))throw Error('Authenticated tender confirmation required');
   return this.storage.transactionSync(()=>{
-   if(this.paymentIntents.get(bookingId,'balance')||this.paymentIntents.get(bookingId,'reservation'))throw Error('Square intent requires reconciliation');
+   if(this.paymentIntents.get(bookingId,'balance')||this.paymentIntents.get(bookingId,'reservation')||this.hostedBalance.get(bookingId)||this.hostedCheckout.get(bookingId))throw Error('Square intent requires reconciliation');
    return this.#settleStandard({bookingId,reference,method,amountCents,confirmedBy,expectedRevision},now);
   });
  }
  // Only called within a transaction. Persist the receipt, booking revision and
  // projection together; a duplicate or conflicting confirmation cannot collect again.
-  #settleStandard({bookingId,reference,method,amountCents,confirmedBy,expectedRevision},now){
+  #settleStandard({bookingId,reference,method,amountCents,confirmedBy,expectedRevision,hosted=false},now){
   if(!nonempty(bookingId)||!nonempty(reference)||!whole(amountCents)||amountCents===0||!whole(now))throw Error('Invalid settlement');
   const sql=this.sql;
   const row=sql.exec('SELECT * FROM booking_state WHERE id=?',bookingId).toArray()[0];
@@ -339,8 +360,11 @@ export class BookingCoordinator extends ReservationLock {
   if(sql.exec('SELECT reference FROM payment_references WHERE reference=?',reference).toArray().length)throw Error('Payment reference already used');
   const provider=sql.exec('SELECT booking_id,purpose FROM charge_intents WHERE reference=?',reference).toArray()[0];
   if(provider&&(method!=='square'||provider.booking_id!==bookingId||provider.purpose!=='balance'))throw Error('Payment reference belongs to a Square intent');
-  if(sql.exec('SELECT payment_id FROM hosted_checkout_intents WHERE payment_id=?',reference).toArray().length||sql.exec('SELECT payment_id FROM hosted_balance_intents WHERE payment_id=?',reference).toArray().length)throw Error('Payment reference belongs to a hosted intent');
-  const next={...b,paidCents:amountCents,paymentStatus:'paid',finalPaymentReference:reference,settledMs:now};
+  const hostedRecord=this.hostedBalance.get(bookingId);
+  if(sql.exec('SELECT payment_id FROM hosted_checkout_intents WHERE payment_id=?',reference).toArray().length)throw Error('Payment reference belongs to reservation');
+  const hostedRef=sql.exec('SELECT booking_id FROM hosted_balance_intents WHERE payment_id=?',reference).toArray()[0];
+  if(hosted?(method!=='square'||hostedRef?.booking_id!==bookingId||hostedRecord?.state!=='verified'||hostedRecord.paymentReference!==reference||hostedRecord.intent.amountCents!==amountCents):!!hostedRef||!!hostedRecord)throw Error('Hosted payment channel requires reconciliation');
+  const next={...b,paidCents:amountCents,paymentStatus:'paid',finalPaymentReference:reference,settledMs:now,...(hosted?{balanceChannel:'hosted_checkout'}:{})};
   const revision=row.revision+1,record=JSON.stringify(next);
   sql.exec('INSERT INTO payment_references VALUES (?,?)',reference,bookingId);
   sql.exec('INSERT INTO standard_payment_settlements VALUES (?,?,?,?,?,?)',bookingId,reference,method,amountCents,now,confirmedBy);

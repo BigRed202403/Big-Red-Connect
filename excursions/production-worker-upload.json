@@ -224,6 +224,11 @@
       "type": "plain_text",
       "name": "EXCURSION_STANDARD_SETTLEMENT_READY",
       "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_STANDARD_HOSTED_PAYMENT_ENABLED",
+      "text": "false"
     }
   ],
   "migrations": {

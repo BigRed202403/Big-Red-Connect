@@ -1,7 +1,7 @@
 // Production Worker router. No generic public forwarding into private namespaces.
 import {productionRiderAuthReady,PRODUCTION_LOGIN_PATH,PRODUCTION_QUO_PATH} from './production-rider-auth.mjs';
 import {createRiderPageRelease} from './production-rider-page-release.mjs';
-const riderRoutes=new Set(['/secure-rider/profile','/secure-rider/identity','/secure-rider/bookings','/secure-rider/excursions','/secure-rider/excursions/quote','/secure-rider/excursions/request','/secure-rider/excursions/payment','/secure-rider/excursions/cancel','/secure-rider/payment']);
+const riderRoutes=new Set(['/secure-rider/profile','/secure-rider/identity','/secure-rider/bookings','/secure-rider/excursions','/secure-rider/excursions/quote','/secure-rider/excursions/request','/secure-rider/excursions/payment','/secure-rider/excursions/cancel','/secure-rider/payment','/secure-rider/standard-payment/checkout']);
 const pageRoutes=new Set(['/rider-login.html','/rider/rider.html','/rider/myride.html','/rider/profile.html','/rider/ride-request.html']);
 const loginRoutes=new Set([PRODUCTION_LOGIN_PATH,...['/inbound-login.css','/inbound-login.js','/inbound/begin','/inbound/finish','/inbound/session','/inbound/renew','/inbound/logout'].map(p=>PRODUCTION_LOGIN_PATH+p)]);
 const hidden=()=>Response.json({error:'not found'},{status:404,headers:{'Cache-Control':'no-store, private'}});
@@ -28,3 +28,4 @@ export function createProductionWorkerHost({origin,routeRiderAuth,loadPage,route
   return hidden();
  };
 }
+

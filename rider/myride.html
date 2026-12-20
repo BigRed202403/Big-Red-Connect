@@ -541,6 +541,7 @@ function renderHistory(list){
       <div class="status">${escapeRideText(String(r.status||"").toUpperCase())}</div>
       <div>${escapeRideText(r.pickup?.address)} → ${escapeRideText(r.dropoff?.address)}</div>
       ${estimateLineHtml(r)}
+      ${window.__brcSecurePageRelease === true&&r.status==="COMPLETED"?`<div class="ride-payment"><button type="button" class="btn btn-secondary" data-payment-booking="${encodeURIComponent(r.id)}">Review payment or receipt</button><div aria-live="polite"></div></div>`:""}
 
       <a class="btn btn-secondary"
          href="/rider/ride-request.html?repeat=${encodeURIComponent(r.id)}">
@@ -553,6 +554,15 @@ function renderHistory(list){
       </button>
     </div>
   `).join("");
+
+  h.onclick=async e=>{
+    const b=e.target.closest("[data-payment-booking]");
+    if(window.__brcSecurePageRelease!==true||!b||b.disabled)return;
+    b.disabled=true;
+    try{const {showStandardRiderPayment}=await import("/excursions/standard-rider-payment-client.mjs");await showStandardRiderPayment(b.nextElementSibling,decodeURIComponent(b.dataset.paymentBooking));}
+    catch{b.nextElementSibling.textContent="Payment status unavailable. Please try again or text RED.";}
+    finally{b.disabled=false;}
+  };
 
   document.getElementById("clearHistoryBtn").onclick=()=>{
     if(!confirm("Hide all past rides from your history? (You can restore them later)"))return;

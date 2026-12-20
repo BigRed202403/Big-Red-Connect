@@ -1,3 +1,4 @@
+import {safeHostedCheckoutLink} from './square-hosted-checkout.mjs';
 // Command Center adapter. Activate only via trusted page release; failed calls
 // never fall back to public/legacy dispatch endpoints.
 const path='/secure-admin/standard-bookings';
@@ -40,6 +41,9 @@ export function createSecureDriverBookingClient({fetcher=fetch,randomId=()=>cryp
   async payment(bookingId){
    if(!id(bookingId))throw Error("Invalid booking");const v=await json("/secure-admin/driver/payment?id="+encodeURIComponent(bookingId));if(v?.bookingId!==bookingId||v.rideKind!=="standard"||!Number.isSafeInteger(v.revision))throw Error("Payment review unavailable");return v;
   },
+  async checkout(bookingId,action){
+   if(!id(bookingId)||!["open","verify","recover"].includes(action))throw Error("Invalid checkout");const r=await json("/secure-admin/driver/checkout",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({bookingId,action})});if(r?.status==="created"&&safeHostedCheckoutLink(r.url,"production"))return r;if(["paid_in_full","pending_review","review_required","recovered"].includes(r?.status))return {status:r.status};throw Error("Checkout requires review");
+  },
   async settle(bookingId,view,confirmedReceived=false){
    if(!id(bookingId)||view?.bookingId!==bookingId||view.rideKind!=="standard"||!(view.status==="balance_due"&&!view.reviewRequired||view.paymentMethod==="square"&&view.status==="review_required")||!Number.isSafeInteger(view.revision)||!["square","cash","cash_app","venmo"].includes(view.paymentMethod)||(view.paymentMethod!=="square"&&confirmedReceived!==true))throw Error("Payment requires review");
    const b=await json("/secure-admin/driver/settlement",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:bookingId,expectedRevision:view.revision,action:view.paymentMethod==="square"?"verify_square":"record_received",...(view.paymentMethod!=="square"?{confirmedReceived:true}:{})})});if(b?.ok!==true)throw Error("Settlement unconfirmed");return b;
@@ -70,8 +74,15 @@ export async function reviewDriverSettlement(client,id,{confirm=globalThis.confi
  const v=await client.payment(id);
  if(v.status==='paid'){notify('Payment already recorded.');return}
  if(v.paymentMethod==='square'&&['balance_due','review_required'].includes(v.status)){
-  if(!confirm('Verify an already recorded Square payment? This action does not charge a card.'))return;
-  await client.settle(id,v);notify('Verified payment recorded.');return;
+  const action=globalThis.prompt('Card payment: enter open (create or resume secure checkout), verify (check existing payment), or recover (locate an uncertain checkout).');
+  if(!['open','verify','recover'].includes(action))return;
+  if(action==='open'&&!confirm('Open Square checkout for the locked fare? No card will be charged until the rider pays.'))return;
+  const result=await client.checkout(id,action);
+  if(result.status==='created'){try{await globalThis.navigator.clipboard.writeText(result.url);notify('Square checkout link copied. Share only with this rider.')}catch{globalThis.prompt('Copy this Square checkout link for the rider:',result.url)}}
+  else if(result.status==='paid_in_full')notify('Verified payment recorded.');
+  else if(result.status==='recovered')notify('Checkout recovered. Open it again to copy the verified link.');
+  else notify('Payment pending or requires review. Do not create a second payment.');
+  return;
  }
  if(v.status!=='balance_due'||v.reviewRequired||!Number.isSafeInteger(v.recordedOutstandingCents)||v.recordedOutstandingCents<=0){notify('Payment requires review. No collection action was taken.');return}
  const amount=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(v.recordedOutstandingCents/100);

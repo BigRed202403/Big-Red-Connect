@@ -1,3 +1,4 @@
+import {standardHostedEnabled,runStandardHostedPayment,createStandardHostedPaymentHost} from './production-standard-hosted-payment.mjs';
 import {standardSettlementEnabled,readStandardSettlement,settleStandardReceived,createProductionStandardSettlementHost} from './production-standard-settlement.mjs';
 // Production composition only. This file is not deployed by the test workflow.
 // The public entrypoint is a strict router; private SQLite namespaces are never
@@ -32,7 +33,7 @@ const standardReady=e=>production(e)&&e.EXCURSION_STANDARD_BOOKINGS_READY==='tru
 const manualReady=e=>standardReady(e)&&productionRiderAuthReady(e)&&e.EXCURSION_TRANSACTIONAL_PROFILE_READY==='true'&&e.EXCURSION_ADMIN_ENABLED==='true'&&e.EXCURSION_STANDARD_MANUAL_READY==='true';
 const paymentReady=e=>standardReady(e)&&e.EXCURSION_OPERATIONAL_TIMING_ENABLED==='true'&&e.EXCURSION_LIVE_PAYMENTS_READY==='true'&&e.EXCURSION_LIVE_PAYMENT_ENABLED==='true';
 const ownerReviewReady=e=>paymentReady(e)&&e.EXCURSION_OWNER_REVIEW_READY==='true';
-const generalReady=e=>ownerReviewReady(e)&&e.EXCURSION_STANDARD_DRIVER_READY==='true'&&e.EXCURSION_STANDARD_MANUAL_READY==='true'&&e.EXCURSION_STANDARD_FALLBACK_READY==='true'&&e.EXCURSION_STANDARD_SETTLEMENT_ENABLED==='true'&&e.EXCURSION_STANDARD_SETTLEMENT_READY==='true'&&e.EXCURSION_LIVE_REFUNDS_ENABLED==='true'&&e.EXCURSION_GENERAL_REQUEST_ENABLED==='true';
+const generalReady=e=>ownerReviewReady(e)&&e.EXCURSION_STANDARD_DRIVER_READY==='true'&&e.EXCURSION_STANDARD_MANUAL_READY==='true'&&e.EXCURSION_STANDARD_FALLBACK_READY==='true'&&e.EXCURSION_STANDARD_SETTLEMENT_ENABLED==='true'&&e.EXCURSION_STANDARD_SETTLEMENT_READY==='true'&&e.EXCURSION_STANDARD_HOSTED_PAYMENT_ENABLED==='true'&&e.EXCURSION_LIVE_REFUNDS_ENABLED==='true'&&e.EXCURSION_GENERAL_REQUEST_ENABLED==='true';
 const hidden=()=>Response.json({error:'not found'},{status:404,headers:{'Cache-Control':'no-store, private'}});
 const fail=()=>Response.json({error:'service unavailable'},{status:503,headers:{'Cache-Control':'no-store, private'}});
 const ownerEmail=e=>typeof e?.EXCURSION_OWNER_EMAIL==='string'&&/^[^\s@]+@[^\s@]+$/.test(e.EXCURSION_OWNER_EMAIL)?e.EXCURSION_OWNER_EMAIL.toLowerCase():null;
@@ -63,6 +64,7 @@ export class ProductionBookingCoordinator extends DurableObject{
  constructor(ctx,env){super(ctx,env);this.bindings=env;this.impl=new BookingCoordinator(ctx,env,async id=>{const p=JSON.parse(await createProductionProfileStorage(env.RIDER_PROFILE_PRIVATE).get("profile:"+id));return p?.riderId===id&&["push","both"].includes(p.notifyPref)})}
  readStandardSettlement(actor,id){if(!standardSettlementEnabled(this.bindings)||!ownerMatches(actor,this.bindings))return null;return readStandardSettlement(this.impl,actor,id)}
  async settleStandardReceived(actor,command){if(!standardSettlementEnabled(this.bindings)||!ownerMatches(actor,this.bindings))return {status:"conflict"};await this.impl.scheduleNotices();return settleStandardReceived(this.impl,actor,command)}
+ async runStandardHostedPayment(actor,command){if(!standardHostedEnabled(this.bindings)||!(actor?.role==='rider'||ownerMatches(actor,this.bindings)))return {status:'unavailable'};await this.impl.scheduleNotices();return runStandardHostedPayment({env:this.bindings,coordinator:this.impl,actor,bookingId:command?.bookingId,action:command?.action})}
  #check(){if(!standardReady(this.bindings))throw Error('Standard bookings unavailable')}
  // The clock is read within the production object, not from HTTP bodies.
  editDriverStandard(actor,command){if(!manualReady(this.bindings)||this.bindings.EXCURSION_STANDARD_FALLBACK_READY!=='true'||!ownerMatches(actor,this.bindings))throw Error('Secure edit unavailable');return this.impl.editDriverStandard(actor,command)}
@@ -147,6 +149,7 @@ export class ProductionRiderAuth extends DurableObject{
    return createOwnedHostedPaymentHost({origin,sessions,dispatch:(actor,command)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).runOwnedHostedPayment(actor,command)})(req,env);
   }
   if(u.pathname==='/secure-rider/excursions/cancel')return createExcursionCancellationHost({origin,role:'rider',authenticate:r=>sessions.authenticate(r),isReady:paymentReady,dispatch:(actor,command)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).executeExcursionCancellation(actor,command)})(req,env);
+  if(u.pathname==='/secure-rider/standard-payment/checkout')return createStandardHostedPaymentHost({origin,role:'rider',authenticate:r=>sessions.authenticate(r),dispatch:(actor,command)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).runStandardHostedPayment(actor,command)})(req,env);
   if(u.pathname==='/secure-rider/payment')return createSecureRiderHost({origin,sessions})(req,env);
   return await auth.fetch(req);
  }catch{return fail()}}
@@ -186,6 +189,7 @@ export default {
    }
    const loadPage=staticPageLoader(env);
    if(['/secure-admin/command-center','/secure-admin/driver'].includes(u.pathname))return createDriverPageRelease({origin,loadPage,authenticate})(req,env);
+   if(u.pathname==='/secure-admin/driver/checkout')return createStandardHostedPaymentHost({origin,role:'owner',authenticate,dispatch:(actor,command)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).runStandardHostedPayment(actor,command)})(req,env);
    if(['/secure-admin/driver/payment','/secure-admin/driver/settlement'].includes(u.pathname)){
     if(!standardSettlementEnabled(env))return hidden();
     return createProductionStandardSettlementHost({origin,authenticate,coordinator:env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY)})(req,env);
