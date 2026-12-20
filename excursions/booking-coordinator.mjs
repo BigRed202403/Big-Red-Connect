@@ -57,6 +57,11 @@ export class BookingCoordinator extends ReservationLock {
   this.standardRiders=new StandardRiderBookingStore({storage:this.storage,commitDispatch:(c,now)=>this.commit(c,now),notice:(...args)=>this.notice(...args)});
  }
  notice(...args){if(notificationsEnabled(this.env))this.notices.enqueue(...args)}
+ noticeOwnedExcursion(id,revision,now){
+  if(!notificationsEnabled(this.env))return;
+  const owner=this.sql.exec("SELECT rider_id FROM booking_rider_owners WHERE booking_id=?",id).toArray()[0];
+  if(owner)this.notice("excursion:"+id+":"+revision,owner.rider_id,"rider_update",now);
+ }
  async scheduleNotices(){
   if(!notificationsEnabled(this.env))return;
   const when=Date.now()+1000,existing=await this.storage.getAlarm();
@@ -302,6 +307,7 @@ export class BookingCoordinator extends ReservationLock {
    sql.exec('INSERT INTO payment_references VALUES (?,?)',reference,bookingId);
    sql.exec('UPDATE booking_state SET revision=?,record=? WHERE id=?',revision,record,bookingId);
    sql.exec('INSERT INTO booking_projection VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record',bookingId,revision,record);
+   this.noticeOwnedExcursion(bookingId,revision,now);
    return {ok:true,revision,booking:next};
   });
  }
@@ -384,6 +390,7 @@ export class BookingCoordinator extends ReservationLock {
    this.sql.exec('INSERT INTO booking_projection VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record',bookingId,revision,record);
    this.sql.exec("UPDATE reservation_payment_dispositions SET disposition='refunded' WHERE booking_id=? AND disposition='refund_pending'",bookingId);
    this.sql.exec("UPDATE refund_queue SET state='completed' WHERE booking_id=?",bookingId);
+   this.noticeOwnedExcursion(bookingId,revision,Date.now());
    return {ok:true};
   });
  }
@@ -600,8 +607,7 @@ export class BookingCoordinator extends ReservationLock {
   sql.exec('INSERT INTO booking_state VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record',c.id,revision,record);
   sql.exec('INSERT INTO booking_projection VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record',c.id,revision,record);
   if(old&&next.kind!=='standard'&&['approve','confirm','operational_arrive','operational_start','operational_finish','settle','cancel','expire','operational_no_show'].includes(c.action)){
-   const owner=sql.exec('SELECT rider_id FROM booking_rider_owners WHERE booking_id=?',c.id).toArray()[0];
-   if(owner)this.notice('excursion:'+c.id+':'+revision,owner.rider_id,'rider_update',now);
+   this.noticeOwnedExcursion(c.id,revision,now);
    if(c.action==='cancel'&&input.reason==='rider')this.notice('excursion:'+c.id+':rider-cancel','admin_driver_live','driver_cancel',now);
   }
   if(c.action==='cancel'){

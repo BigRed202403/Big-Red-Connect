@@ -98,6 +98,7 @@ export class ProductionBookingCoordinator extends DurableObject{
  }
  async runRefundMaintenance(actor){
   if(!paymentReady(this.bindings)||!ownerMatches(actor,this.bindings)||this.bindings.EXCURSION_LIVE_REFUNDS_ENABLED!=='true')throw Error('Refund maintenance unavailable');
+  await this.impl.scheduleNotices();
   const closure=await runLiveCheckoutMaintenance({env:this.bindings,coordinator:this.impl,actor});
   const refunds=await runLiveRefundQueue({env:this.bindings,coordinator:this.impl,actor});
   return {...refunds,review:refunds.review+closure.review}

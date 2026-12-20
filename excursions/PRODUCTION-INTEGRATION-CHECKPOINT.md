@@ -2,7 +2,9 @@
 
 Branch: feature/hourly-private-excursions. Production main and live Cloudflare routes are unchanged by this integration batch.
 
-Last verified baseline: b37ffebf99e4c0a88f7a88cbc21b757d3d7bb113, Actions 50580067132, 470 unit + 11 runtime tests passed (481 total). Earlier failed runs 50578906636 and 50579570100 were superseded by corrected successful runs.
+Original verified baseline: b37ffebf99e4c0a88f7a88cbc21b757d3d7bb113, Actions 50580067132, 470 unit + 11 runtime tests passed (481 total). Earlier failed runs 50578906636 and 50579570100 were superseded by corrected successful runs.
+
+Latest verified checkpoint: 168f2dc416640bc5fcb5f806f1f37855fea28fcf, Actions 50633302288, 475 unit + 11 runtime tests passed (486 total). Notification template correction 2512547 superseded failed run 50633162859. Follow-up adds notifications on verified final balance and refund completion, with targeted tests passing.
 
 ## Implemented, gated
 - Private transactional rider identity and session; standard ride server quotes and shared dispatch reservation locks; verified snapshot/fence migration plan, not executed on customer data.
@@ -11,7 +13,7 @@ Last verified baseline: b37ffebf99e4c0a88f7a88cbc21b757d3d7bb113, Actions 505800
 - Notification outbox: transactional enqueue for standard rider requests/status/cancellation and excursion requests/status/cancellation, generic messages, canonical recipient aliases, current profile consent required for rider push, bounded retry with stable UUID, stale expiry, disabled by default. Provider acceptance is not delivery. No real OneSignal call made. Existing app and admin_driver_live alias are intended for controlled acceptance.
 
 ## Remaining release work
-1. Verify notification batch Actions; add owner-visible delivery/review monitoring, confirm existing Command Center alert handling, actual targeted push/notification preferences and SMS workflow behavior; separately verify standard settlement bridge and owner manual-edit UX.
+1. Verify latest Actions. Owner-only aggregate notification health is visible in Command Center when enabled. Confirm existing Command Center alert handling, actual targeted push/notification preferences and SMS workflow behavior. Standard settlement bridge remains a release blocker: the old gateway has payment and settlement routes but the new production coordinator limits internal HTTP to owned-rider payment; implement an authenticated canonical settlement path and preserve standard fare settlement before cutover. Also verify owner manual-edit UX.
 2. Confirm actual deployment module package, Cloudflare Access owner, origins, reviewed identity/booking migration fence/drain, legacy write isolation, provider settings and cost caps. Configure secrets only in approved runtime; never put credentials in code or logs.
 3. Run isolated production-composition and physical mobile acceptance; reconcile real migration source and approved maintenance window before route switch. No production gate flips, real migration, or payment activation until readiness evidence.
 4. Existing Square hosted payment activation remains separately approved; keep payment and refund gates false until approved. No additional expense authorized.

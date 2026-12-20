@@ -519,8 +519,8 @@ test('owned hosted payment cannot create or verify another rider payment',async 
 });
 
 test('production owned hosted checkout composes durable reservation and balance without a real provider',async t=>{
- const env={EXCURSION_ENVIRONMENT:'production',EXCURSION_LIVE_PAYMENT_ENABLED:'true',EXCURSION_LIVE_PAYMENTS_READY:'true',EXCURSION_SHARED_DISPATCH_READY:'true'};
- const {lock,cmd}=fixture(t,env),actor={role:'rider',id:'rider-a'},owner={role:'owner',id:'owner'},bookingId='excursion-test';
+ const env={EXCURSION_ENVIRONMENT:'production',EXCURSION_NOTIFICATIONS_ENABLED:'true',EXCURSION_NOTIFICATIONS_READY:'true',EXCURSION_LIVE_PAYMENT_ENABLED:'true',EXCURSION_LIVE_PAYMENTS_READY:'true',EXCURSION_SHARED_DISPATCH_READY:'true'};
+ const {lock,cmd,db}=fixture(t,env),actor={role:'rider',id:'rider-a'},owner={role:'owner',id:'owner'},bookingId='excursion-test';
  assert.equal(lock.executeGeneralRiderRequest({id:bookingId,action:'request',commandId:'request-test',expectedRevision:0,input:{...request,acknowledged:true}},actor,now).ok,true);
  assert.equal(lock.executeOwnerExcursionReview({id:bookingId,action:'approve',commandId:'review-test',expectedRevision:1,reviewed:true,repositionMinutes:15},owner,{holdMinutes:60,bufferMinutes:15},now).ok,true);
  let creates=0,at=now;
@@ -540,6 +540,7 @@ test('production owned hosted checkout composes durable reservation and balance 
  assert.equal((await run('balance','open')).status,'created');assert.equal(creates,2);
  assert.equal((await run('balance','verify')).status,'paid_in_full');
  const context=lock.readOwnedContext(bookingId,actor);assert.equal(context.booking.status,'completed');assert.equal(context.booking.finalFare.balanceCents,0);
+ assert.equal(db.prepare('SELECT recipient FROM booking_notifications WHERE event_key=?').get('excursion:'+bookingId+':6').recipient,actor.id);
 });
 test('rider cancellation is ownership-bound and replay safe; owner may cancel independently',t=>{
  const {lock}=fixture(t),owner={role:'owner',id:'owner'},rider={role:'rider',id:'rider-a'},other={role:'rider',id:'rider-b'};
@@ -550,8 +551,8 @@ test('rider cancellation is ownership-bound and replay safe; owner may cancel in
  assert.equal(lock.executeExcursionCancellation({id:'b',commandId:'b-cancel',expectedRevision:1},owner,now).booking.cancelReason,'driver');
 });
 test('production cancellation creates the policy refund obligation, verified refund is applied once',async t=>{
- const env={EXCURSION_ENVIRONMENT:'production',EXCURSION_LIVE_PAYMENT_ENABLED:'true',EXCURSION_LIVE_PAYMENTS_READY:'true',EXCURSION_LIVE_REFUNDS_ENABLED:'true',EXCURSION_SHARED_DISPATCH_READY:'true',EXCURSION_OWNER_EMAIL:'owner@example.test'};
- const {lock}=fixture(t,env),actor={role:'rider',id:'rider-a'},owner={role:'owner',id:'owner@example.test'},bookingId='excursion-refund';
+ const env={EXCURSION_ENVIRONMENT:'production',EXCURSION_NOTIFICATIONS_ENABLED:'true',EXCURSION_NOTIFICATIONS_READY:'true',EXCURSION_LIVE_PAYMENT_ENABLED:'true',EXCURSION_LIVE_PAYMENTS_READY:'true',EXCURSION_LIVE_REFUNDS_ENABLED:'true',EXCURSION_SHARED_DISPATCH_READY:'true',EXCURSION_OWNER_EMAIL:'owner@example.test'};
+ const {lock,db}=fixture(t,env),actor={role:'rider',id:'rider-a'},owner={role:'owner',id:'owner@example.test'},bookingId='excursion-refund';
  assert.equal(lock.executeGeneralRiderRequest({id:bookingId,action:'request',commandId:'request-refund',expectedRevision:0,input:{...request,pickupMs:pickup+2*86400000,acknowledged:true}},actor,now).ok,true);
  assert.equal(lock.executeOwnerExcursionReview({id:bookingId,action:'approve',commandId:'review-refund',expectedRevision:1,reviewed:true,repositionMinutes:15},owner,{holdMinutes:60,bufferMinutes:15},now).ok,true);
  const checkout={linkId:'link',orderId:'order',locationId:'location',url:'https://square.link/u/test'};
@@ -561,5 +562,7 @@ test('production cancellation creates the policy refund obligation, verified ref
  const cancel=lock.executeExcursionCancellation({id:bookingId,commandId:'cancel-refund',expectedRevision:3},actor,now);assert.equal(cancel.booking.refundDueCents,6000);
  let refunds=0;const drain=()=>runLiveRefundQueue({env,coordinator:lock,actor:owner,squareFactory:()=>({refundReservation:async intent=>{refunds++;assert.equal(intent.paymentId,'payment');assert.equal(intent.amountCents,6000);return {reference:'refund',paymentId:'payment',amountCents:6000,status:'COMPLETED',verified:true}}})});
  assert.deepEqual(await drain(),{completed:1,pending:0,review:0});assert.deepEqual(await drain(),{completed:0,pending:0,review:0});assert.equal(refunds,1);assert.equal(lock.readOwnedContext(bookingId,actor).booking.refundStatus,'completed');
+ assert.equal(db.prepare('SELECT recipient FROM booking_notifications WHERE event_key=?').get('excursion:'+bookingId+':5').recipient,actor.id);
  assert.deepEqual(await runLiveCheckoutMaintenance({env,coordinator:lock,actor:owner,now:()=>now,squareFactory:()=>({inspectReservation:()=>assert.fail()})}),{closed:0,refundPending:0,review:0});
 });
+
