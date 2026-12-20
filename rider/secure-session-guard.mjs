@@ -21,3 +21,12 @@ export function createSecureSessionGuard({request=globalThis.fetch,clock=Date.no
  }
  return Object.freeze({activity,logout});
 }
+
+// Mount only after the caller has verified the canonical server identity.
+// The caller owns UI transitions and legacy guard exclusion.
+export function mountSecureSessionGuard({guard=createSecureSessionGuard(),target=window}={}){
+ const activity=event=>{if(event.isTrusted)void guard.activity()};
+ const events=['pointerdown','keydown','touchstart','scroll'];
+ for(const event of events)target.addEventListener(event,activity,{passive:true});
+ return Object.freeze({logout:()=>guard.logout(),dispose:()=>{for(const event of events)target.removeEventListener(event,activity)}});
+}
