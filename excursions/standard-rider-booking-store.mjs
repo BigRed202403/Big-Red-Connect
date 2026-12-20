@@ -9,9 +9,9 @@ const whole=v=>Number.isSafeInteger(v)&&v>=0;
 const states=new Set(['REQUESTED','ACCEPTED','ENROUTE','ARRIVED','PICKED_UP','COMPLETED','CANCELLED','DECLINED']);
 const allowed={REQUESTED:['ACCEPTED','CANCELLED','DECLINED'],ACCEPTED:['ACCEPTED','ENROUTE','ARRIVED','PICKED_UP','COMPLETED','CANCELLED','DECLINED'],ENROUTE:['ARRIVED','PICKED_UP','COMPLETED','CANCELLED'],ARRIVED:['PICKED_UP','COMPLETED','CANCELLED'],PICKED_UP:['COMPLETED'],COMPLETED:[],CANCELLED:[],DECLINED:[]};
 export class StandardRiderBookingStore{
- constructor({storage,commitDispatch}){
+ constructor({storage,commitDispatch,notice=()=>{}}){
   if(!storage?.sql||typeof storage.transactionSync!=='function'||typeof commitDispatch!=='function')throw Error('Private dispatch transaction required');
-  this.storage=storage;this.sql=storage.sql;this.commitDispatch=commitDispatch;
+  this.storage=storage;this.sql=storage.sql;this.commitDispatch=commitDispatch;this.notice=notice;
   this.sql.exec('CREATE TABLE IF NOT EXISTS standard_rider_records (id TEXT PRIMARY KEY, rider_id TEXT NOT NULL, request_key TEXT NOT NULL, draft_hash TEXT NOT NULL, revision INTEGER NOT NULL, record TEXT NOT NULL, UNIQUE(rider_id,request_key))');
   this.sql.exec('CREATE INDEX IF NOT EXISTS standard_rider_owner_idx ON standard_rider_records(rider_id)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS standard_rider_commands (command_id TEXT PRIMARY KEY, payload TEXT NOT NULL, result TEXT NOT NULL)');
@@ -58,6 +58,7 @@ export class StandardRiderBookingStore{
    const existing=this.findRequest(owner,key,draftHash);if(existing)return existing;
    if(this.isManaged(booking.id)||this.sql.exec('SELECT id FROM booking_state WHERE id=?',booking.id).toArray().length)return {status:'conflict'};
    this.sql.exec('INSERT INTO standard_rider_records VALUES (?,?,?,?,?,?)',booking.id,owner,key,draftHash,1,JSON.stringify(booking));
+   this.notice('standard:'+booking.id+':request','admin_driver_live','driver_request');
    return {status:'requested',id:booking.id};
   });
  }
@@ -130,6 +131,7 @@ export class StandardRiderBookingStore{
   if(command){const result=this.commitDispatch(command,now);if(result?.ok!==true)return {status:'conflict'};}
   const revision=row.revision+1;
   this.sql.exec('UPDATE standard_rider_records SET revision=?,record=? WHERE id=?',revision,JSON.stringify(after),row.id);
+  if(before.status!==nextStatus&&row.rider_id!=='unassigned')this.notice('standard:'+row.id+':'+revision,row.rider_id,'rider_update',now);
   return {status:'updated',revision};
  }
  transitionDriver(actor,{id:bookingId,expectedRevision,commandId,status,window,fareCents,paymentMethod}={},now=Date.now()){
@@ -155,8 +157,10 @@ export class StandardRiderBookingStore{
    if(!['REQUESTED','ACCEPTED','ENROUTE','ARRIVED'].includes(before.status))return {status:'conflict'};
    // Unique stable command key within the trusted internal dispatch namespace.
    const result=this.#transition(row,'CANCELLED',{commandId:'rider-cancel:'+bookingId,now});
+   if(result.status==='updated')this.notice('standard:'+bookingId+':rider-cancel','admin_driver_live','driver_cancel',now);
    return result.status==='updated'?{status:'cancelled'}:{status:'conflict'};
   });
  }
 }
+
 

@@ -8,7 +8,7 @@ function fixture(t,patch={}){
 test('production runtime template defaults deny, binds only new private SQLite classes, and has zero route budget',async t=>{
  const mf=fixture(t);
  const vars=Object.fromEntries(meta.bindings.filter(b=>b.type==='plain_text').map(b=>[b.name,b.text]));
- for(const gate of ['EXCURSION_GENERAL_REQUEST_ENABLED','EXCURSION_OWNER_REVIEW_READY','EXCURSION_LIVE_PAYMENTS_READY','EXCURSION_LIVE_PAYMENT_ENABLED','EXCURSION_LIVE_REFUNDS_ENABLED','EXCURSION_STANDARD_MIGRATION_ENABLED','EXCURSION_STANDARD_DRIVER_READY','EXCURSION_STANDARD_MANUAL_READY','EXCURSION_STANDARD_FALLBACK_READY'])assert.equal(vars[gate],'false');
+ for(const gate of ['EXCURSION_NOTIFICATIONS_ENABLED','EXCURSION_NOTIFICATIONS_READY','EXCURSION_GENERAL_REQUEST_ENABLED','EXCURSION_OWNER_REVIEW_READY','EXCURSION_LIVE_PAYMENTS_READY','EXCURSION_LIVE_PAYMENT_ENABLED','EXCURSION_LIVE_REFUNDS_ENABLED','EXCURSION_STANDARD_MIGRATION_ENABLED','EXCURSION_STANDARD_DRIVER_READY','EXCURSION_STANDARD_MANUAL_READY','EXCURSION_STANDARD_FALLBACK_READY'])assert.equal(vars[gate],'false');
  assert.equal(vars.EXCURSION_ROUTE_DAILY_CAP,'0');assert.equal(vars.EXCURSION_ROUTE_RIDER_DAILY_CAP,'0');
  assert.equal(meta.bindings.some(b=>b.script_name||b.namespace_id||b.type==='secret_text'),false);
  assert.deepEqual(meta.bindings.filter(b=>b.type==='service').map(b=>({name:b.name,service:b.service})),[{name:'DRIVER_LOCATION',service:'location-reader'}]);
@@ -25,3 +25,4 @@ test('production runtime never releases rider page if prerequisites missing',asy
  const mf=fixture(t,{EXCURSION_RIDER_PAGES_READY:'true'});
  const res=await mf.dispatchFetch(origin+'/rider/rider.html');assert.equal(res.status,503);assert.doesNotMatch(await res.text(),/__brcSecurePageRelease/);
 });
+

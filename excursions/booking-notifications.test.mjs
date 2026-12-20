@@ -1,0 +1,45 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {BookingNotifications,oneSignalSender} from './booking-notifications.mjs';
+import {BookingCoordinator} from './booking-coordinator.mjs';
+const env={EXCURSION_ENVIRONMENT:'production',EXCURSION_NOTIFICATIONS_ENABLED:'true',EXCURSION_NOTIFICATIONS_READY:'true',EXCURSION_ONESIGNAL_APP_ID:'example-app',EXCURSION_ONESIGNAL_API_KEY:'example-key'};
+function fixture(t){
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ const storage={sql:{exec(q,...args){const stmt=db.prepare(q);if(/^SELECT\b/i.test(q))return {toArray:()=>stmt.all(...args)};stmt.run(...args);return {toArray:()=>[]}}},transactionSync(fn){db.exec('BEGIN IMMEDIATE');try{const r=fn();db.exec('COMMIT');return r}catch(e){db.exec('ROLLBACK');throw e}}};
+ return {db,storage,queue:new BookingNotifications(storage),rows:()=>db.prepare('SELECT * FROM booking_notifications ORDER BY event_key').all()};
+}
+test('notification retries preserve identifier and exclude booking details; provider acceptance is not delivery',async t=>{
+ const {queue,rows}=fixture(t);let now=1000000;const calls=[];
+ queue.enqueue('private-booking-id','admin_driver_live','driver_request',now);
+ queue.enqueue('private-booking-id','admin_driver_live','driver_request',now);
+ const send=oneSignalSender(env,async(url,init)=>{calls.push(JSON.parse(init.body));return new Response(JSON.stringify({id:'provider-id'}),{status:calls.length===1?500:200})});
+ const drain=()=>queue.drain({send,canPush:async()=>true,clock:()=>now});
+ await drain();assert.equal(rows()[0].state,'pending');await drain();assert.equal(calls.length,1);
+ now+=120000;await drain();assert.equal(rows()[0].state,'accepted');assert.equal(calls.length,2);
+ assert.deepEqual(calls[0],calls[1]);assert.equal(calls[0].include_aliases.external_id[0],'admin_driver_live');assert.doesNotMatch(JSON.stringify(calls[0]),/private-booking-id|phone|address/);
+});
+test('honors present push consent, rejects invalid aliases and expires stale notices',async t=>{
+ const {queue,rows}=fixture(t);const now=2000000;let sent=0;
+ queue.enqueue('a','rider-a','rider_update',now);queue.enqueue('b','rider-b','rider_update',now-16*60000);queue.enqueue('c','4055550100','rider_update',now);
+ await queue.drain({send:async()=>{sent++;return 'accepted'},canPush:async()=>false,clock:()=>now});
+ assert.equal(sent,0);assert.deepEqual(rows().map(r=>r.state),['suppressed','expired']);
+});
+test('provider fails closed without release gates or acceptance ID',async()=>{
+ let calls=0;const fetcher=async()=>{calls++;return Response.json({id:''})};
+ assert.equal(await oneSignalSender({...env,EXCURSION_NOTIFICATIONS_ENABLED:'false'},fetcher)({},'x'),'review');assert.equal(calls,0);
+ assert.equal(await oneSignalSender(env,fetcher)({},'x'),'review');assert.equal(calls,1);
+});
+test('standard notifications are written once in the booking transaction and cancelled rider alert is driver-only',async t=>{
+ const {db,storage,rows}=fixture(t);const lock=new BookingCoordinator({storage},env);
+ const b={id:'standard-a',rider:{riderId:'rider-a',phone:'4055550100'},status:'REQUESTED',type:'RESERVATION'};
+ const h='a'.repeat(64);
+ assert.equal(lock.createOwnedStandard('rider-a','key',h,b).status,'requested');
+ assert.equal(lock.createOwnedStandard('rider-a','key',h,b).status,'requested');
+ assert.equal(rows().length,1);
+ assert.equal((await lock.cancelOwnedStandard('rider-b','standard-a')).status,'not_found');assert.equal(rows().length,1);
+ assert.equal((await lock.cancelOwnedStandard('rider-a','standard-a')).status,'cancelled');
+ assert.equal((await lock.cancelOwnedStandard('rider-a','standard-a')).status,'cancelled');
+ assert.equal(rows().length,3);assert.equal(rows().filter(r=>r.kind==='driver_cancel').length,1);
+ assert.doesNotMatch(JSON.stringify(rows()),/4055550100/);assert.equal(db.prepare('SELECT count(*) AS n FROM booking_projection').get().n,0);
+});

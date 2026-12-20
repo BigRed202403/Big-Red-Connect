@@ -1,3 +1,4 @@
+import {BookingNotifications,notificationsEnabled,oneSignalSender} from './booking-notifications.mjs';
 import {resolveSettlementReceipt} from './settlement-receipt-resolver.mjs';
 import {SquareFeeLedger} from './square-fees.mjs';
 import {readFinancialPage,readDriverPayment,readRiderPayment} from './financial-reconciliation.mjs';
@@ -16,9 +17,9 @@ import {projectPending} from './booking-projection.mjs';
 const nonempty=x=>typeof x==='string'&&x.trim().length>0&&x.length<=200;
 const whole=n=>Number.isSafeInteger(n)&&n>=0;
 export class BookingCoordinator extends ReservationLock {
- constructor(ctx,env={}){
+ constructor(ctx,env={},canPush=async()=>false){
   super(ctx);
-  this.env=env;
+  this.env=env;this.canPush=canPush;
   this.sql.exec('CREATE TABLE IF NOT EXISTS reservation_payment_dispositions (reference TEXT PRIMARY KEY, booking_id TEXT NOT NULL UNIQUE, attempt_id TEXT NOT NULL, disposition TEXT NOT NULL, amount_cents INTEGER NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS refund_queue (booking_id TEXT PRIMARY KEY, payment_id TEXT NOT NULL UNIQUE, state TEXT NOT NULL)');
   const guardHostedReference=(table,reference)=>{
@@ -51,7 +52,21 @@ export class BookingCoordinator extends ReservationLock {
   this.sql.exec('CREATE TABLE IF NOT EXISTS standard_payment_settlements (booking_id TEXT PRIMARY KEY, reference TEXT NOT NULL UNIQUE, method TEXT NOT NULL, amount_cents INTEGER NOT NULL, settled_ms INTEGER NOT NULL, confirmed_by TEXT)');
   const routeLimit=v=>typeof v==='string'&&/^\d{1,8}$/.test(v)?Number(v):0;
   this.standardRouteBudget=new StandardRouteBudget(this.storage,{dailyTotal:routeLimit(env.EXCURSION_ROUTE_DAILY_CAP),dailyPerRider:routeLimit(env.EXCURSION_ROUTE_RIDER_DAILY_CAP)});
-  this.standardRiders=new StandardRiderBookingStore({storage:this.storage,commitDispatch:(c,now)=>this.commit(c,now)});
+  this.notices=new BookingNotifications(this.storage);
+  this.noticeTask=null;
+  this.standardRiders=new StandardRiderBookingStore({storage:this.storage,commitDispatch:(c,now)=>this.commit(c,now),notice:(...args)=>this.notice(...args)});
+ }
+ notice(...args){if(notificationsEnabled(this.env))this.notices.enqueue(...args)}
+ async scheduleNotices(){
+  if(!notificationsEnabled(this.env))return;
+  const when=Date.now()+1000,existing=await this.storage.getAlarm();
+  if(existing===null||existing>when)await this.storage.setAlarm(when);
+ }
+ async flushNotices(){
+  if(!notificationsEnabled(this.env))return;
+  if(this.noticeTask)return this.noticeTask;
+  this.noticeTask=this.notices.drain({send:oneSignalSender(this.env),canPush:this.canPush}).finally(()=>{this.noticeTask=null});
+  return this.noticeTask;
  }
  async flushProjection(){
   if(!this.env.BOOKING_PROJECTION_KV)return {written:0,failed:0,disabled:true};
@@ -66,9 +81,10 @@ export class BookingCoordinator extends ReservationLock {
   if(existing===null||existing>when)await this.storage.setAlarm(when);
  }
  async alarm(){
-  if(!this.env.BOOKING_PROJECTION_KV)return;
+  if(!this.env.BOOKING_PROJECTION_KV&&!notificationsEnabled(this.env))return;
   // Arm the next attempt before I/O, so a restart cannot strand the queue.
-  await this.storage.setAlarm(Date.now()+60000);
+  await this.storage.setAlarm(Date.now()+(notificationsEnabled(this.env)?30000:60000));
+  await this.flushNotices();
   await this.flushProjection();
   // A periodic alarm is intentionally retained while the projection binding
   // is enabled; this avoids a lost wakeup during concurrent booking updates.
@@ -413,7 +429,7 @@ export class BookingCoordinator extends ReservationLock {
    const booking=this.sql.exec('SELECT id FROM booking_state WHERE id=?',c.id).toArray()[0];
    if((booking&&!existing)||(existing&&(!booking||existing.rider_id!==actor.id)))return {ok:false,error:'booking unavailable'};
    const result=this.commit(c,now);
-   if(result.ok&&!existing)this.sql.exec('INSERT INTO booking_rider_owners VALUES (?,?)',c.id,actor.id);
+   if(result.ok&&!existing){this.sql.exec('INSERT INTO booking_rider_owners VALUES (?,?)',c.id,actor.id);this.notice('excursion:'+c.id+':request','admin_driver_live','driver_request',now);}
    return result;
   });
  }
@@ -583,6 +599,11 @@ export class BookingCoordinator extends ReservationLock {
   const revision=c.expectedRevision+1, record=JSON.stringify(next);
   sql.exec('INSERT INTO booking_state VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record',c.id,revision,record);
   sql.exec('INSERT INTO booking_projection VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record',c.id,revision,record);
+  if(old&&next.kind!=='standard'&&['approve','confirm','operational_arrive','operational_start','operational_finish','settle','cancel','expire','operational_no_show'].includes(c.action)){
+   const owner=sql.exec('SELECT rider_id FROM booking_rider_owners WHERE booking_id=?',c.id).toArray()[0];
+   if(owner)this.notice('excursion:'+c.id+':'+revision,owner.rider_id,'rider_update',now);
+   if(c.action==='cancel'&&input.reason==='rider')this.notice('excursion:'+c.id+':rider-cancel','admin_driver_live','driver_cancel',now);
+  }
   if(c.action==='cancel'){
    const obligation=this.refundObligation(c.id);
    if(obligation)this.enqueueRefund(c.id,obligation.paymentId);
@@ -592,6 +613,7 @@ export class BookingCoordinator extends ReservationLock {
   return result;
  }
 }
+
 
 
 

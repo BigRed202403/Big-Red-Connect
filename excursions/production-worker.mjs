@@ -59,7 +59,7 @@ export function createProductionOwnerAuthenticator({ctx,env}={}){
  };
 }
 export class ProductionBookingCoordinator extends DurableObject{
- constructor(ctx,env){super(ctx,env);this.bindings=env;this.impl=new BookingCoordinator(ctx,env)}
+ constructor(ctx,env){super(ctx,env);this.bindings=env;this.impl=new BookingCoordinator(ctx,env,async id=>{const p=JSON.parse(await createProductionProfileStorage(env.RIDER_PROFILE_PRIVATE).get("profile:"+id));return p?.riderId===id&&["push","both"].includes(p.notifyPref)})}
  #check(){if(!standardReady(this.bindings))throw Error('Standard bookings unavailable')}
  // The clock is read within the production object, not from HTTP bodies.
  editDriverStandard(actor,command){if(!manualReady(this.bindings)||this.bindings.EXCURSION_STANDARD_FALLBACK_READY!=='true'||!ownerMatches(actor,this.bindings))throw Error('Secure edit unavailable');return this.impl.editDriverStandard(actor,command)}
@@ -69,31 +69,32 @@ export class ProductionBookingCoordinator extends DurableObject{
  beginStandardQuote(owner,key){this.#check();return this.impl.beginStandardQuote(owner,key)}
  completeStandardQuote(owner,key,token,quote){this.#check();return this.impl.completeStandardQuote(owner,key,token,quote)}
  reserveStandardRouteBudget(owner,calls){this.#check();return this.impl.reserveStandardRouteBudget(owner,calls)}
- createOwnedStandard(...args){this.#check();return this.impl.createOwnedStandard(...args)}
+ async createOwnedStandard(...args){this.#check();await this.impl.scheduleNotices();return this.impl.createOwnedStandard(...args)}
  readOwnedStandard(...args){this.#check();return this.impl.readOwnedStandard(...args)}
  listOwnedStandard(...args){this.#check();return this.impl.listOwnedStandard(...args)}
- cancelOwnedStandard(owner,id){this.#check();return this.impl.cancelOwnedStandard(owner,id)}
+ async cancelOwnedStandard(owner,id){this.#check();await this.impl.scheduleNotices();return this.impl.cancelOwnedStandard(owner,id)}
  readDriverStandard(actor,id){this.#check();if(!ownerMatches(actor,this.bindings))return null;return this.impl.readDriverStandard(actor,id)}
  listDriverStandard(actor){this.#check();if(!ownerMatches(actor,this.bindings))return null;return this.impl.listDriverStandard(actor)}
- transitionDriverStandard(actor,command){this.#check();if(!ownerMatches(actor,this.bindings))return {status:'conflict'};return this.impl.transitionDriverStandard(actor,command)}
+ async transitionDriverStandard(actor,command){this.#check();if(!ownerMatches(actor,this.bindings))return {status:'conflict'};await this.impl.scheduleNotices();return this.impl.transitionDriverStandard(actor,command)}
  importLegacyStandardSnapshot(actor,plan){
   const e=this.bindings;
   if(!production(e)||e.EXCURSION_STANDARD_MIGRATION_ENABLED!=='true'||e.EXCURSION_LEGACY_BOOKINGS_FENCED!=='true'||!ownerMatches(actor,e)||e.EXCURSION_STANDARD_BOOKINGS_READY==='true')throw Error('Legacy migration unavailable');
   return this.impl.importLegacyStandardSnapshot(plan)
  }
- executeGeneralRiderRequest(command,actor){if(!generalReady(this.bindings))throw Error('Excursion request unavailable');return this.impl.executeGeneralRiderRequest(command,actor)}
- executeOwnerExcursionReview(actor,command){
+ async executeGeneralRiderRequest(command,actor){if(!generalReady(this.bindings))throw Error('Excursion request unavailable');await this.impl.scheduleNotices();return this.impl.executeGeneralRiderRequest(command,actor)}
+ async executeOwnerExcursionReview(actor,command){
   if(!ownerReviewReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Owner review unavailable');
-  return this.impl.executeOwnerExcursionReview(command,actor,{holdMinutes:intConfig(this.bindings.EXCURSION_HOLD_MINUTES),bufferMinutes:intConfig(this.bindings.EXCURSION_STANDARD_BUFFER_MINUTES)})
+  await this.impl.scheduleNotices();return this.impl.executeOwnerExcursionReview(command,actor,{holdMinutes:intConfig(this.bindings.EXCURSION_HOLD_MINUTES),bufferMinutes:intConfig(this.bindings.EXCURSION_STANDARD_BUFFER_MINUTES)})
  }
  async runOwnedHostedPayment(actor,command){
   if(!paymentReady(this.bindings))return {status:'unavailable'};
+  await this.impl.scheduleNotices();
   return runOwnedHostedPayment({env:this.bindings,coordinator:this.impl,actor,bookingId:command?.bookingId,purpose:command?.purpose,action:command?.action})
  }
- executeExcursionCancellation(actor,command){
+ async executeExcursionCancellation(actor,command){
   this.#ops();
   if(!paymentReady(this.bindings)||!(actor?.role==='rider'||ownerMatches(actor,this.bindings)))return {ok:false};
-  return this.impl.executeExcursionCancellation(command,actor)
+  await this.impl.scheduleNotices();return this.impl.executeExcursionCancellation(command,actor)
  }
  async runRefundMaintenance(actor){
   if(!paymentReady(this.bindings)||!ownerMatches(actor,this.bindings)||this.bindings.EXCURSION_LIVE_REFUNDS_ENABLED!=='true')throw Error('Refund maintenance unavailable');
@@ -104,7 +105,7 @@ export class ProductionBookingCoordinator extends DurableObject{
  #ops(){if(!production(this.bindings)||this.bindings.EXCURSION_SHARED_DISPATCH_READY!=='true'||this.bindings.EXCURSION_OPERATIONAL_TIMING_ENABLED!=='true')throw Error('Excursion operations unavailable')}
  readOwnedExcursions(actor){this.#ops();return this.impl.readOwnedExcursions(actor)}
  readOperationalBoard(actor){this.#ops();if(!ownerMatches(actor,this.bindings))return null;return this.impl.readOperationalBoard(actor)}
- executeOperationalTiming(command,actor){this.#ops();if(!ownerMatches(actor,this.bindings))return {ok:false};return this.impl.executeOperationalTiming(command,actor)}
+ async executeOperationalTiming(command,actor){this.#ops();if(!ownerMatches(actor,this.bindings))return {ok:false};await this.impl.scheduleNotices();return this.impl.executeOperationalTiming(command,actor)}
  // Private namespace HTTP calls are restricted even within the project.
  fetch(req){if(production(this.bindings)&&this.bindings.EXCURSION_RIDER_ENABLED==='true'&&new URL(req.url).pathname==='/owned-rider-payment'&&req.method==='POST')return this.impl.fetch(req);return hidden()}
  alarm(){return this.impl.alarm()}
@@ -208,3 +209,4 @@ export default {
   }catch{return fail()}
  }
 };
+
