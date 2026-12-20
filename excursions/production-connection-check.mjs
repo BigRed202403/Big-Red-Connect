@@ -17,3 +17,31 @@ export async function checkProductionConnections(env,{fetcher=fetch}={}){
  }catch{result.square='unavailable'}
  return result;
 }
+
+export const PRODUCTION_MAPS_SMOKE_OBJECT='production-maps-smoke-v1';
+export function mapsSmokeEnabled(e){
+ return e?.EXCURSION_ENVIRONMENT==='production'&&e.EXCURSION_MAPS_SMOKE_ENABLED==='true'&&e.EXCURSION_MIGRATION_ENABLED==='true'&&e.EXCURSION_MIGRATION_EXECUTE_ENABLED==='false'&&e.EXCURSION_LIVE_PAYMENT_ENABLED==='false'&&e.EXCURSION_ROUTE_DAILY_CAP==='0'&&e.EXCURSION_ROUTE_RIDER_DAILY_CAP==='0';
+}
+// One permanent claim in an isolated named SQLite object. Persist it before
+// crossing the RPC boundary. A failure, crash, or timeout consumes the attempt;
+// never retry automatically. Fixed public-city coordinates, no customer data.
+export async function runProductionMapsSmoke(env,storage){
+ if(!mapsSmokeEnabled(env)||!storage?.sql||typeof storage.transactionSync!=='function'||typeof env.PRIVATE_ROUTING?.computeRoute!=='function')return {status:'unavailable'};
+ const sql=storage.sql;
+ const prior=storage.transactionSync(()=>{
+  sql.exec("CREATE TABLE IF NOT EXISTS maps_smoke (id INTEGER PRIMARY KEY CHECK(id=1), status TEXT NOT NULL)");
+  const rows=sql.exec("SELECT status FROM maps_smoke WHERE id=1").toArray();
+  if(rows.length)return rows[0].status;
+  sql.exec("INSERT INTO maps_smoke (id,status) VALUES (1,'attempted')");
+  return null;
+ });
+ if(prior)return {status:prior};
+ let status='failed';
+ try{
+  const v=await env.PRIVATE_ROUTING.computeRoute('standard',{origin:{location:{latLng:{latitude:35.4676,longitude:-97.5164}}},destination:{location:{latLng:{latitude:35.481,longitude:-97.531}}},intermediates:[]});
+  const route=v?.routes?.[0];
+  if(Number.isSafeInteger(route?.distanceMeters)&&route.distanceMeters>0&&typeof route.duration==='string'&&/^\d+(?:\.\d+)?s$/.test(route.duration)&&Number(route.duration.slice(0,-1))>0&&route.legs?.length===1)status='verified';
+ }catch{/* no retries, no provider response or key exposed */}
+ sql.exec("UPDATE maps_smoke SET status=? WHERE id=1",status);
+ return {status};
+}
