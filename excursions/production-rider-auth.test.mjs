@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {createProductionRiderAuth,productionRiderAuthReady,PRODUCTION_LOGIN_PATH as path,PRODUCTION_QUO_PATH as hook} from './production-rider-auth.mjs';
+import {createProductionRiderAuth,productionRiderAuthReady,productionQuoPreflight,PRODUCTION_LOGIN_PATH as path,PRODUCTION_QUO_PATH as hook} from './production-rider-auth.mjs';
 
 const origin='https://example.test',phone='+12025550101',other='+12025550102',business='+12025550100',secretBytes=new Uint8Array(32).fill(7);
 const envBase={EXCURSION_ENVIRONMENT:'production',EXCURSION_PRODUCTION_RIDER_AUTH_ENABLED:'true',EXCURSION_REVIEWED_IDENTITY_READY:'true',EXCURSION_QUO_INBOUND_ENABLED:'true',EXCURSION_LEGACY_PROFILE_FENCED:'true',EXCURSION_RIDER_ORIGIN:origin,EXCURSION_IDENTITY_ADMIN_ORIGIN:origin,QUO_BUSINESS_PHONE:business,QUO_ORG_ID:'ORexample',QUO_INBOX_ID:'PNexample',QUO_WEBHOOK_SECRET:'whsec_'+Buffer.from(secretBytes).toString('base64')};
@@ -111,3 +111,16 @@ test('reviewed production phone session gates owned standard bookings and never 
  assert.deepEqual(calls,[['list','rider-first'],['read','rider-first','second'],['cancel','rider-first','first']]);
 });
 
+
+test('Quo preflight is explicitly gated, verifies signatures, never composes rider auth, and yields to operational auth',async()=>{
+ const f=fixture(),message='BRC VERIFY '+'a'.repeat(32),env={...f.env,EXCURSION_PRODUCTION_RIDER_AUTH_ENABLED:'false'};
+ assert.equal(await productionQuoPreflight(await f.signed(message),env,f.config.now),null);
+ env.EXCURSION_QUO_PREFLIGHT_ENABLED='true';
+ assert.equal((await productionQuoPreflight(await f.signed(message),env,f.config.now)).status,204);
+ assert.equal((await productionQuoPreflight(await f.signed(message,phone,true),env,f.config.now)).status,401);
+ assert.equal((await productionQuoPreflight(new Request(origin+hook),env,f.config.now)).status,404);
+ assert.equal(await productionQuoPreflight(new Request(origin+path),env,f.config.now),null);
+ assert.equal(await productionQuoPreflight(await f.signed(message),{...env,EXCURSION_ENVIRONMENT:'staging'},f.config.now),null);
+ assert.equal(await productionQuoPreflight(await f.signed(message),{...env,EXCURSION_PRODUCTION_RIDER_AUTH_ENABLED:'true'},f.config.now),null);
+ assert.equal(f.db.prepare('SELECT count(*) AS n FROM sqlite_master').get().n,0);
+});

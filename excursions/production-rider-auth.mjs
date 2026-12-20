@@ -19,6 +19,13 @@ const hidden=()=>Response.json({error:'not found'},{status:404,headers:{'Cache-C
 export function productionRiderAuthReady(env){
  return env?.EXCURSION_ENVIRONMENT==='production'&&env.EXCURSION_PRODUCTION_RIDER_AUTH_ENABLED==='true'&&env.EXCURSION_REVIEWED_IDENTITY_READY==='true'&&env.EXCURSION_QUO_INBOUND_ENABLED==='true'&&env.EXCURSION_LEGACY_PROFILE_FENCED==='true';
 }
+// The isolated preflight authenticates only a provider delivery. No storage,
+ // identity, session, payment or outbound-message dependency is reachable.
+export async function productionQuoPreflight(request,env,now=Date.now){
+ if(new URL(request.url).pathname!==PRODUCTION_QUO_PATH||env?.EXCURSION_ENVIRONMENT!=='production'||env.EXCURSION_QUO_PREFLIGHT_ENABLED!=='true'||productionRiderAuthReady(env))return null;
+ const webhook=await createQuoInboundWebhook({environment:'production',productionReady:true,enabled:true,origin:env.EXCURSION_RIDER_ORIGIN,secret:env.QUO_WEBHOOK_SECRET,orgId:env.QUO_ORG_ID,inboxId:env.QUO_INBOX_ID,businessPhone:env.QUO_BUSINESS_PHONE,acceptVerifiedMessage:async()=>{},now});
+ return webhook(request);
+}
 export async function createProductionRiderAuth({ctx,env,phoneKeySecret,loadExistingProfile,profileStore,standardBookingAdapter,authenticateOwner,resolveClientKey,now=Date.now}={}){
  if(!productionRiderAuthReady(env)||!ctx?.storage?.sql||typeof loadExistingProfile!=='function'||typeof authenticateOwner!=='function'||typeof resolveClientKey!=='function')throw Error('Production rider authorization unavailable');
  const origin=env.EXCURSION_RIDER_ORIGIN;

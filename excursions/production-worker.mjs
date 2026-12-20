@@ -9,7 +9,7 @@ import {standardSettlementEnabled,readStandardSettlement,settleStandardReceived,
 import {DurableObject} from 'cloudflare:workers';
 import {BookingCoordinator} from './booking-coordinator.mjs';
 import {RiderProfileStore} from './rider-profile-store.mjs';
-import {createProductionRiderAuth,productionRiderAuthReady,PRODUCTION_RIDER_AUTH_OBJECT} from './production-rider-auth.mjs';
+import {createProductionRiderAuth,productionRiderAuthReady,productionQuoPreflight,PRODUCTION_RIDER_AUTH_OBJECT} from './production-rider-auth.mjs';
 import {createProductionProfileStorage} from './production-profile-storage.mjs';
 import {createProductionWorkerHost} from './production-worker-host.mjs';
 import {createStandardBookingAdapter,standardBookingCoordinatorBinding} from './standard-booking-adapter.mjs';
@@ -184,6 +184,7 @@ export default {
   if(!production(env))return hidden();
   try{
    const u=new URL(req.url),origin=env.EXCURSION_RIDER_ORIGIN;
+   const preflight=await productionQuoPreflight(req,env);if(preflight)return preflight;
    const authenticate=createProductionOwnerAuthenticator({ctx,env,request:req});
    if(u.pathname==='/secure-admin/rider-identity-review'){
     if(u.origin!==env.EXCURSION_IDENTITY_ADMIN_ORIGIN||u.search||req.method!=='POST'||req.headers.get('Origin')!==u.origin||req.headers.get('Sec-Fetch-Site')==='cross-site'||!productionRiderAuthReady(env))return hidden();
