@@ -1,0 +1,35 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {readPrivateProfileSnapshot,seedVerifiedProfiles} from './private-profile-migration.mjs';import {readPrivateStandardBookingSnapshot} from './standard-booking-migration.mjs';import {runProductionMigration,createProductionMigrationHost} from './production-migration-host.mjs';
+const owner={role:'owner',id:'owner@example.test'},now=1000000,origin='https://example.test';
+const profiles=[{riderId:'rider-a',phone:'4055550100',name:'Example',notes:'private'}],bookings=[{id:'closed',status:'COMPLETED',rider:{riderId:'rider-a',phone:'4055550100'}}];
+function kv(prefix,records,key){
+ const rows=new Map(records.map(v=>[prefix+v[key],JSON.stringify(v)]));
+ return {list:async()=>({keys:[...rows.keys()].map(name=>({name})),list_complete:true}),get:async keys=>Array.isArray(keys)?new Map(keys.map(k=>[k,rows.get(k)])):rows.get(keys)};
+}
+async function fixture(){
+ const stored=new Map();let calls=0;
+ const profileKV=kv('profile:',profiles,'riderId'),bookingKV=kv('booking:',bookings,'id');
+ const p=await readPrivateProfileSnapshot(profileKV,{bulk:true}),b=await readPrivateStandardBookingSnapshot(bookingKV,{bulk:true});
+ const env={EXCURSION_ENVIRONMENT:'production',EXCURSION_MIGRATION_ENABLED:'true',EXCURSION_STANDARD_MIGRATION_ENABLED:'true',EXCURSION_OWNER_EMAIL:owner.id,EXCURSION_LEGACY_BOOKINGS_FENCED:'true',EXCURSION_LEGACY_PROFILE_FENCED:'true',EXCURSION_MIGRATION_DRAINED_MS:String(now-120000),EXCURSION_MIGRATION_FENCE_REFERENCE:'verified-test-deployment',EXCURSION_MIGRATION_BOOKING_DIGEST:b.digest,EXCURSION_MIGRATION_PROFILE_DIGEST:p.digest,LEGACY_PROFILE_SOURCE:profileKV,LEGACY_BOOKINGS_SOURCE:bookingKV,RIDER_PROFILE_PRIVATE:{getByName:id=>({read:async()=>stored.get(id)??null,seed:async(_,v)=>{stored.set(id,v);return {ok:true}}})}};
+ const expected={profileDigest:p.digest,bookingDigest:b.digest};
+ const run=(action,patch={},extra={})=>runProductionMigration({env:{...env,...patch},actor:owner,action,expected,now:()=>now,commitBookings:async(a,plan)=>{calls++;assert.equal(plan.records[0].owner,null);assert.equal(plan.records[0].record.rider.riderId,null);return {status:calls===1?'imported':'already-imported',records:1,accepted:0}},...extra});
+ return {run,env,stored,calls:()=>calls};
+}
+test('private previews disclose counts and digests only, execution refuses unfenced or changed source',async()=>{
+ const f=await fixture(),preview=await f.run('preview');assert.equal(preview.status,'preview');assert.equal(preview.bookings,1);assert.doesNotMatch(JSON.stringify(preview),/4055550100|rider-a|private/);
+ for(const patch of [{EXCURSION_LEGACY_BOOKINGS_FENCED:'false'},{EXCURSION_MIGRATION_DRAINED_MS:String(now)},{EXCURSION_MIGRATION_PROFILE_DIGEST:'a'.repeat(64)},{EXCURSION_TRANSACTIONAL_PROFILE_READY:'true'}])assert.notEqual((await f.run('execute',patch)).status,'migrated');
+ assert.equal(f.stored.size,0);assert.equal(f.calls(),0);
+ assert.equal((await f.run('execute',{}, {expected:{}})).status,'review_required');
+});
+test('migration seeds profiles without login approval and imports closed history only; replay never overwrites',async()=>{
+ const f=await fixture();assert.deepEqual(await f.run('execute'),{status:'migrated',profiles:1,bookings:1,driverOnlyHistory:1});
+ assert.deepEqual(await f.run('execute'),{status:'migrated',profiles:1,bookings:1,driverOnlyHistory:1});assert.equal(f.stored.size,1);
+ f.stored.set('rider-a',{...profiles[0],name:'Changed'});assert.equal((await f.run('execute')).status,'review_required');assert.equal(f.calls(),2);
+});
+test('duplicate phone and active ride stop migration; owner endpoint rejects forged identity and body',async()=>{
+ await assert.rejects(readPrivateProfileSnapshot(kv('profile:',[...profiles,{...profiles[0],riderId:'rider-b'}],'riderId'),{bulk:true}));
+ const f=await fixture();const active=await readPrivateStandardBookingSnapshot(kv('booking:',[{...bookings[0],status:'REQUESTED'}],'id'),{bulk:true});
+ assert.equal((await f.run('execute',{}, {readBookings:async()=>active})).status,'review_required');assert.equal(f.stored.size,0);
+ const host=createProductionMigrationHost({origin,authenticate:async()=>null,execute:()=>assert.fail()});
+ const r=new Request(origin+'/secure-admin/migration',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({action:'preview'})});
+ assert.equal((await host(r,f.env)).status,401);
+});

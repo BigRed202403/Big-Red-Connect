@@ -1,0 +1,54 @@
+import {readPrivateProfileSnapshot,seedVerifiedProfiles} from './private-profile-migration.mjs';
+import {readPrivateStandardBookingSnapshot,prepareStandardBookingMigration} from './standard-booking-migration.mjs';
+const digest=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+const owner=(a,e)=>a?.role==='owner'&&typeof e.EXCURSION_OWNER_EMAIL==='string'&&a.id===e.EXCURSION_OWNER_EMAIL.toLowerCase();
+const closed=new Set(['COMPLETED','CANCELLED','DECLINED']);
+export const migrationEnabled=e=>e?.EXCURSION_ENVIRONMENT==='production'&&e.EXCURSION_MIGRATION_ENABLED==='true'&&e.EXCURSION_STANDARD_MIGRATION_ENABLED==='true'&&e.EXCURSION_STANDARD_BOOKINGS_READY!=='true'&&e.EXCURSION_TRANSACTIONAL_PROFILE_READY!=='true'&&e.EXCURSION_RIDER_PAGES_READY!=='true';
+function evidence(env,now){
+ const t=Number(env.EXCURSION_MIGRATION_DRAINED_MS);
+ // Operator must independently verify actual deployed fence, writer inventory
+ // and drain before recording the evidence in runtime config. This code checks
+ // freshness, exact source digests and closed-booking state, not just a flag.
+ if(env.EXCURSION_LEGACY_BOOKINGS_FENCED!=='true'||env.EXCURSION_LEGACY_PROFILE_FENCED!=='true'||!Number.isSafeInteger(t)||t<1||now-t<120000||now-t>86400000||!digest(env.EXCURSION_MIGRATION_BOOKING_DIGEST)||!digest(env.EXCURSION_MIGRATION_PROFILE_DIGEST)||!env.EXCURSION_MIGRATION_FENCE_REFERENCE)throw Error('Verified fence and drain required');
+ return {legacyIngressBlocked:true,directIngressBlocked:true,allLegacyWritersStopped:true,outstandingWritesDrained:true,sourceSnapshotVerified:true,sourceDigest:env.EXCURSION_MIGRATION_BOOKING_DIGEST};
+}
+export async function runProductionMigration({env,actor,action,expected,now=Date.now,readProfiles=()=>readPrivateProfileSnapshot(env.LEGACY_PROFILE_SOURCE,{bulk:true}),readBookings=()=>readPrivateStandardBookingSnapshot(env.LEGACY_BOOKINGS_SOURCE,{bulk:true}),commitBookings}={}){
+ if(!migrationEnabled(env)||!owner(actor,env)||!['preview','execute'].includes(action))return {status:'unavailable'};
+ try{
+  const profiles=await readProfiles(),bookings=await readBookings();
+  if(!profiles.complete||!bookings.complete||!digest(profiles.digest)||!digest(bookings.digest))throw Error();
+  const active=bookings.records.filter(b=>!closed.has(String(b.status).toUpperCase())).length;
+  const summary={profiles:profiles.records.length,bookings:bookings.records.length,active,profileDigest:profiles.digest,bookingDigest:bookings.digest};
+  if(action==='preview')return {status:'preview',...summary};
+  evidence(env,now());
+  if(active||expected?.profileDigest!==profiles.digest||expected?.bookingDigest!==bookings.digest||profiles.digest!==env.EXCURSION_MIGRATION_PROFILE_DIGEST||bookings.digest!==env.EXCURSION_MIGRATION_BOOKING_DIGEST) return {status:'review_required'};
+  // Historical records remain owner-only until separately reviewed. Do not
+  // automatically resolve ownership from the legacy phone or rider ID.
+  const plan=await prepareStandardBookingMigration({readEvidence:async()=>evidence(env,now()),readSnapshot:readBookings,resolveReviewedOwner:async()=>null,resolveWindow:async()=>{throw Error('Active booking must finish')},now:now()});
+  if(!plan.ready||plan.sourceDigest!==bookings.digest)return {status:'review_required'};
+  const check=await readProfiles();if(check.digest!==profiles.digest)return {status:'review_required'};
+  const seeds=await seedVerifiedProfiles({snapshot:profiles,expectedDigest:profiles.digest,namespace:env.RIDER_PROFILE_PRIVATE});
+  // Recheck source after idempotent seeds and before atomic booking import.
+  if((await readProfiles()).digest!==profiles.digest||(await readBookings()).digest!==bookings.digest)return {status:'review_required'};
+  evidence(env,now());
+  const imported=await commitBookings(actor,plan);
+  if(!['imported','already-imported'].includes(imported?.status)||imported.records!==summary.bookings||imported.accepted!==0)throw Error();
+  return {status:'migrated',profiles:seeds.total,bookings:imported.records,driverOnlyHistory:plan.counts.unassignedClosed};
+ }catch{return {status:'review_required'}}
+}
+export function createProductionMigrationHost({origin,authenticate,execute}){
+ const json=(v,status)=>Response.json(v,{status,headers:{'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff'}});
+ return async(req,env)=>{
+  const u=new URL(req.url);if(!migrationEnabled(env)||u.origin!==origin||u.pathname!=='/secure-admin/migration'||u.search||req.headers.get('Sec-Fetch-Site')==='cross-site')return json({error:'not found'},404);
+  if(req.method!=='POST')return json({error:'method not allowed'},405);
+  if(req.headers.get('Origin')!==origin)return json({error:'forbidden'},403);
+  const actor=await authenticate(req,env);if(!owner(actor,env))return json({error:'unauthorized'},401);
+  let b;try{
+   if(req.headers.get('Content-Type')?.split(';')[0].trim()!=='application/json'||!req.body)throw Error();
+   const reader=req.body.getReader(),d=new TextDecoder('utf-8',{fatal:true});let n=0,s='';
+   try{while(true){const {done,value}=await reader.read();if(done)break;n+=value.byteLength;if(n>1024){await reader.cancel();throw Error()}s+=d.decode(value,{stream:true})}s+=d.decode()}finally{reader.releaseLock()}
+   b=JSON.parse(s);if(b?.action==='preview'?Object.keys(b).length!==1:b?.action!=='execute'||Object.keys(b).length!==3||!digest(b.profileDigest)||!digest(b.bookingDigest))throw Error();
+  }catch{return json({error:'invalid request'},400)}
+  const result=await execute(actor,b);return json(result,result.status==='unavailable'?404:result.status==='review_required'?409:200);
+ };
+}

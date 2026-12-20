@@ -14,16 +14,18 @@ export async function standardSnapshotDigest(records){
  if(!Array.isArray(records)||records.some(b=>!validId(b?.id)))throw Error('Invalid snapshot');
  return hash(JSON.stringify(records.slice().sort((a,b)=>a.id.localeCompare(b.id)).map(stable)));
 }
-export async function readPrivateStandardBookingSnapshot(kv,{maxRecords=5000}={}){
+export async function readPrivateStandardBookingSnapshot(kv,{maxRecords=5000,bulk=false}={}){
  if(typeof kv?.list!=='function'||typeof kv?.get!=='function'||!Number.isSafeInteger(maxRecords)||maxRecords<1)throw Error('Private snapshot source required');
  const records=[],seen=new Set(),cursors=new Set();let cursor;
  do{
   const page=await kv.list({prefix:'booking:',limit:Math.min(1000,maxRecords),...(cursor?{cursor}:{})});
   if(!Array.isArray(page?.keys)||typeof page.list_complete!=='boolean')throw Error('Incomplete snapshot');
+  const values=new Map();
+  if(bulk){for(let i=0;i<page.keys.length;i+=100){const batch=page.keys.slice(i,i+100).map(k=>k.name);const result=await kv.get(batch);if(!(result instanceof Map))throw Error("Incomplete bulk snapshot");for(const [k,v] of result)values.set(k,v)}}
   for(const key of page.keys){
    if(typeof key?.name!=='string'||!key.name.startsWith('booking:')||seen.has(key.name))throw Error('Invalid snapshot key');
    seen.add(key.name);if(seen.size>maxRecords)throw Error('Snapshot exceeds reviewed batch limit');
-   const raw=await kv.get(key.name);if(typeof raw!=='string'||raw.length>32768)throw Error('Incomplete snapshot record');
+   const raw=bulk?values.get(key.name):await kv.get(key.name);if(typeof raw!=='string'||raw.length>32768)throw Error('Incomplete snapshot record');
    const b=JSON.parse(raw);
    if(!validId(b?.id)||key.name!=='booking:'+b.id||!states.has(String(b.status).toUpperCase()))throw Error('Invalid snapshot record');
    records.push(b);

@@ -229,6 +229,31 @@
       "type": "plain_text",
       "name": "EXCURSION_STANDARD_HOSTED_PAYMENT_ENABLED",
       "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_MIGRATION_ENABLED",
+      "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_MIGRATION_DRAINED_MS",
+      "text": "0"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_MIGRATION_BOOKING_DIGEST",
+      "text": ""
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_MIGRATION_PROFILE_DIGEST",
+      "text": ""
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_MIGRATION_FENCE_REFERENCE",
+      "text": ""
     }
   ],
   "migrations": {

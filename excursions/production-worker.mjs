@@ -1,3 +1,4 @@
+import {migrationEnabled,runProductionMigration,createProductionMigrationHost} from './production-migration-host.mjs';
 import {standardHostedEnabled,runStandardHostedPayment,createStandardHostedPaymentHost} from './production-standard-hosted-payment.mjs';
 import {standardSettlementEnabled,readStandardSettlement,settleStandardReceived,createProductionStandardSettlementHost} from './production-standard-settlement.mjs';
 // Production composition only. This file is not deployed by the test workflow.
@@ -83,7 +84,7 @@ export class ProductionBookingCoordinator extends DurableObject{
  async transitionDriverStandard(actor,command){this.#check();if(!ownerMatches(actor,this.bindings))return {status:'conflict'};await this.impl.scheduleNotices();return this.impl.transitionDriverStandard(actor,command)}
  importLegacyStandardSnapshot(actor,plan){
   const e=this.bindings;
-  if(!production(e)||e.EXCURSION_STANDARD_MIGRATION_ENABLED!=='true'||e.EXCURSION_LEGACY_BOOKINGS_FENCED!=='true'||!ownerMatches(actor,e)||e.EXCURSION_STANDARD_BOOKINGS_READY==='true')throw Error('Legacy migration unavailable');
+  if(!migrationEnabled(e)||e.EXCURSION_LEGACY_BOOKINGS_FENCED!=='true'||e.EXCURSION_LEGACY_PROFILE_FENCED!=='true'||!ownerMatches(actor,e)||plan?.sourceDigest!==e.EXCURSION_MIGRATION_BOOKING_DIGEST)throw Error('Legacy migration unavailable');
   return this.impl.importLegacyStandardSnapshot(plan)
  }
  async executeGeneralRiderRequest(command,actor){if(!generalReady(this.bindings))throw Error('Excursion request unavailable');await this.impl.scheduleNotices();return this.impl.executeGeneralRiderRequest(command,actor)}
@@ -187,6 +188,7 @@ export default {
     let input;try{input=await readReview(req)}catch{return Response.json({error:'invalid review'},{status:400,headers:{'Cache-Control':'no-store'}})}
     return Response.json(await env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).approveExisting(actor,input),{headers:{'Cache-Control':'no-store, private'}});
    }
+   if(u.pathname==='/secure-admin/migration')return createProductionMigrationHost({origin,authenticate,execute:(actor,b)=>runProductionMigration({env,actor,action:b.action,expected:b,commitBookings:(a,plan)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).importLegacyStandardSnapshot(a,plan)})})(req,env);
    const loadPage=staticPageLoader(env);
    if(['/secure-admin/command-center','/secure-admin/driver'].includes(u.pathname))return createDriverPageRelease({origin,loadPage,authenticate})(req,env);
    if(u.pathname==='/secure-admin/driver/checkout')return createStandardHostedPaymentHost({origin,role:'owner',authenticate,dispatch:(actor,command)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).runStandardHostedPayment(actor,command)})(req,env);
