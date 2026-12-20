@@ -49,6 +49,7 @@ export function createInboundRiderHost({environment,productionReady=false,enable
   try{
    if(u.pathname===prefix+'/inbound/begin')return json(await login.begin(await input(req,['phone']),await resolveClientKey(req)));
    if(u.pathname===prefix+'/inbound/finish'){const r=await sessions.issue(await input(req,['phone','browserToken']));return json({ok:true},200,{'Set-Cookie':r.setCookie})}
+   if(live&&u.pathname===prefix+'/inbound/renew'&&typeof sessions.renew==='function'){await input(req,[]);if(!await sessions.authenticate(req))return json({error:'Not signed in'},401);const r=await sessions.renew(req);return r?json({ok:true},200,{'Set-Cookie':r.setCookie}):json({error:'Not signed in'},401)}
    if(u.pathname===prefix+'/inbound/logout'){await input(req,[]);const r=await sessions.revoke(req);return json({ok:true},200,{'Set-Cookie':r.setCookie})}
   }catch(e){if(u.pathname===prefix+'/inbound/begin'&&e instanceof InboundVerificationRateLimitError)return json({error:'Verification temporarily limited'},429);return json({error:'Verification unavailable'},401)}
   return hidden();
