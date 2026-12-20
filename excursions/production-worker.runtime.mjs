@@ -26,3 +26,18 @@ test('production runtime never releases rider page if prerequisites missing',asy
  const res=await mf.dispatchFetch(origin+'/rider/rider.html');assert.equal(res.status,503);assert.doesNotMatch(await res.text(),/__brcSecurePageRelease/);
 });
 
+
+
+test('private named routing RPC preserves public handler and uses fixed synthetic provider',async t=>{
+ const service=await readFile(new URL('./private-routing-service.mjs',import.meta.url),'utf8');
+ const entry=(await readFile(new URL('./private-routing-entrypoint.mjs',import.meta.url),'utf8')).replace("import {computePrivateRoute,privateRoutingConfigured} from './private-routing-service.mjs';","");
+ let calls=0;
+ const mf=new Miniflare({workers:[
+  {name:'candidate',modules:true,compatibilityDate:'2025-01-01',script:`export default {async fetch(req,env){const path=new URL(req.url).pathname;try{if(path==='/status')return Response.json(await env.ROUTING.status());if(path==='/route')return Response.json(await env.ROUTING.computeRoute('excursion',{origin:{location:{latLng:{latitude:35,longitude:-97}}},destination:{address:'Example pickup'}}));await env.ROUTING.computeRoute('invalid',{});return new Response(null,{status:500})}catch{return new Response(null,{status:403})}}}`,serviceBindings:{ROUTING:{name:'gateway',entrypoint:'PrivateRouting'},PUBLIC_GATEWAY:'gateway'}},
+  {name:'gateway',modules:true,compatibilityDate:'2025-01-01',script:service+'\n'+entry+'\nexport default {fetch(){return new Response("unchanged public handler")}};',bindings:{BRC_PRIVATE_ROUTING_ENABLED:'true',GOOGLE_MAPS_SERVER_KEY:'synthetic-secret'},outboundService:async req=>{calls++;assert.equal(req.url,'https://routes.googleapis.com/directions/v2:computeRoutes');assert.equal(req.headers.get('X-Goog-Api-Key'),'synthetic-secret');assert.equal(req.headers.get('X-Goog-FieldMask'),'routes.legs.endLocation,geocodingResults.destination');return Response.json({routes:[{}]})}}
+ ]});t.after(()=>mf.dispose());
+ assert.deepEqual(await (await mf.dispatchFetch(origin+'/status')).json(),{configured:true});assert.equal(calls,0);
+ assert.equal((await mf.dispatchFetch(origin+'/invalid')).status,403);assert.equal(calls,0);
+ assert.deepEqual(await (await mf.dispatchFetch(origin+'/route')).json(),{routes:[{}]});assert.equal(calls,1);
+ const publicGateway=await mf.getWorker('gateway');assert.equal(await (await publicGateway.fetch(origin+'/route')).text(),'unchanged public handler');assert.equal(calls,1);
+});
