@@ -259,6 +259,11 @@
       "type": "plain_text",
       "name": "EXCURSION_MIGRATION_EXECUTE_ENABLED",
       "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_ACCESS_ISSUER",
+      "text": ""
     }
   ],
   "migrations": {

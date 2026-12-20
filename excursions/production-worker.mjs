@@ -1,3 +1,4 @@
+import {verifyProductionAccessAssertion} from './production-access-assertion.mjs';
 import {createProductionStaticPageLoader} from './production-static-page-loader.mjs';
 import {migrationEnabled,runProductionMigration,createProductionMigrationHost} from './production-migration-host.mjs';
 import {standardHostedEnabled,runStandardHostedPayment,createStandardHostedPaymentHost} from './production-standard-hosted-payment.mjs';
@@ -51,13 +52,19 @@ function trustedClientResolver(secret){
   return Array.from(new Uint8Array(await crypto.subtle.sign('HMAC',key,new TextEncoder().encode('brc-client-ip-v1:'+ip))),b=>b.toString(16).padStart(2,'0')).join('');
  };
 }
-export function createProductionOwnerAuthenticator({ctx,env}={}){
+export function createProductionOwnerAuthenticator({ctx,env,request}={}){
  return async()=>{
   if(!production(env)||env.EXCURSION_ADMIN_ENABLED!=='true'||!ownerEmail(env)||typeof env.EXCURSION_ACCESS_AUD!=='string'||!env.EXCURSION_ACCESS_AUD)return null;
   try{
-   if(ctx?.access?.aud!==env.EXCURSION_ACCESS_AUD||typeof ctx.access.getIdentity!=='function')return null;
+   // Static Assets route through an internal router that does not pass ctx.access.
+   // In that case authenticate the signed Access assertion rather than trusting headers.
+   if(!ctx?.access){
+    const ok=await verifyProductionAccessAssertion(request,env);
+    return ok?{id:ownerEmail(env),role:'owner'}:null;
+   }
+   if(ctx.access.aud!==env.EXCURSION_ACCESS_AUD||typeof ctx.access.getIdentity!=='function')return null;
    const i=await ctx.access.getIdentity();
-   if(typeof i?.email!=='string'||i.email.toLowerCase()!==ownerEmail(env)||i.service_token_id||i.service_token_name)return null;
+   if(typeof i?.email!=='string'||i.email.toLowerCase()!==ownerEmail(env)||i.service_token_id||i.service_token_name||i.service_token_status===true)return null;
    return {id:ownerEmail(env),role:'owner'};
   }catch{return null}
  };
@@ -176,7 +183,7 @@ export default {
   if(!production(env))return hidden();
   try{
    const u=new URL(req.url),origin=env.EXCURSION_RIDER_ORIGIN;
-   const authenticate=createProductionOwnerAuthenticator({ctx,env});
+   const authenticate=createProductionOwnerAuthenticator({ctx,env,request:req});
    if(u.pathname==='/secure-admin/rider-identity-review'){
     if(u.origin!==env.EXCURSION_IDENTITY_ADMIN_ORIGIN||u.search||req.method!=='POST'||req.headers.get('Origin')!==u.origin||req.headers.get('Sec-Fetch-Site')==='cross-site'||!productionRiderAuthReady(env))return hidden();
     const actor=await authenticate();if(!ownerMatches(actor,env))return hidden();
