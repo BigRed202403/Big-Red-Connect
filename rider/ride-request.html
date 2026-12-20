@@ -574,7 +574,7 @@ UPDATED:
       const {createSecureRiderLogout}=await import("/rider/secure-rider-logout.mjs");
       const {createSecureStandardBookingClient}=await import("/rider/secure-standard-booking-client.mjs");
       const context=await bootstrapSecureRider();
-      window.__brcSecureLogout=createSecureRiderLogout({session:context.session,clearLocalState:()=>{clearRiderAuthStorage();securePlaces.clear();secureRequestContext=null;},logoutOneSignal:onesignalLogoutSafe,navigate:()=>location.replace("/secure-rider/login")});
+      window.__brcSecureLogout=createSecureRiderLogout({session:context.session,clearLocalState:()=>{clearSecureRiderLocalState();securePlaces.clear();secureRequestContext=null;},logoutOneSignal:onesignalLogoutSafe,navigate:()=>location.replace("/secure-rider/login")});
       return secureRequestContext={...context,bookings:createSecureStandardBookingClient()};
     })();
     return secureRequestReady;
