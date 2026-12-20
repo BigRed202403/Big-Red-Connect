@@ -28,6 +28,13 @@ $('finish').onclick=async()=>{if(!pending)return;if(Date.now()>=pending.expiresA
 $('restart').onclick=()=>{reset();status('Wait at least one minute before starting again. After three requests, wait 15 minutes.')};$('logout').onclick=async()=>{try{await post('/inbound/logout',{});reset();status('Signed out.')}catch{status('Sign out unsuccessful. Try again.')}};
 try{const p=JSON.parse(sessionStorage.getItem(key));if(p&&p.expiresAt>Date.now()&&/^\\+1[0-9]{10}$/.test(p.recipient)&&/^BRC VERIFY [a-f0-9]{32}$/.test(p.message)&&/^[a-f0-9]{64}$/.test(p.browserToken)&&typeof p.phone==='string')show(p);else reset()}catch{reset()}
 fetch('/inbound/session',{credentials:'same-origin',cache:'no-store'}).then(r=>{if(r.ok)signed()}).catch(()=>{});
+// Production-only renewal on genuine foreground activity; serialize with logout.
+if(location.pathname==='/secure-rider/login'){
+ let lastRenew=0,renewing=null,signingOut=false;
+ const activity=()=>{if(document.visibilityState!=='visible'||$('signed').hidden||signingOut||renewing||Date.now()-lastRenew<300000)return;lastRenew=Date.now();renewing=post('/inbound/renew',{}).catch(()=>{}).finally(()=>{renewing=null})};
+ for(const event of ['pointerdown','keydown','touchstart'])document.addEventListener(event,activity,{passive:true});
+ const logout=$('logout').onclick;$('logout').onclick=async()=>{if(signingOut)return;signingOut=true;try{if(renewing)await renewing;await logout()}finally{signingOut=false}};
+}
 `;
 export function createInboundRiderHost({environment,productionReady=false,enabled,origin,login,sessions,authenticateOwner,resolveClientKey}={}){
  const live=environment==='production'&&productionReady===true;
