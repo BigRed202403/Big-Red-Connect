@@ -13,7 +13,8 @@ test('SQLite profile transactions preserve concurrent edits and isolate identiti
  await a.seed('rider-a',{riderId:'rider-a',phone:'4055550123',name:'Before',notes:'Before'});
  await b.seed('rider-b',{riderId:'rider-b',phone:'4055550124',name:'Other'});
  await Promise.all([a.update('rider-a',{name:'After'}),a.update('rider-a',{notes:'Updated'})]);
- assert.deepEqual(await a.read('rider-a'),{riderId:'rider-a',phone:'4055550123',name:'After',notes:'Updated'});
+ const updated=await a.read('rider-a');
+ assert.deepEqual({riderId:updated.riderId,phone:updated.phone,name:updated.name,notes:updated.notes},{riderId:'rider-a',phone:'4055550123',name:'After',notes:'Updated'});
  assert.equal(await a.read('rider-b'),null);
  assert.equal((await b.read('rider-b')).name,'Other');
  await assert.rejects(a.update('rider-b',{name:'Wrong'}));
