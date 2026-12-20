@@ -28,3 +28,15 @@ test('temporary network failure does not revoke and logout can be retried',async
  assert.equal(await guard.logout(),true);
  assert.equal(calls.length,4);
 });
+
+test('explicit mount accepts trusted events and removes listeners on disposal',async()=>{
+ const {mountSecureSessionGuard}=await import('../rider/secure-session-guard.mjs');
+ const listeners=new Map();let activities=0,logouts=0;
+ const target={addEventListener:(name,fn)=>listeners.set(name,fn),removeEventListener:(name,fn)=>{assert.equal(listeners.get(name),fn);listeners.delete(name)}};
+ const mounted=mountSecureSessionGuard({target,guard:{activity:async()=>{activities++},logout:async()=>{logouts++;return true}}});
+ assert.equal(activities,0);assert.equal(listeners.size,4);
+ listeners.get('pointerdown')({isTrusted:false});assert.equal(activities,0);
+ listeners.get('keydown')({isTrusted:true});assert.equal(activities,1);
+ assert.equal(await mounted.logout(),true);assert.equal(logouts,1);
+ mounted.dispose();assert.equal(listeners.size,0);
+});
