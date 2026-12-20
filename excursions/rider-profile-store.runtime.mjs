@@ -1,0 +1,22 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {Miniflare} from 'miniflare';
+const source=await readFile(new URL('./rider-profile-store.mjs',import.meta.url),'utf8');
+const patch=await readFile(new URL('./owned-profile-patch.mjs',import.meta.url),'utf8');
+const phone=await readFile(new URL('./verified-phone-login.mjs',import.meta.url),'utf8');
+test('SQLite profile transactions preserve concurrent edits and isolate identities',async t=>{
+ const mf=new Miniflare({modules:[{type:'ESModule',path:'worker.mjs',contents:source+'\nexport default {fetch(){return new Response("Not found",{status:404})}};'},{type:'ESModule',path:'owned-profile-patch.mjs',contents:patch},{type:'ESModule',path:'verified-phone-login.mjs',contents:phone}],compatibilityDate:'2025-01-01',durableObjects:{PROFILE:{className:'RiderProfileStore',useSQLite:true}}});
+ t.after(()=>mf.dispose());
+ const ns=await mf.getDurableObjectNamespace('PROFILE');
+ const a=ns.getByName('rider-a'),b=ns.getByName('rider-b');
+ await a.seed('rider-a',{riderId:'rider-a',phone:'4055550123',name:'Before',notes:'Before'});
+ await b.seed('rider-b',{riderId:'rider-b',phone:'4055550124',name:'Other'});
+ await Promise.all([a.update('rider-a',{name:'After'}),a.update('rider-a',{notes:'Updated'})]);
+ assert.deepEqual(await a.read('rider-a'),{riderId:'rider-a',phone:'4055550123',name:'After',notes:'Updated'});
+ assert.equal(await a.read('rider-b'),null);
+ assert.equal((await b.read('rider-b')).name,'Other');
+ await assert.rejects(a.update('rider-b',{name:'Wrong'}));
+ await assert.rejects(a.update('rider-a',{phone:'4055559999'}));
+ await assert.rejects(a.seed('rider-a',{riderId:'rider-a',phone:'4055550123'}));
+});
