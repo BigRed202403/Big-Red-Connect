@@ -1,0 +1,30 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createSecureSessionGuard} from '../rider/secure-session-guard.mjs';
+test('foreground activity only, throttled, no automatic requests',async()=>{
+ let now=0,visible=false;const calls=[];
+ const guard=createSecureSessionGuard({clock:()=>now,visible:()=>visible,request:async(url,opts)=>{calls.push(url);assert.equal(opts.credentials,'same-origin');assert.equal(opts.method,'POST');return {ok:true}}});
+ assert.equal(calls.length,0);
+ await guard.activity();assert.equal(calls.length,0);
+ visible=true;assert.equal(await guard.activity(),true);
+ now=299999;await guard.activity();assert.equal(calls.length,1);
+ now=300000;await guard.activity();assert.equal(calls.length,2);
+ assert.ok(calls.every(x=>x==='/secure-rider/login/inbound/renew'));
+});
+test('logout waits for pending renewal and prevents subsequent renewal',async()=>{
+ let release;const calls=[];
+ const guard=createSecureSessionGuard({visible:()=>true,request:async url=>{calls.push(url);if(url.endsWith('/renew'))await new Promise(r=>release=r);return {ok:true}}});
+ const activity=guard.activity();await Promise.resolve();
+ const logout=guard.logout();await guard.activity();assert.equal(calls.length,1);
+ release();await activity;assert.equal(await logout,true);
+ await guard.activity();assert.equal(calls.length,2);assert.ok(calls[1].endsWith('/logout'));
+});
+test('temporary network failure does not revoke and logout can be retried',async()=>{
+ let now=0,fail=true;const calls=[];
+ const guard=createSecureSessionGuard({clock:()=>now,visible:()=>true,request:async url=>{calls.push(url);if(fail)throw Error('offline');return {ok:true}}});
+ assert.equal(await guard.activity(),false);
+ assert.equal(await guard.logout(),false);
+ fail=false;now=300000;assert.equal(await guard.activity(),true);
+ assert.equal(await guard.logout(),true);
+ assert.equal(calls.length,4);
+});
