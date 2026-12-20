@@ -363,6 +363,7 @@
 
 <script>
 let secureProfileContext = null;
+let secureNotifyPref = "both";
 const PROFILE_API = "https://bigred-rider-profile.bigredtransportation.workers.dev";
 
 function showToast(msg){
@@ -384,11 +385,12 @@ function normalizeNotifyPref(v){
 }
 
 function getNotifyPref(){
-  return normalizeNotifyPref(localStorage.getItem(NOTIFY_PREF_KEY) || "both");
+  return normalizeNotifyPref(window.__brcSecurePageRelease === true ? secureNotifyPref : localStorage.getItem(NOTIFY_PREF_KEY) || "both");
 }
 
 function setNotifyPref(v){
   const val = normalizeNotifyPref(v);
+  if(window.__brcSecurePageRelease === true){secureNotifyPref=val;return;}
   localStorage.setItem(NOTIFY_PREF_KEY, val);
 }
 
@@ -463,6 +465,7 @@ document.getElementById("btnBack").onclick = () => {
    LOAD PROFILE
 ============================================================ */
 async function loadProfile(){
+  if(window.__brcSecurePageRelease === true && !secureProfileContext)return;
   const riderId = secureProfileContext?.profile.riderId || localStorage.getItem("riderId");
   if (!riderId){
     window.location.href = "/rider-login.html";
@@ -470,14 +473,13 @@ async function loadProfile(){
   }
 
   try{
-    const res = secureProfileContext ? Response.json(await secureProfileContext.client.load()) : await fetch(`${PROFILE_API}/api/rider/profile?riderId=${encodeURIComponent(riderId)}`);
-    if (!res.ok){
-      if (res.status === 404) return;
-      showToast("Error loading profile");
-      return;
+    let p;
+    if(secureProfileContext)p=secureProfileContext.profile;
+    else{
+      const res=await fetch(`${PROFILE_API}/api/rider/profile?riderId=${encodeURIComponent(riderId)}`);
+      if(!res.ok){if(res.status!==404)showToast("Error loading profile");return;}
+      p=await res.json();
     }
-
-    const p = await res.json();
 
     document.getElementById("name").value        = p.name || "";
     document.getElementById("phone").value       = p.phone || "";
@@ -522,7 +524,13 @@ async function saveProfile(){
   const body = { riderId, name, phone, homeAddress, gateCode, notes, notifyPref };
 
   try{
-    const res = secureProfileContext ? Response.json(await secureProfileContext.client.update({name,homeAddress,gateCode,notes,notifyPref})) : await fetch(`${PROFILE_API}/api/rider/profile`, {
+    if(secureProfileContext){
+      const result=await secureProfileContext.client.update({name,homeAddress,gateCode,notes,notifyPref});
+      if(result?.ok!==true)throw Error("Save failed");
+      secureProfileContext.profile={...secureProfileContext.profile,name,homeAddress,gateCode,notes,notifyPref};
+      showToast("Profile saved");return;
+    }
+    const res = await fetch(`${PROFILE_API}/api/rider/profile`, {
       method:"PUT",
       headers:{ "Content-Type":"application/json" },
       body:JSON.stringify(body)
@@ -555,6 +563,8 @@ async function initializeProfilePage(){
     try {
       const {bootstrapSecureRider}=await import("/rider/secure-rider-bootstrap.mjs");
       secureProfileContext=await bootstrapSecureRider();
+      const {createSecureRiderLogout}=await import("/rider/secure-rider-logout.mjs");
+      window.__brcSecureLogout=createSecureRiderLogout({session:secureProfileContext.session,clearLocalState:()=>{clearSecureRiderLocalState();secureProfileContext=null;},logoutOneSignal:onesignalLogoutSafe,navigate:()=>location.replace("/secure-rider/login")});
       document.getElementById("phone").readOnly=true;
     } catch {
       document.getElementById("btnSave").disabled=true;
