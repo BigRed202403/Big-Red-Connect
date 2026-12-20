@@ -1,10 +1,12 @@
 // Internal SQLite profile store. One instance per canonical rider ID.
 // No public route. Seed only from reviewed migration after legacy writes are fenced.
+import {DurableObject} from 'cloudflare:workers';
 import {validateOwnedProfilePatch} from './owned-profile-patch.mjs';
 import {normalizeRiderPhone} from './verified-phone-login.mjs';
 const validId=id=>typeof id==='string'&&/^rider-[A-Za-z0-9_-]{1,122}$/.test(id);
-export class RiderProfileStore{
- constructor(ctx){
+export class RiderProfileStore extends DurableObject{
+ constructor(ctx,env){
+  super(ctx,env);
   this.storage=ctx.storage;this.sql=ctx.storage.sql;
   this.sql.exec('CREATE TABLE IF NOT EXISTS rider_profile (slot INTEGER PRIMARY KEY CHECK(slot=1), rider_id TEXT NOT NULL, body TEXT NOT NULL)');
  }
