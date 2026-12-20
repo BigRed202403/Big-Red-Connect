@@ -15,12 +15,15 @@ import {createOwnedExcursionHost,createOperationalAdminHost} from './operational
 import {createGeneralRiderRequestHost,dispatchGeneralRiderRequest} from './general-rider-request-host.mjs';
 import {createProductionExcursionPricing,reviewedExcursionVenues} from './production-excursion-pricing.mjs';
 import {createOwnerExcursionReviewHost} from './owner-excursion-review-host.mjs';
+import {runOwnedHostedPayment,createOwnedHostedPaymentHost} from './production-hosted-payment.mjs';
 import {createSecureRiderHost} from './secure-rider-host.mjs';
 import {DRIVER_LOCK_KEY} from './bookings-adapter.mjs';
 export {RiderProfileStore};
 const production=e=>e?.EXCURSION_ENVIRONMENT==='production';
 const standardReady=e=>production(e)&&e.EXCURSION_STANDARD_BOOKINGS_READY==='true'&&e.EXCURSION_SHARED_DISPATCH_READY==='true'&&e.EXCURSION_LEGACY_BOOKINGS_FENCED==='true';
-const generalReady=e=>standardReady(e)&&e.EXCURSION_GENERAL_REQUEST_ENABLED==='true'&&e.EXCURSION_OPERATIONAL_TIMING_ENABLED==='true'&&e.EXCURSION_OWNER_REVIEW_READY==='true'&&e.EXCURSION_LIVE_PAYMENTS_READY==='true';
+const paymentReady=e=>standardReady(e)&&e.EXCURSION_OPERATIONAL_TIMING_ENABLED==='true'&&e.EXCURSION_LIVE_PAYMENTS_READY==='true'&&e.EXCURSION_LIVE_PAYMENT_ENABLED==='true';
+const ownerReviewReady=e=>paymentReady(e)&&e.EXCURSION_OWNER_REVIEW_READY==='true';
+const generalReady=e=>ownerReviewReady(e)&&e.EXCURSION_GENERAL_REQUEST_ENABLED==='true';
 const hidden=()=>Response.json({error:'not found'},{status:404,headers:{'Cache-Control':'no-store, private'}});
 const fail=()=>Response.json({error:'service unavailable'},{status:503,headers:{'Cache-Control':'no-store, private'}});
 const ownerEmail=e=>typeof e?.EXCURSION_OWNER_EMAIL==='string'&&/^[^\s@]+@[^\s@]+$/.test(e.EXCURSION_OWNER_EMAIL)?e.EXCURSION_OWNER_EMAIL.toLowerCase():null;
@@ -69,8 +72,12 @@ export class ProductionBookingCoordinator extends DurableObject{
  }
  executeGeneralRiderRequest(command,actor){if(!generalReady(this.bindings))throw Error('Excursion request unavailable');return this.impl.executeGeneralRiderRequest(command,actor)}
  executeOwnerExcursionReview(actor,command){
-  if(!generalReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Owner review unavailable');
+  if(!ownerReviewReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Owner review unavailable');
   return this.impl.executeOwnerExcursionReview(command,actor,{holdMinutes:intConfig(this.bindings.EXCURSION_HOLD_MINUTES),bufferMinutes:intConfig(this.bindings.EXCURSION_STANDARD_BUFFER_MINUTES)})
+ }
+ async runOwnedHostedPayment(actor,command){
+  if(!paymentReady(this.bindings))return {status:'unavailable'};
+  return runOwnedHostedPayment({env:this.bindings,coordinator:this.impl,actor,bookingId:command?.bookingId,purpose:command?.purpose,action:command?.action})
  }
  #ops(){if(!production(this.bindings)||this.bindings.EXCURSION_SHARED_DISPATCH_READY!=='true'||this.bindings.EXCURSION_OPERATIONAL_TIMING_ENABLED!=='true')throw Error('Excursion operations unavailable')}
  readOwnedExcursions(actor){this.#ops();return this.impl.readOwnedExcursions(actor)}
@@ -101,12 +108,16 @@ export class ProductionRiderAuth extends DurableObject{
   const auth=await this.#compose(),env=this.bindings,u=new URL(req.url),sessions={authenticate:r=>auth.authenticate(r)},origin=env.EXCURSION_RIDER_ORIGIN;
   const general=generalReady(env);
   const venues=general?reviewedExcursionVenues(env.EXCURSION_REVIEWED_VENUES):undefined;
-  if(u.pathname==='/secure-rider/excursions')return createOwnedExcursionHost({origin,sessions,requestAvailable:general,venues})(req,env);
+  if(u.pathname==='/secure-rider/excursions')return createOwnedExcursionHost({origin,sessions,requestAvailable:general,paymentAvailable:paymentReady(env),venues})(req,env);
   if(['/secure-rider/excursions/quote','/secure-rider/excursions/request'].includes(u.pathname)){
    if(!general)return hidden();
    const coordinator=standardBookingCoordinatorBinding(env);
    const resolvePricing=createProductionExcursionPricing({venues,apiKey:env.GOOGLE_MAPS_SERVER_KEY,hq:{lat:35.31810,lng:-97.49453},reserveBudget:({owner,calls})=>coordinator.reserveStandardRouteBudget(owner,calls)});
    return createGeneralRiderRequestHost({origin,sessions,resolvePricing,dispatch:dispatchGeneralRiderRequest})(req,env);
+  }
+  if(u.pathname==='/secure-rider/excursions/payment'){
+   if(!paymentReady(env))return hidden();
+   return createOwnedHostedPaymentHost({origin,sessions,dispatch:(actor,command)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).runOwnedHostedPayment(actor,command)})(req,env);
   }
   if(u.pathname==='/secure-rider/payment')return createSecureRiderHost({origin,sessions})(req,env);
   return await auth.fetch(req);
@@ -150,8 +161,8 @@ export default {
     const coordinator=env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY);
     routeDriver=createStandardDriverBookingHost({origin,authenticate,coordinator,isReady:standardReady,resolveWindow:createVerifiedStandardWindowResolver({bufferMinutes:intConfig(env.EXCURSION_STANDARD_BUFFER_MINUTES)})});
    }
-   const routeOps=createOperationalAdminHost({origin,authenticateOwner:authenticate,ownerReviewAvailable:generalReady(env)});
-   const review=createOwnerExcursionReviewHost({origin,authenticate,isReady:generalReady,dispatch:(actor,command)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).executeOwnerExcursionReview(actor,command)});
+   const routeOps=createOperationalAdminHost({origin,authenticateOwner:authenticate,ownerReviewAvailable:ownerReviewReady(env)});
+   const review=createOwnerExcursionReviewHost({origin,authenticate,isReady:ownerReviewReady,dispatch:(actor,command)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).executeOwnerExcursionReview(actor,command)});
    const routeOperations=(req,e)=>new URL(req.url).pathname==='/secure-admin/excursions/review'?review(req,e):routeOps(req,e);
    const host=createProductionWorkerHost({origin,loadPage,routeRiderAuth:r=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).fetch(r),routeDriver,routeOperations});
    return await host(req,env);

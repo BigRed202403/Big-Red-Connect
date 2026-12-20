@@ -90,7 +90,27 @@ export function mountRiderExcursions(container,{fetcher=fetch,allowRequest=false
     const section=doc.createElement('section'),title=doc.createElement('h3'),detail=doc.createElement('p');
     title.textContent=view.itinerary.venueLabel?view.itinerary.venueLabel+' — '+view.itinerary.description:view.itinerary.description;const fare=view.receipt||view.accrued||view.estimate;
     detail.textContent=view.status.replaceAll('_',' ')+' · '+currency(fare.totalCents)+' · Remaining '+currency(fare.balanceCents);
-    section.append(title,detail);nodes.push(section);
+    section.append(title,detail);
+    if(board.paymentsEnabled===true&&['awaiting_payment','awaiting_balance','expired','cancelled'].includes(view.status)){
+     const purpose=view.status==='awaiting_balance'?'balance':'reservation',open=doc.createElement('button'),verify=doc.createElement('button'),status=doc.createElement('p'),link=doc.createElement('a');
+     open.type=verify.type='button';open.textContent=purpose==='balance'?'Open final payment':'Open reservation payment';verify.textContent='Verify payment';status.setAttribute('role','status');link.hidden=true;link.textContent='Continue to secure Square checkout';link.target='_blank';link.rel='noopener noreferrer';
+     const canOpen=purpose==='balance'||(view.status==='awaiting_payment'&&board.serverNowMs<view.holdExpiresMs);open.hidden=!canOpen;
+     let busy=false;
+     async function payment(action){
+      if(busy)return;busy=true;open.disabled=verify.disabled=true;
+      try{
+       const r=await fetcher('/secure-rider/excursions/payment',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',redirect:'error',cache:'no-store',body:JSON.stringify({bookingId:view.id,purpose,action})});
+       if(!r.ok)throw Error();const result=await r.json();
+       if(result.status==='created'){
+        const url=new URL(result.url);if(url.origin!=='https://square.link'||url.username||url.password||url.search||url.hash||!/^\/u\/[A-Za-z0-9_-]+$/.test(url.pathname))throw Error();
+        link.href=url.href;link.hidden=false;status.textContent='Open Square checkout to pay. Return here and verify payment.';
+       }else if(['confirmed','paid_in_full','refunded','refund_pending'].includes(result.status)){await refresh()}
+       else status.textContent=result.status==='pending_review'?'Payment not verified yet. If you paid, wait briefly and verify again.':'Payment needs review. Do not pay again until confirmed.';
+      }catch{status.textContent='Payment could not be verified. Do not pay again until confirmed.'}finally{busy=false;open.disabled=verify.disabled=false}
+     }
+     open.addEventListener('click',()=>payment('open'));verify.addEventListener('click',()=>payment('verify'));section.append(open,link,verify,status);
+    }
+    nodes.push(section);
    }
    const button=doc.createElement('button');button.type='button';button.textContent='Refresh excursions';button.addEventListener('click',refresh);nodes.push(button);container.replaceChildren(...nodes);if(allowRequest&&board.requestsEnabled===true)renderRequest(container,{fetcher,refresh,venues:board.venues});container.hidden=false;
   }catch{container.hidden=true}

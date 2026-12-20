@@ -2,14 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {BookingCoordinator} from './booking-coordinator.mjs';
+import {runOwnedHostedPayment} from './production-hosted-payment.mjs';
 const m=60000,pickup=1000*m,now=pickup-120*m;
 const request={pickupMs:pickup,durationMinutes:120,passengers:4,itinerary:{type:'destination',pickup:'A',dropoff:'B',description:'Tour'}};
 const approval={repositionMinutes:15,bufferMinutes:15};
 const payment={reference:'test-payment',amountCents:6000,verified:true,method:'square',cardAuthorization:true};
-function fixture(t){
+function fixture(t,env={}){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  const storage={sql:{exec(q,...args){const stmt=db.prepare(q);if(/^SELECT\b/i.test(q))return {toArray:()=>stmt.all(...args)};stmt.run(...args);return {toArray:()=>[]};}},transactionSync(fn){db.exec('BEGIN IMMEDIATE');try{const v=fn();db.exec('COMMIT');return v}catch(e){db.exec('ROLLBACK');throw e}}};
- const lock=new BookingCoordinator({storage});
+ const lock=new BookingCoordinator({storage},env);
  const cmd=(id,action,expectedRevision,input={},at=now,commandId=id+'-'+action)=>lock.execute({id,action,expectedRevision,input,commandId},at);
  return {db,cmd,storage,lock};
 }
@@ -504,4 +505,37 @@ test('owner review is atomic, restricted to acknowledged requested excursions an
  assert.equal(lock.executeOwnerExcursionReview({id:'a',action:'decline',commandId:'decline-a',expectedRevision:2},actor,terms,now).ok,false);
  assert.equal(lock.executeOwnerExcursionReview({id:'b',action:'decline',commandId:'decline-b',expectedRevision:1},actor,terms,now).booking.status,'cancelled');
  assert.equal(db.prepare('SELECT count(*) AS n FROM reservations').get().n,1);
+});
+
+test('owned hosted payment cannot create or verify another rider payment',async t=>{
+ const {lock}=fixture(t),rider={role:'rider',id:'rider-a'},other={role:'rider',id:'rider-b'},owner={role:'owner',id:'owner'};
+ assert.equal(lock.executeGeneralRiderRequest({id:'excursion-a',action:'request',commandId:'request-a',expectedRevision:0,input:{...request,acknowledged:true}},rider,now).ok,true);
+ assert.equal(lock.executeOwnerExcursionReview({id:'excursion-a',action:'approve',commandId:'review-a',expectedRevision:1,reviewed:true,repositionMinutes:15},owner,{holdMinutes:60,bufferMinutes:15},now).ok,true);
+ await assert.rejects(lock.beginHostedReservation({bookingId:'excursion-a',actor:other},now));
+ const intent=await lock.beginHostedReservation({bookingId:'excursion-a',actor:rider},now);assert.equal(intent.amountCents,6000);
+ assert.equal(lock.reserveHostedVerification('excursion-a','reservation',now),true);assert.equal(lock.reserveHostedVerification('excursion-a','reservation',now+1000),false);assert.equal(lock.reserveHostedVerification('excursion-a','reservation',now+15000),true);
+});
+
+test('production owned hosted checkout composes durable reservation and balance without a real provider',async t=>{
+ const env={EXCURSION_ENVIRONMENT:'production',EXCURSION_LIVE_PAYMENT_ENABLED:'true',EXCURSION_LIVE_PAYMENTS_READY:'true',EXCURSION_SHARED_DISPATCH_READY:'true'};
+ const {lock,cmd}=fixture(t,env),actor={role:'rider',id:'rider-a'},owner={role:'owner',id:'owner'},bookingId='excursion-test';
+ assert.equal(lock.executeGeneralRiderRequest({id:bookingId,action:'request',commandId:'request-test',expectedRevision:0,input:{...request,acknowledged:true}},actor,now).ok,true);
+ assert.equal(lock.executeOwnerExcursionReview({id:bookingId,action:'approve',commandId:'review-test',expectedRevision:1,reviewed:true,repositionMinutes:15},owner,{holdMinutes:60,bufferMinutes:15},now).ok,true);
+ let creates=0,at=now;
+ const squareFactory=({purpose})=>{
+  const checkout={linkId:purpose+'-link',orderId:purpose+'-order',locationId:'test-location',url:'https://square.link/u/'+purpose};
+  const create=async intent=>{creates++;assert.equal(intent.amountCents,6000);return checkout};
+  const inspect=async(intent,c)=>({status:'paid',payment:{reference:purpose+'-payment',...c,amountCents:intent.amountCents,method:'square',verified:true}});
+  return purpose==='reservation'?{createReservationLink:create,inspectReservation:inspect}:{createBalanceLink:create,inspectBalance:inspect};
+ };
+ const run=(purpose,action,who=actor)=>runOwnedHostedPayment({env,coordinator:lock,actor:who,bookingId,purpose,action,now:()=>at,squareFactory});
+ assert.equal((await run('reservation','open',{role:'rider',id:'rider-b'})).status,'unavailable');
+ assert.equal((await run('reservation','open')).status,'created');assert.equal((await run('reservation','open')).status,'created');assert.equal(creates,1);
+ assert.equal((await run('reservation','verify')).status,'confirmed');
+ assert.equal(cmd(bookingId,'start',3,{driverPresentMs:pickup},pickup).ok,true);
+ assert.equal(cmd(bookingId,'finish',4,{},pickup+120*m).booking.finalFare.balanceCents,6000);
+ at=pickup+120*m;
+ assert.equal((await run('balance','open')).status,'created');assert.equal(creates,2);
+ assert.equal((await run('balance','verify')).status,'paid_in_full');
+ const context=lock.readOwnedContext(bookingId,actor);assert.equal(context.booking.status,'completed');assert.equal(context.booking.finalFare.balanceCents,0);
 });

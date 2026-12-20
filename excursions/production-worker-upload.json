@@ -164,6 +164,21 @@
       "name": "EXCURSION_HOLD_MINUTES",
       "type": "plain_text",
       "text": "60"
+    },
+    {
+      "name": "EXCURSION_LIVE_PAYMENT_ENABLED",
+      "type": "plain_text",
+      "text": "false"
+    },
+    {
+      "name": "SQUARE_LIVE_LOCATION_ID",
+      "type": "plain_text",
+      "text": ""
+    },
+    {
+      "name": "SQUARE_LIVE_API_VERSION",
+      "type": "plain_text",
+      "text": ""
     }
   ],
   "migrations": {

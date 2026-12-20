@@ -42,6 +42,7 @@ export class BookingCoordinator extends ReservationLock {
   this.squareFees=new SquareFeeLedger(this.storage);
   this.projectionTask=null;
   this.sql.exec('CREATE TABLE IF NOT EXISTS excursion_balance_settlements (booking_id TEXT PRIMARY KEY, reference TEXT NOT NULL UNIQUE, method TEXT NOT NULL, amount_cents INTEGER NOT NULL, settled_ms INTEGER NOT NULL, confirmed_by TEXT)');
+  this.sql.exec('CREATE TABLE IF NOT EXISTS hosted_verification_limit (booking_id TEXT NOT NULL, purpose TEXT NOT NULL, last_ms INTEGER NOT NULL, PRIMARY KEY(booking_id,purpose))');
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_state (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, record TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_rider_owners (booking_id TEXT PRIMARY KEY, rider_id TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_commands (command_id TEXT PRIMARY KEY, payload TEXT NOT NULL, result TEXT NOT NULL)');
@@ -140,13 +141,23 @@ export class BookingCoordinator extends ReservationLock {
    return Response.json(result,{status:result.ok?200:409});
   }catch{return Response.json({ok:false,error:'transaction failed'},{status:503})}
  }
- // Private entry point; upstream must independently authenticate owner.
+ // Bound explicit provider verification retries, across clients and restarts.
+ reserveHostedVerification(bookingId,purpose,now=Date.now()){
+  if(!nonempty(bookingId)||!['reservation','balance'].includes(purpose)||!whole(now))return false;
+  return this.storage.transactionSync(()=>{
+   const row=this.sql.exec('SELECT last_ms FROM hosted_verification_limit WHERE booking_id=? AND purpose=?',bookingId,purpose).toArray()[0];
+   if(row&&now-row.last_ms<15000)return false;
+   this.sql.exec('INSERT INTO hosted_verification_limit VALUES (?,?,?) ON CONFLICT(booking_id,purpose) DO UPDATE SET last_ms=excluded.last_ms',bookingId,purpose,now);return true;
+  });
+ }
+ // Private entry point; upstream must independently authenticate the owner or rider.
  async beginHostedReservation({bookingId,actor},now){
-  if(!nonempty(bookingId)||actor?.role!=='owner'||!nonempty(actor.id)||!whole(now))throw Error('Owner and valid booking required');
+  if(!nonempty(bookingId)||!['owner','rider'].includes(actor?.role)||!nonempty(actor.id)||!whole(now)||(actor.role==='rider'&&!this.readOwnedContext(bookingId,actor)))throw Error('Authorized actor and valid booking required');
   const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(['brc-hosted-reservation-v1',bookingId])));
   const key=Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,'0')).join('');
   const intent={bookingId,bookingReference:'brc-'+key.slice(0,36),idempotencyKey:'brc-hosted-'+key,purpose:'reservation',amountCents:6000,authorized:true};
   return this.hostedCheckout.prepare(intent,()=>{
+   if(actor.role==='rider'&&!this.readOwnedContext(bookingId,actor))throw Error('Booking unavailable');
    const row=this.sql.exec('SELECT record FROM booking_state WHERE id=?',bookingId).toArray()[0];
    const b=row?JSON.parse(row.record):null;
    const hold=this.sql.exec('SELECT * FROM reservations WHERE id=?',bookingId).toArray()[0];
@@ -156,7 +167,7 @@ export class BookingCoordinator extends ReservationLock {
  // Owner-assisted final balance. Amount and revision are never accepted from
  // client input. The existing payment method must already be Square.
  async beginHostedBalance({bookingId,actor},now){
-  if(!nonempty(bookingId)||actor?.role!=='owner'||!nonempty(actor.id)||!whole(now))throw Error('Owner and valid booking required');
+  if(!nonempty(bookingId)||!['owner','rider'].includes(actor?.role)||!nonempty(actor.id)||!whole(now)||(actor.role==='rider'&&!this.readOwnedContext(bookingId,actor)))throw Error('Authorized actor and valid booking required');
   const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(['brc-hosted-balance-v1',bookingId])));
   const key=Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,'0')).join('');
   const row=this.sql.exec('SELECT * FROM booking_state WHERE id=?',bookingId).toArray()[0];
@@ -164,7 +175,7 @@ export class BookingCoordinator extends ReservationLock {
   if(!b||b.kind==='standard'||b.status!=='awaiting_balance'||b.paymentMethod!=='square'||!whole(b.finalFare?.balanceCents)||b.finalFare.balanceCents<=0||b.finalFare.totalCents-b.paidCents!==b.finalFare.balanceCents)throw Error('Balance unavailable');
   const intent={bookingId,bookingReference:'brc-'+key.slice(0,36),idempotencyKey:'brc-hosted-'+key,purpose:'balance',amountCents:b.finalFare.balanceCents,authorized:true};
   return this.hostedBalance.prepare(intent,()=>{
-   if(this.sql.exec('SELECT revision FROM booking_state WHERE id=?',bookingId).toArray()[0]?.revision!==row.revision)throw Error('Balance changed');
+   if((actor.role==='rider'&&!this.readOwnedContext(bookingId,actor))||this.sql.exec('SELECT revision FROM booking_state WHERE id=?',bookingId).toArray()[0]?.revision!==row.revision)throw Error('Balance changed');
   }).intent;
  }
  finalizeHostedBalance({bookingId,paymentReference},now){
@@ -567,4 +578,5 @@ export class BookingCoordinator extends ReservationLock {
   return result;
  }
 }
+
 
