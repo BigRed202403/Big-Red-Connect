@@ -268,3 +268,9 @@ Commit `8a1f75a219311b86c47d6f2189841b988b2ba690`, workflow `50568945342` (#352)
 - Private migration composition requires owner authorization and complete trusted cutover evidence. Evidence provider is NOT mounted; no drain or snapshot verification has occurred.
 - Browser renewal controller and identity-checked opt-in remain inactive on existing rider pages.
 - Production remains unchanged. Before activation, inventory every writer, establish a verified write barrier and consistent source snapshot, then wire authenticated profile and booking access. Never infer drainage from a configuration flag alone.
+
+### Operational inventory and rollback
+- Inspected settings for all 23 deployed Workers; two share legacy profile KV: bigred-rider-profile (RIDER_PROFILE), bigred-bookings (BRCPROFILES_STORE). Booking source has no references to its profile binding; identified KV writes target BOOKINGS_STORE. External API writers remain unverified.
+- Current profile deployment rollback version: 7cc030e6-3557-43b4-8b14-68d3eed1fa85 (100%). workers.dev enabled; previews disabled.
+- Do not activate fence until authenticated replacement pages and rollback procedure are ready. A rollback after migration writes requires reconciliation; never blindly reopen legacy writes.
+- No production mutation or customer data retrieval performed.
