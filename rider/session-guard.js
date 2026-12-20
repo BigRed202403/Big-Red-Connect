@@ -67,6 +67,7 @@ function bookingCountsAsActiveForSession(b){
 }
 
 function touchSession(){
+  if(window.__brcSecurePageRelease === true)return;
   const now = nowMs();
 
   try { localStorage.setItem(LS_LAST_ACTIVE_AT, String(now)); } catch {}
@@ -131,6 +132,10 @@ function clearRiderAuthStorage(){
 }
 
 window.forceLogout = async function(reason){
+  if(window.__brcSecurePageRelease === true){
+    if(typeof window.__brcSecureLogout === "function")return window.__brcSecureLogout();
+    return false;
+  }
   console.warn("🔒 Rider auto-logout:", reason);
   await onesignalLogoutSafe();
   clearRiderAuthStorage();
@@ -159,6 +164,7 @@ window.__brc_has_active_for_session = false;
 /* ------------------ ENFORCEMENT LOOP ------------------ */
 
 async function enforceSession(){
+  if(window.__brcSecurePageRelease === true)return;
   if (!isLoggedIn()) return;
 
   touchSession();
@@ -170,6 +176,7 @@ async function enforceSession(){
 }
 
 window.addEventListener("load", () => {
+  if(window.__brcSecurePageRelease === true)return;
   if (!isLoggedIn()) return;
 
   touchSession();
