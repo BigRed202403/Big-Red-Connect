@@ -9,6 +9,7 @@ import {createRiderSessions} from './rider-session.mjs';
 import {createInboundRiderHost} from './inbound-rider-host.mjs';
 import {createOwnedRiderIdentityHost} from './canonical-rider-profile.mjs';
 import {createProductionProfileHost} from './production-profile-host.mjs';
+import {createSecureStandardBookingHost} from './secure-standard-booking-host.mjs';
 import {createQuoInboundWebhook} from './quo-inbound-webhook.mjs';
 
 export const PRODUCTION_RIDER_AUTH_OBJECT='production-rider-auth-v1';
@@ -18,7 +19,7 @@ const hidden=()=>Response.json({error:'not found'},{status:404,headers:{'Cache-C
 export function productionRiderAuthReady(env){
  return env?.EXCURSION_ENVIRONMENT==='production'&&env.EXCURSION_PRODUCTION_RIDER_AUTH_ENABLED==='true'&&env.EXCURSION_REVIEWED_IDENTITY_READY==='true'&&env.EXCURSION_QUO_INBOUND_ENABLED==='true'&&env.EXCURSION_LEGACY_PROFILE_FENCED==='true';
 }
-export async function createProductionRiderAuth({ctx,env,phoneKeySecret,loadExistingProfile,profileStore,authenticateOwner,resolveClientKey,now=Date.now}={}){
+export async function createProductionRiderAuth({ctx,env,phoneKeySecret,loadExistingProfile,profileStore,standardBookingAdapter,authenticateOwner,resolveClientKey,now=Date.now}={}){
  if(!productionRiderAuthReady(env)||!ctx?.storage?.sql||typeof loadExistingProfile!=='function'||typeof authenticateOwner!=='function'||typeof resolveClientKey!=='function')throw Error('Production rider authorization unavailable');
  const origin=env.EXCURSION_RIDER_ORIGIN;
  const options={environment:'production',productionReady:true,origin};
@@ -31,6 +32,7 @@ export async function createProductionRiderAuth({ctx,env,phoneKeySecret,loadExis
  const host=createInboundRiderHost({...options,enabled:true,login:verifier,sessions:{issue:sessions.issue,revoke:sessions.revoke,authenticate:guarded.authenticate,renew:sessions.renew},resolveClientKey});
  const identityHost=createOwnedRiderIdentityHost({origin,sessions:guarded});
  const profileHost=profileStore?createProductionProfileHost({origin,sessions:guarded,profileStore,isReady:e=>productionRiderAuthReady(e)&&e.EXCURSION_TRANSACTIONAL_PROFILE_READY==='true'}):null;
+ const standardBookingHost=standardBookingAdapter?createSecureStandardBookingHost({origin,sessions:guarded,adapter:standardBookingAdapter,isReady:e=>productionRiderAuthReady(e)&&e.EXCURSION_TRANSACTIONAL_PROFILE_READY==='true'&&e.EXCURSION_STANDARD_BOOKINGS_READY==='true'&&e.EXCURSION_SHARED_DISPATCH_READY==='true'}):null;
  const webhook=await createQuoInboundWebhook({...options,enabled:true,secret:env.QUO_WEBHOOK_SECRET,orgId:env.QUO_ORG_ID,inboxId:env.QUO_INBOX_ID,businessPhone:env.QUO_BUSINESS_PHONE,acceptVerifiedMessage:verifier.acceptVerifiedMessage,now});
  return Object.freeze({
   // Call only from private server composition. Owner verification happens again
@@ -41,6 +43,7 @@ export async function createProductionRiderAuth({ctx,env,phoneKeySecret,loadExis
    if(!productionRiderAuthReady(env))return hidden();
    const u=new URL(request.url);
    if(u.origin!==origin)return hidden();
+   if(u.pathname==='/secure-rider/bookings')return standardBookingHost?standardBookingHost(request,env):hidden();
    if(u.pathname==='/secure-rider/profile')return profileHost?profileHost(request,env):hidden();
    if(u.pathname==='/secure-rider/identity')return identityHost(request,env);
    if(u.pathname===PRODUCTION_QUO_PATH)return webhook(request);
