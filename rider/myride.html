@@ -137,6 +137,7 @@ const STATUS_API="https://bigred-status-updater.bigredtransportation.workers.dev
 const LS_LAST_RIDE_ID="brc_last_ride_id_v1";
 
 function setLastRideId(id){
+  if(window.__brcSecurePageRelease === true)return;
   if(!id) return;
   try{localStorage.setItem(LS_LAST_RIDE_ID,String(id));}catch(e){}
 }
@@ -247,6 +248,12 @@ document.getElementById("logoutBtn").onclick=()=>{
 
 let riderId="",riderPhone="";
 let secureRideContext=null;
+const escapeRideText=value=>String(value??"").replace(/[&<>"\']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","\'":"&#39;"}[ch]));
+function showSecureBookingError(){
+  document.getElementById("activeRide").textContent="Unable to load your rides. Refresh to try again.";
+  document.getElementById("history").textContent="";
+  document.getElementById("map").style.display="none";stopAutoRefresh();stopDriverPolling();
+}
 if(window.__brcSecurePageRelease !== true){riderId=getCanonicalRiderId();riderPhone=localStorage.getItem("riderPhone")||"";relinkOneSignalRider(riderId);}
 
 let map,driverMarker,pickupMarker,dropoffMarker,routeSvc,routeLine;
@@ -305,7 +312,7 @@ function getRideIdFromUrl(){
 }
 
 async function fetchRideById(id){
-  if(window.__brcSecurePageRelease === true)return null; // Await secure booking client.
+  if(window.__brcSecurePageRelease === true){if(!secureRideContext)throw Error("Sign in required");return secureRideContext.bookings.read(id);}
   const res=await fetch(`${API}/api/bookings/${encodeURIComponent(id)}?t=${Date.now()}`,{
     cache:"no-store"
   });
@@ -315,7 +322,7 @@ async function fetchRideById(id){
 }
 
 async function fetchAllMine(){
-  if(window.__brcSecurePageRelease === true)return []; // Await secure booking client.
+  if(window.__brcSecurePageRelease === true){if(!secureRideContext)throw Error("Sign in required");return secureRideContext.bookings.list();}
   const storedPhone=String(riderPhone||localStorage.getItem("riderPhone")||"")
     .replace(/\D/g,"")
     .replace(/^1/,"");
@@ -381,6 +388,9 @@ async function renderRideIdView(urlRide){
 }
 
 async function loadRides(){
+  try{return await loadRidesInternal();}catch(e){if(window.__brcSecurePageRelease === true){showSecureBookingError();return;}throw e;}
+}
+async function loadRidesInternal(){
   const urlRideId=getRideIdFromUrl();
 
   if(urlRideId){
@@ -430,15 +440,15 @@ function renderActive(r){
   if(r?.id)setLastRideId(r.id);
 
   const stopsLine=(Array.isArray(r.stops)&&r.stops.length)
-    ? `<div style="margin-top:6px;"><strong>Stops:</strong> ${r.stops.map(s=>s?.address).filter(Boolean).join(" → ")}</div>`
+    ? `<div style="margin-top:6px;"><strong>Stops:</strong> ${r.stops.map(s=>escapeRideText(s?.address)).filter(Boolean).join(" → ")}</div>`
     : "";
 
   box.innerHTML=`
     <div class="card">
-      <div class="status">Status: ${status}</div>
-      <div><strong>Pickup:</strong> ${r.pickup?.address||""}</div>
+      <div class="status">Status: ${escapeRideText(status)}</div>
+      <div><strong>Pickup:</strong> ${escapeRideText(r.pickup?.address)}</div>
       ${stopsLine}
-      <div style="margin-top:6px;"><strong>Dropoff:</strong> ${r.dropoff?.address||""}</div>
+      <div style="margin-top:6px;"><strong>Dropoff:</strong> ${escapeRideText(r.dropoff?.address)}</div>
       ${estimateLineHtml(r)}
 
       <a class="btn btn-secondary ${locked?"btn-disabled":""}"
@@ -460,7 +470,11 @@ function renderActive(r){
 }
 
 async function cancelRide(id){
-  if(window.__brcSecurePageRelease === true)return; // Never fall back to driver mutation.
+  if(window.__brcSecurePageRelease === true){
+    if(!secureRideContext||!confirm("Cancel this ride?"))return;
+    try{await secureRideContext.bookings.cancel(id);await loadRides();}catch{alert("Could not cancel this ride. Refresh or text RED.");}
+    return;
+  }
   if(!confirm("Cancel this ride?"))return;
   if(id)setLastRideId(id);
 
@@ -524,8 +538,8 @@ function renderHistory(list){
 
   h.innerHTML=visible.map(r=>`
     <div class="card">
-      <div class="status">${String(r.status||"").toUpperCase()}</div>
-      <div>${r.pickup?.address||""} → ${r.dropoff?.address||""}</div>
+      <div class="status">${escapeRideText(String(r.status||"").toUpperCase())}</div>
+      <div>${escapeRideText(r.pickup?.address)} → ${escapeRideText(r.dropoff?.address)}</div>
       ${estimateLineHtml(r)}
 
       <a class="btn btn-secondary"
@@ -683,6 +697,7 @@ function startAutoRefresh(){
       return;
     }
 
+    if(window.__brcSecurePageRelease === true){await loadRides();return;}
     const urlRideId=getRideIdFromUrl();
 
     if(urlRideId){
@@ -736,11 +751,12 @@ async function initializeMyRide(){
     try{
       const {bootstrapSecureRider}=await import("/rider/secure-rider-bootstrap.mjs");
       const {createSecureRiderLogout}=await import("/rider/secure-rider-logout.mjs");
-      secureRideContext=await bootstrapSecureRider();
+      const {createSecureStandardBookingClient}=await import("/rider/secure-standard-booking-client.mjs");
+      secureRideContext={...await bootstrapSecureRider(),bookings:createSecureStandardBookingClient()};
       riderId=secureRideContext.profile.riderId;riderPhone=secureRideContext.profile.phone||"";
-      window.__brcSecureLogout=createSecureRiderLogout({session:secureRideContext.session,clearLocalState:()=>{clearRiderAuthStorage();localStorage.removeItem("riderPhone");},logoutOneSignal:onesignalLogoutSafe,navigate:()=>location.replace("/secure-rider/login")});
+      window.__brcSecureLogout=createSecureRiderLogout({session:secureRideContext.session,clearLocalState:()=>{clearSecureRiderLocalState();},logoutOneSignal:onesignalLogoutSafe,navigate:()=>location.replace("/secure-rider/login")});
       relinkOneSignalRider(riderId);
-    }catch{return;}
+    }catch{showSecureBookingError();return;}
   }
   await loadRides();
 }
