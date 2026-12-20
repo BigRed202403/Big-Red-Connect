@@ -29,10 +29,10 @@ export async function createProductionRiderAuth({ctx,env,phoneKeySecret,loadExis
  const store=new RiderSessionStore(ctx,{maxTtlMs:ttlMs});
  const sessions=createRiderSessions({origin,store,consumeVerifiedProof:verifier.consumeVerifiedProof,now,ttlMs,rolling:true});
  const guarded=createReviewedRiderSessionGuard({sessions,identities});
- const host=createInboundRiderHost({...options,enabled:true,login:verifier,sessions:{issue:sessions.issue,revoke:sessions.revoke,authenticate:guarded.authenticate,renew:sessions.renew},resolveClientKey,continueToHub:env.EXCURSION_TRANSACTIONAL_PROFILE_READY==='true'&&env.EXCURSION_STANDARD_BOOKINGS_READY==='true'&&env.EXCURSION_SHARED_DISPATCH_READY==='true'&&env.EXCURSION_LEGACY_BOOKINGS_FENCED==='true'&&env.EXCURSION_STANDARD_DRIVER_READY==='true'&&env.EXCURSION_STANDARD_MANUAL_READY==='true'&&env.EXCURSION_STANDARD_FALLBACK_READY==='true'&&env.EXCURSION_RIDER_PAGES_READY==='true'});
+ const host=createInboundRiderHost({...options,enabled:true,login:verifier,sessions:{issue:sessions.issue,revoke:sessions.revoke,authenticate:guarded.authenticate,renew:sessions.renew},resolveClientKey,continueToHub:env.EXCURSION_TRANSACTIONAL_PROFILE_READY==='true'&&env.EXCURSION_STANDARD_BOOKINGS_READY==='true'&&env.EXCURSION_SHARED_DISPATCH_READY==='true'&&env.EXCURSION_LEGACY_BOOKINGS_FENCED==='true'&&env.EXCURSION_STANDARD_DRIVER_READY==='true'&&env.EXCURSION_STANDARD_MANUAL_READY==='true'&&env.EXCURSION_STANDARD_FALLBACK_READY==='true'&&env.EXCURSION_STANDARD_SETTLEMENT_ENABLED==='true'&&env.EXCURSION_STANDARD_SETTLEMENT_READY==='true'&&env.EXCURSION_RIDER_PAGES_READY==='true'});
  const identityHost=createOwnedRiderIdentityHost({origin,sessions:guarded});
  const profileHost=profileStore?createProductionProfileHost({origin,sessions:guarded,profileStore,isReady:e=>productionRiderAuthReady(e)&&e.EXCURSION_TRANSACTIONAL_PROFILE_READY==='true'}):null;
- const standardBookingHost=standardBookingAdapter?createSecureStandardBookingHost({origin,sessions:guarded,adapter:standardBookingAdapter,isReady:e=>productionRiderAuthReady(e)&&e.EXCURSION_TRANSACTIONAL_PROFILE_READY==='true'&&e.EXCURSION_STANDARD_BOOKINGS_READY==='true'&&e.EXCURSION_SHARED_DISPATCH_READY==='true'&&e.EXCURSION_LEGACY_BOOKINGS_FENCED==='true'&&e.EXCURSION_STANDARD_DRIVER_READY==='true'&&e.EXCURSION_STANDARD_MANUAL_READY==='true'&&e.EXCURSION_STANDARD_FALLBACK_READY==='true'}):null;
+ const standardBookingHost=standardBookingAdapter?createSecureStandardBookingHost({origin,sessions:guarded,adapter:standardBookingAdapter,isReady:e=>productionRiderAuthReady(e)&&e.EXCURSION_TRANSACTIONAL_PROFILE_READY==='true'&&e.EXCURSION_STANDARD_BOOKINGS_READY==='true'&&e.EXCURSION_SHARED_DISPATCH_READY==='true'&&e.EXCURSION_LEGACY_BOOKINGS_FENCED==='true'&&e.EXCURSION_STANDARD_DRIVER_READY==='true'&&e.EXCURSION_STANDARD_MANUAL_READY==='true'&&e.EXCURSION_STANDARD_FALLBACK_READY==='true'&&e.EXCURSION_STANDARD_SETTLEMENT_ENABLED==='true'&&e.EXCURSION_STANDARD_SETTLEMENT_READY==='true'}):null;
  const webhook=await createQuoInboundWebhook({...options,enabled:true,secret:env.QUO_WEBHOOK_SECRET,orgId:env.QUO_ORG_ID,inboxId:env.QUO_INBOX_ID,businessPhone:env.QUO_BUSINESS_PHONE,acceptVerifiedMessage:verifier.acceptVerifiedMessage,now});
  return Object.freeze({
   // Call only from private server composition. Owner verification happens again
@@ -53,3 +53,4 @@ export async function createProductionRiderAuth({ctx,env,phoneKeySecret,loadExis
   }
  });
 }
+

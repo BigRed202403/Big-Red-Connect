@@ -42,17 +42,18 @@ export function createStandardDriverBookingHost({origin,authenticate,coordinator
     const rows=await coordinator.listDriverStandard(trustedActor);if(!Array.isArray(rows))throw Error();return json({bookings:rows});
    }catch{return json({error:'dispatch unavailable'},503)}
   }
-  let b;try{b=await bounded(req);if(!id||!b||!statuses.has(b.status)||!WHOLE(b.expectedRevision)||!ID(b.commandId)||b.commandId.length>150||Object.keys(b).length!==3||!['status','expectedRevision','commandId'].every(k=>Object.hasOwn(b,k)))throw Error()}catch{return json({error:'invalid command'},400)}
+  let b;try{b=await bounded(req);if(!id||!b||!statuses.has(b.status)||!WHOLE(b.expectedRevision)||!ID(b.commandId)||b.commandId.length>150||Object.keys(b).some(k=>!['status','expectedRevision','commandId','paymentMethod'].includes(k))||!['status','expectedRevision','commandId'].every(k=>Object.hasOwn(b,k))||(Object.hasOwn(b,'paymentMethod')&&(b.status!=='ACCEPTED'||!['square','cash','cash_app','venmo'].includes(b.paymentMethod))))throw Error()}catch{return json({error:'invalid command'},400)}
   try{
    const record=await coordinator.readDriverStandard(trustedActor,id);
    if(!record||record.booking?.id!==id)return json({error:'not found'},404);
    // Revisions and terminal status are checked again atomically by the coordinator.
    let window;
    if(b.status==='ACCEPTED'&&record.booking.status==='REQUESTED')window=await resolveWindow({booking:record.booking,actor:trustedActor,now:clock()});
-   const result=await coordinator.transitionDriverStandard(trustedActor,{id,expectedRevision:b.expectedRevision,commandId:b.commandId,status:b.status,...(window?{window}:{})});
+   const result=await coordinator.transitionDriverStandard(trustedActor,{id,expectedRevision:b.expectedRevision,commandId:b.commandId,status:b.status,...(window?{window}:{}),...(b.paymentMethod?{paymentMethod:b.paymentMethod}:{})});
    if(result?.status==='not_found')return json({error:'not found'},404);
    if(result?.status!=='updated')return json({error:'dispatch conflict'},409);
    return json({ok:true,revision:result.revision});
   }catch{return json({error:'dispatch unavailable'},503)}
  };
 }
+

@@ -54,7 +54,7 @@ export class BookingCoordinator extends ReservationLock {
   this.standardRouteBudget=new StandardRouteBudget(this.storage,{dailyTotal:routeLimit(env.EXCURSION_ROUTE_DAILY_CAP),dailyPerRider:routeLimit(env.EXCURSION_ROUTE_RIDER_DAILY_CAP)});
   this.notices=new BookingNotifications(this.storage);
   this.noticeTask=null;
-  this.standardRiders=new StandardRiderBookingStore({storage:this.storage,commitDispatch:(c,now)=>this.commit(c,now),notice:(...args)=>this.notice(...args)});
+  this.standardRiders=new StandardRiderBookingStore({storage:this.storage,commitDispatch:(c,now)=>this.commit(c,now),notice:(...args)=>this.notice(...args),requireFinancialTerms:env.EXCURSION_ENVIRONMENT==='production'&&env.EXCURSION_STANDARD_SETTLEMENT_ENABLED==='true'});
  }
  notice(...args){if(notificationsEnabled(this.env))this.notices.enqueue(...args)}
  noticeOwnedExcursion(id,revision,now){
@@ -346,6 +346,8 @@ export class BookingCoordinator extends ReservationLock {
   sql.exec('INSERT INTO standard_payment_settlements VALUES (?,?,?,?,?,?)',bookingId,reference,method,amountCents,now,confirmedBy);
   sql.exec('UPDATE booking_state SET revision=?,record=? WHERE id=?',revision,record,bookingId);
   sql.exec('INSERT INTO booking_projection VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record',bookingId,revision,record);
+  const owner=sql.exec("SELECT rider_id FROM standard_rider_records WHERE id=?",bookingId).toArray()[0];
+  if(owner)this.notice("standard:"+bookingId+":paid",owner.rider_id,"rider_update",now);
   return {ok:true,revision,booking:next};
  }
  // Internal refund eligibility resolver. Square refunds only; alternate payment
@@ -531,7 +533,8 @@ export class BookingCoordinator extends ReservationLock {
     if(c.action==='standard_reschedule'){
      const {startMs,endMs,bufferMs}=input;
      if(old.status!=='confirmed'||![startMs,endMs,bufferMs].every(whole))return fail('invalid standard reschedule');
-     next={...old,window:{startMs,endMs},bufferMs};
+     if(input.fareCents!==undefined&&(!whole(input.fareCents)||!whole(old.fareCents)||this.paymentIntents.get(c.id,'balance')||this.paymentIntents.get(c.id,'reservation')||this.hostedBalance.get(c.id)||this.hostedCheckout.get(c.id)))return fail('fare change requires review');
+     next={...old,window:{startMs,endMs},bufferMs,...(input.fareCents!==undefined?{fareCents:input.fareCents}:{})};
      lock={action:'reschedule',id:c.id,startMs,endMs,bufferMs};
     }else{
     const allowed={standard_start:['confirmed','active','start'],standard_finish:['active','completed','finish'],standard_cancel:['confirmed','cancelled','cancel'],standard_abort:['active','cancelled','finish'],standard_close:['confirmed','completed','cancel']};

@@ -90,7 +90,7 @@ test('unreviewed canonical profile cannot finish even after genuine signed SMS',
 
 test('reviewed production phone session gates owned standard bookings and never trusts caller identity',async()=>{
  const f=fixture();f.owner();
- Object.assign(f.env,{EXCURSION_TRANSACTIONAL_PROFILE_READY:'true',EXCURSION_STANDARD_BOOKINGS_READY:'true',EXCURSION_SHARED_DISPATCH_READY:'true',EXCURSION_LEGACY_BOOKINGS_FENCED:'true',EXCURSION_STANDARD_DRIVER_READY:'true',EXCURSION_STANDARD_MANUAL_READY:'true',EXCURSION_STANDARD_FALLBACK_READY:'true'});
+ Object.assign(f.env,{EXCURSION_TRANSACTIONAL_PROFILE_READY:'true',EXCURSION_STANDARD_BOOKINGS_READY:'true',EXCURSION_SHARED_DISPATCH_READY:'true',EXCURSION_LEGACY_BOOKINGS_FENCED:'true',EXCURSION_STANDARD_DRIVER_READY:'true',EXCURSION_STANDARD_MANUAL_READY:'true',EXCURSION_STANDARD_FALLBACK_READY:'true',EXCURSION_STANDARD_SETTLEMENT_ENABLED:'true',EXCURSION_STANDARD_SETTLEMENT_READY:'true'});
  const calls=[];
  const records=[{id:'first',status:'REQUESTED',rider:{riderId:'rider-first',partySize:1},pickup:{address:'A'},dropoff:{address:'B'}},{id:'second',status:'REQUESTED',rider:{riderId:'rider-second',partySize:1},pickup:{address:'C'},dropoff:{address:'D'}}];
  const auth=await createProductionRiderAuth({...f.config,standardBookingAdapter:{readOwned:async(actor,id)=>{calls.push(['read',actor,id]);return records.find(r=>r.id===id)},listOwned:async actor=>{calls.push(['list',actor]);return records},requestOwned:async()=>({status:'conflict'}),cancelOwned:async(actor,id)=>{calls.push(['cancel',actor,id]);return {status:id==='first'?'cancelled':'not_found'}}}});
@@ -110,3 +110,4 @@ test('reviewed production phone session gates owned standard bookings and never 
  assert.equal((await auth.fetch(get(route,cookie))).status,404);
  assert.deepEqual(calls,[['list','rider-first'],['read','rider-first','second'],['cancel','rider-first','first']]);
 });
+

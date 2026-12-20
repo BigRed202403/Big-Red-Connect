@@ -1,3 +1,4 @@
+import {standardFareTerms} from './production-standard-settlement.mjs';
 import {standardDispatchTransition} from './standard-dispatch-cutover.mjs';
 // Private durable storage, in the SAME coordinator object/transaction as dispatch slots.
 // The public host never receives a storage handle. This table is not projected to KV.
@@ -9,9 +10,9 @@ const whole=v=>Number.isSafeInteger(v)&&v>=0;
 const states=new Set(['REQUESTED','ACCEPTED','ENROUTE','ARRIVED','PICKED_UP','COMPLETED','CANCELLED','DECLINED']);
 const allowed={REQUESTED:['ACCEPTED','CANCELLED','DECLINED'],ACCEPTED:['ACCEPTED','ENROUTE','ARRIVED','PICKED_UP','COMPLETED','CANCELLED','DECLINED'],ENROUTE:['ARRIVED','PICKED_UP','COMPLETED','CANCELLED'],ARRIVED:['PICKED_UP','COMPLETED','CANCELLED'],PICKED_UP:['COMPLETED'],COMPLETED:[],CANCELLED:[],DECLINED:[]};
 export class StandardRiderBookingStore{
- constructor({storage,commitDispatch,notice=()=>{}}){
+ constructor({storage,commitDispatch,notice=()=>{},requireFinancialTerms=false}){
   if(!storage?.sql||typeof storage.transactionSync!=='function'||typeof commitDispatch!=='function')throw Error('Private dispatch transaction required');
-  this.storage=storage;this.sql=storage.sql;this.commitDispatch=commitDispatch;this.notice=notice;
+  this.storage=storage;this.sql=storage.sql;this.commitDispatch=commitDispatch;this.notice=notice;this.requireFinancialTerms=requireFinancialTerms;
   this.sql.exec('CREATE TABLE IF NOT EXISTS standard_rider_records (id TEXT PRIMARY KEY, rider_id TEXT NOT NULL, request_key TEXT NOT NULL, draft_hash TEXT NOT NULL, revision INTEGER NOT NULL, record TEXT NOT NULL, UNIQUE(rider_id,request_key))');
   this.sql.exec('CREATE INDEX IF NOT EXISTS standard_rider_owner_idx ON standard_rider_records(rider_id)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS standard_rider_commands (command_id TEXT PRIMARY KEY, payload TEXT NOT NULL, result TEXT NOT NULL)');
@@ -93,7 +94,9 @@ export class StandardRiderBookingStore{
    if(routeChanged&&before.status==='ACCEPTED'){
     const revision=this.sql.exec('SELECT revision FROM booking_state WHERE id=?',bookingId).toArray()[0]?.revision||0;
     let command;try{command=standardDispatchTransition({before,after,window,revision,commandId:'standard-edit:'+commandId,now})}catch{return {status:'conflict'};}
-    if(command?.action!=='standard_reschedule'||this.commitDispatch(command,now)?.ok!==true)return {status:'conflict'};
+    if(command?.action!=='standard_reschedule')return {status:'conflict'};
+    if(this.requireFinancialTerms){const current=JSON.parse(this.sql.exec('SELECT record FROM booking_state WHERE id=?',bookingId).toArray()[0]?.record||'null');if(!current||!whole(current.fareCents))return {status:'conflict'};try{command.input.fareCents=standardFareTerms(after,current.paymentMethod).fareCents}catch{return {status:'conflict'}}}
+    if(this.commitDispatch(command,now)?.ok!==true)return {status:'conflict'};
    }
    const revision=row.revision+1,result={status:'updated',revision};
    this.sql.exec('UPDATE standard_rider_records SET revision=?,record=? WHERE id=?',revision,JSON.stringify(after),bookingId);
@@ -124,7 +127,9 @@ export class StandardRiderBookingStore{
   const after={...before,status:nextStatus,updatedAt:new Date(now).toISOString()};
   let command;
   try{command=standardDispatchTransition({before,after,window,revision:lockRevision,commandId,now})}catch{return {status:'conflict'}}
-  if(command?.action==='standard_reserve'&&fareCents!==undefined){
+  if(command?.action==='standard_reserve'&&this.requireFinancialTerms){
+   try{const terms=standardFareTerms(before,paymentMethod);if(fareCents!==undefined&&fareCents!==terms.fareCents)return {status:'conflict'};command.input={...command.input,...terms}}catch{return {status:'conflict'}}
+  }else if(command?.action==='standard_reserve'&&fareCents!==undefined){
    if(!whole(fareCents)||!['square','cash','cash_app','venmo'].includes(paymentMethod))return {status:'conflict'};
    command.input={...command.input,fareCents,paymentMethod};
   }else if(fareCents!==undefined||paymentMethod!==undefined)return {status:'conflict'};

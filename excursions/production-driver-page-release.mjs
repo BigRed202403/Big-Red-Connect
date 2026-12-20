@@ -1,7 +1,7 @@
 // Protected Command Center release. Never attach this route until the manual
 // and fallback driver flows have passed their own production acceptance.
 export function productionDriverPageReady(e){
- return e?.EXCURSION_ENVIRONMENT==='production'&&['EXCURSION_ADMIN_ENABLED','EXCURSION_SHARED_DISPATCH_READY','EXCURSION_STANDARD_BOOKINGS_READY','EXCURSION_LEGACY_BOOKINGS_FENCED','EXCURSION_STANDARD_DRIVER_READY','EXCURSION_STANDARD_MANUAL_READY','EXCURSION_STANDARD_FALLBACK_READY','EXCURSION_TRANSACTIONAL_PROFILE_READY','EXCURSION_LEGACY_PROFILE_FENCED','EXCURSION_PRODUCTION_RIDER_AUTH_ENABLED','EXCURSION_REVIEWED_IDENTITY_READY','EXCURSION_QUO_INBOUND_ENABLED'].every(k=>e[k]==='true');
+ return e?.EXCURSION_ENVIRONMENT==='production'&&['EXCURSION_ADMIN_ENABLED','EXCURSION_SHARED_DISPATCH_READY','EXCURSION_STANDARD_BOOKINGS_READY','EXCURSION_LEGACY_BOOKINGS_FENCED','EXCURSION_STANDARD_DRIVER_READY','EXCURSION_STANDARD_MANUAL_READY','EXCURSION_STANDARD_FALLBACK_READY','EXCURSION_STANDARD_SETTLEMENT_ENABLED','EXCURSION_STANDARD_SETTLEMENT_READY','EXCURSION_TRANSACTIONAL_PROFILE_READY','EXCURSION_LEGACY_PROFILE_FENCED','EXCURSION_PRODUCTION_RIDER_AUTH_ENABLED','EXCURSION_REVIEWED_IDENTITY_READY','EXCURSION_QUO_INBOUND_ENABLED'].every(k=>e[k]==='true');
 }
 const pages=new Map([['/secure-admin/command-center','/command-center.html'],['/secure-admin/driver','/admin-driver.html']]);
 const hidden=()=>new Response('Not found',{status:404,headers:{'Cache-Control':'no-store, private'}});
@@ -21,4 +21,5 @@ export function createDriverPageRelease({origin,loadPage,authenticate}={}){
   }catch{return new Response('Secure dispatch unavailable. Do not use a legacy write route.',{status:503,headers:{'Cache-Control':'no-store, private'}})}
  };
 }
+
 

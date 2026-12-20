@@ -2,7 +2,7 @@
 // edited at runtime until ALL dependent production services are ready.
 import {productionRiderAuthReady} from './production-rider-auth.mjs';
 const pages=new Set(['/rider-login.html','/rider/rider.html','/rider/myride.html','/rider/profile.html','/rider/ride-request.html']);
-const flags=['EXCURSION_TRANSACTIONAL_PROFILE_READY','EXCURSION_STANDARD_BOOKINGS_READY','EXCURSION_SHARED_DISPATCH_READY','EXCURSION_LEGACY_BOOKINGS_FENCED','EXCURSION_STANDARD_DRIVER_READY','EXCURSION_STANDARD_MANUAL_READY','EXCURSION_STANDARD_FALLBACK_READY','EXCURSION_RIDER_PAGES_READY'];
+const flags=['EXCURSION_TRANSACTIONAL_PROFILE_READY','EXCURSION_STANDARD_BOOKINGS_READY','EXCURSION_SHARED_DISPATCH_READY','EXCURSION_LEGACY_BOOKINGS_FENCED','EXCURSION_STANDARD_DRIVER_READY','EXCURSION_STANDARD_MANUAL_READY','EXCURSION_STANDARD_FALLBACK_READY','EXCURSION_STANDARD_SETTLEMENT_ENABLED','EXCURSION_STANDARD_SETTLEMENT_READY','EXCURSION_RIDER_PAGES_READY'];
 export function productionRiderPagesReady(env){return productionRiderAuthReady(env)&&flags.every(k=>env[k]==='true');}
 const hidden=()=>new Response('Not found',{status:404,headers:{'Cache-Control':'no-store'}});
 export function createRiderPageRelease({origin,loadPage}={}){
@@ -29,4 +29,5 @@ export function createRiderPageRelease({origin,loadPage}={}){
   }catch{return new Response('Rider service temporarily unavailable. Please text RED.',{status:503,headers:{'Cache-Control':'no-store, private'}})}
  };
 }
+
 

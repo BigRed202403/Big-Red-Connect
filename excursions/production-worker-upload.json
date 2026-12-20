@@ -214,6 +214,16 @@
       "type": "plain_text",
       "name": "EXCURSION_NOTIFICATIONS_READY",
       "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_STANDARD_SETTLEMENT_ENABLED",
+      "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_STANDARD_SETTLEMENT_READY",
+      "text": "false"
     }
   ],
   "migrations": {
