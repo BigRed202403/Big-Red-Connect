@@ -505,9 +505,10 @@ async function loadProfile(){
    SAVE PROFILE
 ============================================================ */
 async function saveProfile(){
+  if(window.__brcSecurePageRelease === true && !secureProfileContext){showToast("Secure profile unavailable");return;}
   const riderId     = secureProfileContext?.profile.riderId || localStorage.getItem("riderId");
   const name        = document.getElementById("name").value.trim();
-  const phone       = document.getElementById("phone").value.trim().replace(/\D/g, "");
+  const phone       = String(secureProfileContext?.profile.phone || document.getElementById("phone").value).trim().replace(/\D/g, "");
   const homeAddress = document.getElementById("homeAddress").value.trim();
   const gateCode    = document.getElementById("gateCode").value.trim();
   const notes       = document.getElementById("notes").value.trim();
@@ -548,7 +549,22 @@ async function saveProfile(){
 
 document.getElementById("btnSave").onclick = saveProfile;
 
-loadProfile();
+async function initializeProfilePage(){
+  // Set only by the coordinated secure-page release, never local storage.
+  if (window.__brcSecurePageRelease === true){
+    try {
+      const {bootstrapSecureRider}=await import("/rider/secure-rider-bootstrap.mjs");
+      secureProfileContext=await bootstrapSecureRider();
+      document.getElementById("phone").readOnly=true;
+    } catch {
+      document.getElementById("btnSave").disabled=true;
+      showToast("Secure profile unavailable. Please try again.");
+      return;
+    }
+  }
+  await loadProfile();
+}
+initializeProfilePage();
 </script>
 
 <script src="/rider/session-guard.js"></script>
