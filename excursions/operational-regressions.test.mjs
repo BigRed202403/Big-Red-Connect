@@ -2,9 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
-test('permanent Discover wrapper loads the same version as adaptive trivia assets',()=>{
+test('permanent Discover wrapper loads current holiday and adaptive trivia assets',()=>{
  const outer=read('discover/index.html'),inner=read('discover/index-v21-staged.html'),js=read('discover/discover-v21-staged.js');
- assert.match(outer,/index-v21-staged\.html\?v=20261218-adaptive4/);
+ // Match the current holiday revision across the wrapper and its holiday assets;
+ // the independently versioned adaptive engine retains its own cache key.
+ const version=outer.match(/index-v21-staged\.html\?v=([A-Za-z0-9-]+)/)?.[1];
+ assert.ok(version);assert.ok(inner.includes('holiday-mode.css?v='+version));assert.ok(inner.includes('holiday-mode.js?v='+version));
  assert.match(inner,/discover-v21-staged\.js\?v=20261218-adaptive4/);
  assert.match(js,/nextButton\.scrollIntoView/);assert.match(js,/position: sticky/);assert.match(js,/setTimeout\(advanceTriviaRound, 1800\)/);
 });
