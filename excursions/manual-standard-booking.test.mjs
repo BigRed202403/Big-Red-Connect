@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {createManualStandardBookingService,createManualStandardBookingHost} from './manual-standard-booking.mjs';import {createTrustedManualPosition,manualStandardQuote} from './manual-standard-pricing.mjs';
 const actor={id:'owner@example.test',role:'owner'},now=Date.parse('2026-12-19T20:00:00Z'),origin='https://example.test';
-const draft={phone:'4055550123',name:'Example',pickup:'A',dropoff:'B',stops:['C'],scheduledFor:null,passengers:4,notes:'',airport:'auto',tracking:true};
+const draft={phone:'4055550123',name:'Example',pickup:'A',dropoff:'B',stops:['C'],scheduledFor:null,passengers:4,notes:'',airport:'auto',tracking:true,gate:'',luggageCount:0};
 const p=address=>({address,placeId:address,lat:35,lng:-97});
 test('manual pricing retains legacy stop rule and manual airport override',()=>{
  const route={verified:true,origin:'LIVE',passengerMiles:12,passengerMinutes:30,pickupDistanceMiles:11,positioningMiles:11,positioningMinutes:15,returnMiles:5,returnMinutes:10,airport:false,verifiedPoints:{stops:[p('C')]}};
@@ -28,3 +28,4 @@ test('manual host prevents client price, coordinates or rider identity injection
  assert.equal((await host(req({action:'quote',draft:{...draft,riderId:'rider-injected'}}),{on:true})).status,400);
  assert.equal((await host(req({action:'quote',draft}),{on:true})).status,200);assert.equal(calls,1);
 });
+

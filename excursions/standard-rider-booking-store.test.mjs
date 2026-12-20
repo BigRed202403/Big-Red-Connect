@@ -80,3 +80,18 @@ test('owner manual booking is durable and private until verified canonical owner
  assert.equal(lock.readOwnedStandard(owner,booking.id),null);assert.equal(lock.readDriverStandard(driver,booking.id).booking.rider.riderId,null);
  const known={...booking,id:'BR-manual-reviewed',rider:{...booking.rider,riderId:owner}};assert.equal(lock.createManualStandard(driver,owner,draftHash,known).status,'requested');assert.equal(lock.readOwnedStandard(owner,known.id).id,known.id);
 });
+
+test('owner edit preserves verified identity and atomically reschedules only with checked window',async t=>{
+ const {request,lock,db}=fixture(t);const {id}=await request();
+ assert.equal((await lock.transitionDriverStandard(driver,{id,status:'ACCEPTED',expectedRevision:1,commandId:'accept-edit',window},now)).status,'updated');
+ const old=lock.readDriverStandard(driver,id).booking;
+ assert.equal(lock.editDriverStandard(driver,{id,expectedRevision:2,commandId:'bad-phone',changes:{rider:{...old.rider,phone:'4055559999'}}},now).status,'conflict');
+ const changed={scheduledFor:new Date(pickup+60*min).toISOString()};
+ assert.equal(lock.editDriverStandard(driver,{id,expectedRevision:2,commandId:'no-window',changes:changed},now).status,'conflict');
+ const nextWindow={startMs:pickup+45*min,endMs:pickup+120*min,bufferMs:5*min};
+ const edit={id,expectedRevision:2,commandId:'edit-ok',changes:changed,window:nextWindow};
+ assert.equal(lock.editDriverStandard(driver,edit,now).status,'updated');
+ assert.deepEqual(lock.editDriverStandard(driver,edit,now+1),{status:'updated',revision:3});
+ assert.equal(db.prepare('SELECT start_ms FROM reservations WHERE id=?').get(id).start_ms,nextWindow.startMs);
+ assert.equal(lock.readOwnedStandard(owner,id).scheduledFor,changed.scheduledFor);
+});

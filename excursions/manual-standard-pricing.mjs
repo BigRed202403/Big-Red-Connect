@@ -8,7 +8,7 @@ export function manualStandardQuote({route,airportOverride}={}){
  const normal=base+mileage+travelFee,emptyMiles=route.positioningMiles+route.returnMiles,emptyMinutes=route.positioningMinutes+route.returnMinutes;
  const extendedTrip=route.passengerMiles>60||route.passengerMinutes>75||(route.passengerMiles>20&&emptyMiles>40);
  const total=(extendedTrip?Math.round(Math.max(normal+emptyMiles*.35,(emptyMinutes+route.passengerMinutes)/60*40)/5)*5:normal)+stopFee;
- return {verified:true,estimateCents:Math.round(total*100),travelFeeCents:travelFee*100,miles,minutes,extendedTrip,positioningMinutes:Math.ceil(route.positioningMinutes),origin:route.origin,verifiedPoints:route.verifiedPoints};
+ return {verified:true,estimateCents:Math.round(total*100),baseCents:base*100,mileageCents:Math.round(mileage*100),stopFeeCents:stopFee*100,emptyMiles,operatingFloorCents:Math.round((emptyMinutes+route.passengerMinutes)/60*40*100),travelFeeCents:travelFee*100,miles,minutes,extendedTrip,positioningMinutes:Math.ceil(route.positioningMinutes),origin:route.origin,verifiedPoints:route.verifiedPoints};
 }
 // The binding references the existing location reader; no public caller can set coordinates.
 export function createTrustedManualPosition({locationService,clock=Date.now}={}){
@@ -21,3 +21,4 @@ export function createTrustedManualPosition({locationService,clock=Date.now}={})
   }catch{return null}
  };
 }
+

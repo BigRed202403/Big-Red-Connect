@@ -758,7 +758,7 @@ async function pricingOrigin(){if(!manualPickupIsImmediate()||!state.tracking)re
 let secureManualState=null,secureManualBusy=false;
 function secureManualDraft(){
  const time=$('manualTime').value.trim(),scheduledFor=time?new Date(time).toISOString():null;
- return {phone:$('manualPhone').value.replace(/\D/g,'').replace(/^1(?=\d{10}$)/,''),name:$('manualName').value.trim(),pickup:$('manualPickup').value.trim(),dropoff:$('manualDropoff').value.trim(),stops:stops(),scheduledFor,passengers:Number($('manualParty').value),notes:$('manualNotes').value.trim(),airport:$('manualAirport').value,tracking:state.tracking===true};
+ return {phone:$('manualPhone').value.replace(/\D/g,'').replace(/^1(?=\d{10}$)/,''),name:$('manualName').value.trim(),pickup:$('manualPickup').value.trim(),dropoff:$('manualDropoff').value.trim(),stops:stops(),scheduledFor,passengers:Number($('manualParty').value),notes:$('manualNotes').value.trim(),airport:$('manualAirport').value,tracking:state.tracking===true,gate:'',luggageCount:0};
 }
 function presentSecureManualQuote(key,q,previous){
  if(!Number.isSafeInteger(q.estimateCents))throw Error('Invalid quote');

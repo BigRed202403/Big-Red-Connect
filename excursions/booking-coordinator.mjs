@@ -382,6 +382,7 @@ export class BookingCoordinator extends ReservationLock {
   if(this.env.BOOKING_PROJECTION_KV){try{await this.flushProjection()}catch{}}
   return result;
  }
+ editDriverStandard(actor,command,now=Date.now()){return this.standardRiders.editDriver(actor,command,now)}
  findManualStandard(actor,bookingId,draftHash){return this.standardRiders.findManual(actor,bookingId,draftHash)}
  createManualStandard(actor,owner,draftHash,booking){return this.standardRiders.createManual(actor,owner,draftHash,booking)}
  findStandardRequest(owner,key,hash){return this.standardRiders.findRequest(owner,key,hash)}
@@ -591,6 +592,7 @@ export class BookingCoordinator extends ReservationLock {
   return result;
  }
 }
+
 
 
 

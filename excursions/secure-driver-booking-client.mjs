@@ -23,6 +23,14 @@ export function createSecureDriverBookingClient({fetcher=fetch,randomId=()=>cryp
    }
    return rows.map(r=>r.booking).filter(r=>scope==='all'||!closed.has(r.status));
   },
+  async edit(bookingId,draft,estimateCents=null){
+   const revision=revisions.get(bookingId);if(!id(bookingId)||!Number.isSafeInteger(revision))throw Error('Refresh booking before editing');
+   const key=JSON.stringify(['edit',bookingId,revision,draft]);let c=commands.get(key);if(!c){c={id:bookingId,revision,commandId:randomId()};commands.set(key,c)}
+   const r=await fetcher(path+'/edit',{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:bookingId,expectedRevision:revision,commandId:c.commandId,draft,estimateCents})});
+   const b=await r.json();if(r.status===409&&['quote_changed','identity_review_required','conflict'].includes(b?.status))return b;
+   if(!r.ok||b?.status!=='updated'||!Number.isSafeInteger(b.revision))throw Error('Edit unconfirmed');
+   refreshSequence++;revisions.set(bookingId,b.revision);commands.delete(key);return b;
+  },
   async manual(input){
    const r=await fetcher(path+'/manual',{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify(input)});
    const result=await r.json();if(r.status===409&&result?.status==='quote_changed')return result;
@@ -40,3 +48,4 @@ export function createSecureDriverBookingClient({fetcher=fetch,randomId=()=>cryp
   }
  });
 }
+

@@ -9,12 +9,12 @@ const str=(v,n,min=1)=>typeof v==='string'&&v.trim()===v&&v.length>=min&&v.lengt
 const whole=n=>Number.isSafeInteger(n)&&n>=0;
 const hash=async v=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(v)))),b=>b.toString(16).padStart(2,'0')).join('');
 const point=address=>({address,name:null,placeId:null,lat:null,lng:null});
-const draftKeys=['phone','name','pickup','dropoff','stops','scheduledFor','passengers','notes','airport','tracking'];
+const draftKeys=['phone','name','pickup','dropoff','stops','scheduledFor','passengers','notes','airport','tracking','gate','luggageCount'];
 function validDraft(d,now,quoteOnly=false){
  return exact(d,draftKeys)&&(quoteOnly&&d.phone===''||!!normalizeRiderPhone(d.phone))&&str(d.name,120,0)&&str(d.pickup,400)&&str(d.dropoff,400)&&Array.isArray(d.stops)&&d.stops.length<=3&&d.stops.every(s=>str(s,400))&&
- (d.scheduledFor===null||(typeof d.scheduledFor==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(d.scheduledFor)&&Date.parse(d.scheduledFor)>now))&&Number.isSafeInteger(d.passengers)&&d.passengers>=1&&d.passengers<=6&&str(d.notes,500,0)&&['auto','yes','no'].includes(d.airport)&&typeof d.tracking==='boolean';
+ (d.scheduledFor===null||(typeof d.scheduledFor==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(d.scheduledFor)&&Date.parse(d.scheduledFor)>now))&&Number.isSafeInteger(d.passengers)&&d.passengers>=1&&d.passengers<=6&&str(d.notes,500,0)&&str(d.gate,250,0)&&Number.isSafeInteger(d.luggageCount)&&d.luggageCount>=0&&d.luggageCount<=6&&['auto','yes','no'].includes(d.airport)&&typeof d.tracking==='boolean';
 }
-const projection=q=>Object.fromEntries(['estimateCents','travelFeeCents','miles','minutes','extendedTrip','origin'].map(k=>[k,q[k]]));
+const projection=q=>Object.fromEntries(['estimateCents','baseCents','mileageCents','stopFeeCents','emptyMiles','operatingFloorCents','travelFeeCents','miles','minutes','extendedTrip','origin'].map(k=>[k,q[k]]));
 export function createManualStandardBookingService({coordinator,resolveRoute,resolveReviewedRider,clock=Date.now}={}){
  if(!coordinator||typeof resolveRoute!=='function'||typeof resolveReviewedRider!=='function'||typeof clock!=='function')throw Error('Trusted manual dispatch required');
  async function quote(d){
@@ -43,9 +43,9 @@ export function createManualStandardBookingService({coordinator,resolveRoute,res
   const verified=(p,address)=>{if(p?.address!==address||!str(p.placeId,300)||!Number.isFinite(p.lat)||Math.abs(p.lat)>90||!Number.isFinite(p.lng)||Math.abs(p.lng)>180)throw Error('Route point not verified');return p};
   if(!Array.isArray(points?.stops)||points.stops.length!==d.stops.length)throw Error('Verified itinerary unavailable');
   const booking={id:bookingId,source:'MANUAL',type:d.scheduledFor?'RESERVATION':'ASAP',status:'REQUESTED',createdAt:ts,updatedAt:ts,scheduledFor:d.scheduledFor,
-   pickup:{...verified(points.pickup,d.pickup),gate:''},dropoff:verified(points.dropoff,d.dropoff),stops:points.stops.map((p,i)=>verified(p,d.stops[i])),
+   pickup:{...verified(points.pickup,d.pickup),gate:d.gate},dropoff:verified(points.dropoff,d.dropoff),stops:points.stops.map((p,i)=>verified(p,d.stops[i])),
    rider:{riderId:owner,name:d.name,phone:phone.slice(2),partySize:d.passengers},pricing:{estimate:q.estimateCents/100,travelFee:q.travelFeeCents/100},metrics:{miles:q.miles,minutes:q.minutes},
-   metadata:{notes:d.notes,planBy:'pickup',luggageCount:0,pricingOrigin:q.origin,verifiedPositioningMinutes:q.positioningMinutes,extendedTrip:q.extendedTrip,availabilityConfirmationRequired:q.extendedTrip,identityReviewRequired:owner===null}};
+   metadata:{notes:d.notes,estimateFare:q.estimateCents/100,estimateMiles:q.miles,estimateMinutes:q.minutes,estimateBase:q.baseCents/100,estimateStopFee:q.stopFeeCents/100,estimateTravelFee:q.travelFeeCents/100,estimateIsExtended:q.extendedTrip,planBy:'pickup',luggageCount:d.luggageCount,pricingOrigin:q.origin,airportOverride:d.airport,verifiedPositioningMinutes:q.positioningMinutes,extendedTrip:q.extendedTrip,availabilityConfirmationRequired:q.extendedTrip,identityReviewRequired:owner===null}};
   return coordinator.createManualStandard(actor,owner,draftHash,booking);
  };
 }
@@ -68,3 +68,4 @@ export function createManualStandardBookingHost({origin,authenticate,service,isR
   try{const r=await service({role:'owner',id:actor.id},b);if(!['quote','quote_changed','requested','conflict'].includes(r?.status))throw Error();return json(r,r.status==='quote_changed'||r.status==='conflict'?409:200)}catch{return json({error:'manual dispatch unavailable'},503)}
  };
 }
+

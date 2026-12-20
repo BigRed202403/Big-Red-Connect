@@ -567,6 +567,10 @@ const POST_WORKER="/secure-admin/post";
 const PUSH_WORKER="/secure-admin/push";
 const TICKER_WORKER="/secure-admin/ticker";
 const BOOKINGS_API="/secure-admin/bookings";
+const secureDriverRelease=window.__brcSecureDriverRelease===true;
+let secureDriverPromise=null,secureManualState=null,secureManualBusy=false,secureEditBusy=false;
+function secureDriverClient(){return secureDriverPromise??=(import('/excursions/secure-driver-booking-client.mjs').then(m=>m.createSecureDriverBookingClient({fetcher:fetch})));}
+
 const TZ="America/Chicago";
 const HOME_URL="https://bigredconnectokc.com/";
 const RIDER_LOGIN_BASE=`${HOME_URL}rider.html`;
@@ -1014,6 +1018,7 @@ function resolveRiderIdFromBooking(b){
   return b?.rider?.riderId||b?.riderId||b?.rider?.id||b?.rider?.external_id||b?.rider?.externalId||"";
 }
 function buildRiderLoginLink(booking){
+  if(secureDriverRelease)return /^rider-[A-Za-z0-9_-]{1,122}$/.test(booking?.rider?.riderId||'')?new URL('/secure-rider/login',HOME_URL).toString():'';
   const riderId=resolveRiderIdFromBooking(booking);
   if(!riderId)return "";
   const u=new URL(RIDER_LOGIN_BASE);
@@ -1659,7 +1664,33 @@ function setManualEstimateDraft(est){
   if($("manualEstRoute"))$("manualEstRoute").textContent="Route changed or not estimated — tap Estimate Fare.";
 }
 
+function secureManualFallbackDraft(){
+  const raw=$("manualTime").value.trim();
+  return {phone:normalizePhoneDigits($("manualRiderPhone").value.trim()),name:$("manualRiderName").value.trim(),pickup:$("manualPickup").value.trim(),dropoff:$("manualDropoff").value.trim(),stops:getManualStopsList(),scheduledFor:raw?new Date(raw).toISOString():null,passengers:Number($("manualPassengers").value),notes:$("manualNotes").value.trim(),gate:$("manualGateCode").value.trim(),luggageCount:manualIsAirportRide()?Number($("manualLuggageCount").value||0):0,airport:$("manualAirportToggle").value,tracking:trackingEnabled===true};
+}
+function presentSecureFallbackQuote(key,q){
+  const previous=secureManualState;secureManualState={key,quote:q,requestId:previous?.key===key?previous.requestId:crypto.randomUUID()};
+  const dollars=c=>Number.isFinite(c)?'$'+(c/100).toFixed(2):'—';
+  const fields={manualEstMiles:'Miles: '+q.miles,manualEstTripTime:'Passenger Trip Time: '+q.minutes+' min',manualEstBase:'Base: '+dollars(q.baseCents),manualEstMileage:'Mileage: '+dollars(q.mileageCents),manualEstStops:'Added Stops: '+dollars(q.stopFeeCents),manualEstTravelFee:'Travel Fairness Fee: '+dollars(q.travelFeeCents),manualEstExtended:'Extended Trip: '+(q.extendedTrip?'Yes':'No'),manualEstEmptyTravel:'Expected Empty Travel: '+(Number.isFinite(q.emptyMiles)?q.emptyMiles.toFixed(1)+' mi':'—'),manualEstOperatingFloor:'Operating Floor: '+dollars(q.operatingFloorCents),manualEstFare:'Fare: '+dollars(q.estimateCents),manualEstOrigin:'Pricing origin: '+q.origin};
+  for(const [id,value] of Object.entries(fields)){if($(id))$(id).textContent=value}
+  if($("manualEstRoute"))$("manualEstRoute").textContent='Server-verified route and fare.';
+}
+async function estimateSecureManualFallback(){
+  if(secureManualBusy)return;secureManualBusy=true;
+  try{const draft=secureManualFallbackDraft(),key=JSON.stringify(draft);const q=await(await secureDriverClient()).manual({action:'quote',draft});if(JSON.stringify(secureManualFallbackDraft())===key)presentSecureFallbackQuote(key,q)}
+  catch{showToast("Secure estimate unavailable");}finally{secureManualBusy=false}
+}
+async function createSecureManualFallback(){
+  if(secureManualBusy)return;
+  let draft,key;try{draft=secureManualFallbackDraft();key=JSON.stringify(draft);if(!/^\d{10}$/.test(draft.phone)||!draft.pickup||!draft.dropoff)throw Error()}catch{showToast('Phone, pickup and drop-off required');return}
+  if(secureManualState?.key!==key){await estimateSecureManualFallback();showToast('Review verified fare, then tap Create.');return}
+  secureManualBusy=true;try{const q=await(await secureDriverClient()).manual({action:'create',draft,requestId:secureManualState.requestId,estimateCents:secureManualState.quote.estimateCents});
+   if(q.status==='quote_changed'){presentSecureFallbackQuote(key,q);showToast('Fare changed; review before creating.');return}
+   secureManualState=null;showToast('Manual ride created');clearManualRideForm();refreshDispatchNow({force:true});
+  }catch{showToast('Secure creation unconfirmed. Refresh dispatch before retrying.')}finally{secureManualBusy=false}
+}
 async function estimateManualFare(){
+  if(secureDriverRelease)return estimateSecureManualFallback();
   setManualEstimateDraft(null);
   const revision=manualEstimateRevision;
   const inputKey=manualEstimateInputKey();
@@ -1817,6 +1848,7 @@ async function estimateManualFare(){
 }
 
 async function createManualRide(){
+  if(secureDriverRelease)return createSecureManualFallback();
   const rider_name=($("manualRiderName").value||"").trim();
   const rider_phone=normalizePhoneDigits(($("manualRiderPhone").value||"").trim());
   const pickup=($("manualPickup").value||"").trim();
@@ -2027,6 +2059,7 @@ async function fetchBookings(options={}){
   if(dispatchFetchInProgress){dispatchRefreshQueued=true;return;}
   dispatchFetchInProgress=true;
   try{
+    if(secureDriverRelease){const rows=await(await secureDriverClient()).list(dispatchScope);if(rows!==null)renderAllBookings(rows);return;}
     const url=`${BOOKINGS_API}/api/driver/bookings?scope=${encodeURIComponent(dispatchScope)}&t=${Date.now()}`;
     const r=await fetch(url,{method:"GET",headers:{"Accept":"application/json"},cache:"no-store"});
     if(!r.ok)throw new Error(`Bookings GET failed (${r.status})`);
@@ -2084,6 +2117,7 @@ function handleDispatchPageShow(){
 }
 async function updateBookingStatus(bookingId,newStatus){
   if(!bookingId||!newStatus)return;
+  if(secureDriverRelease){try{await(await secureDriverClient()).update(bookingId,newStatus);const updated=bookingCache.get(String(bookingId));if(updated)updated.status=newStatus;rescheduleGpsForRideStatus();showToast('Ride updated')}catch{showToast('Secure ride update unconfirmed')}finally{refreshDispatchNow({force:true})}return;}
   const prev=bookingCache.get(String(bookingId))?.status;
   try{
     log(`Status change → ${bookingId}: ${prev} -> ${newStatus}`);
@@ -2111,6 +2145,7 @@ function openEditModal(bookingId){
   $("editRideStatus").value=b.status||"";
   $("editRiderName").value=b?.rider?.name||"";
   $("editRiderPhone").value=normalizePhoneDigits(b?.rider?.phone||"");
+  if(secureDriverRelease){$("editRiderPhone").readOnly=true;$("editRiderPhone").title="Contact changes require separate identity review."}
   $("editPartySize").value=String(b?.rider?.partySize??"1");
   $("editLuggageCount").value=String(b?.metadata?.luggageCount??"0");
   $("editPickup").value=b?.pickup?.address||"";
@@ -2131,7 +2166,21 @@ function closeEditModal(){
   $("editOverlay").setAttribute("aria-hidden","true");
   document.body.classList.remove("modal-open");
 }
+async function saveSecureEditFallback(){
+  if(!editingBookingId||secureEditBusy)return;secureEditBusy=true;
+  const bookingId=editingBookingId;
+  try{
+   const raw=$("editScheduledFor").value.trim();
+   const draft={name:$("editRiderName").value.trim(),phone:normalizePhoneDigits($("editRiderPhone").value),pickup:$("editPickup").value.trim(),dropoff:$("editDropoff").value.trim(),stops:$("editStops").value.split("\n").map(s=>s.trim()).filter(Boolean).slice(0,3),scheduledFor:raw?new Date(raw).toISOString():null,passengers:Number($("editPartySize").value),luggageCount:Number($("editLuggageCount").value||0),notes:$("editNotes").value.trim(),manualTimeText:$("editManualTimeText").value.trim(),tracking:trackingEnabled===true};
+   const client=await secureDriverClient();let result=await client.edit(bookingId,draft);
+   if(result.status==='quote_changed'){if(!confirm('Updated verified fare: $'+(result.estimateCents/100).toFixed(2)+'. Save this change?'))return;result=await client.edit(bookingId,draft,result.estimateCents)}
+   if(result.status==='identity_review_required'){showToast('Contact changes require identity review.');return}
+   if(result.status!=='updated'){showToast('Edit conflict. Refresh the ride and review again.');return}
+   showToast('Saved');closeEditModal();refreshDispatchNow({force:true});
+  }catch{showToast('Secure edit unconfirmed. Refresh dispatch before retrying.')}finally{secureEditBusy=false}
+}
 async function saveEditModal(){
+  if(secureDriverRelease)return saveSecureEditFallback();
   if(!editingBookingId){showToast("No booking selected");return;}
   const existing=bookingCache.get(String(editingBookingId))||{};
   const rider_name=($("editRiderName").value||"").trim();
@@ -2333,6 +2382,7 @@ function wireButtons(){
 }
 
 window.addEventListener("load",()=>{
+  if(secureDriverRelease){const time=$("manualTime"),label=document.createElement("label");time.type="datetime-local";time.setAttribute("aria-label","Pickup date and time; blank for ASAP");label.textContent="Pickup date and time (leave blank for ASAP)";label.className="smalllabel";time.parentElement.before(label);}
   applyMode(currentMode);
   applyTrackingPill();
   syncBigRedAudioLanguageUI();

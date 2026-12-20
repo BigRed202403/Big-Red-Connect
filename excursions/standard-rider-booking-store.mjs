@@ -77,6 +77,28 @@ export class StandardRiderBookingStore{
    return {status:'requested',id:booking.id};
   });
  }
+ editDriver(actor,{id:bookingId,expectedRevision,commandId,changes,window}={},now=Date.now()){
+  if(!operator(actor)||actor.role!=='owner'||!id(bookingId)||!id(commandId)||!whole(expectedRevision)||!whole(now)||!changes||Object.keys(changes).some(k=>!['pickup','dropoff','stops','scheduledFor','type','rider','metadata','metrics','pricing'].includes(k)))return {status:'conflict'};
+  const payload=JSON.stringify({actor:actor.id,bookingId,expectedRevision,changes});
+  return this.storage.transactionSync(()=>{
+   const replay=this.sql.exec('SELECT * FROM standard_rider_commands WHERE command_id=?',commandId).toArray()[0];
+   if(replay)return replay.payload===payload?JSON.parse(replay.result):{status:'conflict'};
+   const row=this.#row(bookingId);if(!row)return {status:'not_found'};if(row.revision!==expectedRevision)return {status:'conflict'};
+   const before=JSON.parse(row.record),after={...before,...changes,updatedAt:new Date(now).toISOString()};
+   if(after.rider?.riderId!==before.rider?.riderId||after.rider?.phone!==before.rider?.phone||!['RESERVATION','ASAP'].includes(after.type)||!['REQUESTED','ACCEPTED','ENROUTE','ARRIVED','PICKED_UP'].includes(before.status))return {status:'conflict'};
+   const routeKey=b=>JSON.stringify([b.type,b.scheduledFor,b.pickup,b.dropoff,b.stops,b.metrics,b.pricing,b.metadata?.verifiedPositioningMinutes]);
+   const routeChanged=routeKey(before)!==routeKey(after);
+   if(routeChanged&&!['REQUESTED','ACCEPTED'].includes(before.status))return {status:'conflict'};
+   if(routeChanged&&before.status==='ACCEPTED'){
+    const revision=this.sql.exec('SELECT revision FROM booking_state WHERE id=?',bookingId).toArray()[0]?.revision||0;
+    let command;try{command=standardDispatchTransition({before,after,window,revision,commandId:'standard-edit:'+commandId,now})}catch{return {status:'conflict'};}
+    if(command?.action!=='standard_reschedule'||this.commitDispatch(command,now)?.ok!==true)return {status:'conflict'};
+   }
+   const revision=row.revision+1,result={status:'updated',revision};
+   this.sql.exec('UPDATE standard_rider_records SET revision=?,record=? WHERE id=?',revision,JSON.stringify(after),bookingId);
+   this.sql.exec('INSERT INTO standard_rider_commands VALUES (?,?,?)',commandId,payload,JSON.stringify(result));return result;
+  });
+ }
  readOwned(owner,bookingId){
   if(!ownerId(owner)||!id(bookingId))return null;
   const row=this.#row(bookingId);return row?.rider_id===owner?JSON.parse(row.record):null;
@@ -137,3 +159,4 @@ export class StandardRiderBookingStore{
   });
  }
 }
+

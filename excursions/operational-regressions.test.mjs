@@ -15,3 +15,11 @@ test('secure Command Center embeds exactly the same alert preference code as sta
  assert.match(html,/function alertPreference\(\)\{return alertEnabled\}/);
  assert.match(html,/alertEnabled=on;try\{localStorage\.setItem/);
 });
+
+test('protected fallback driver page embeds the same guarded dispatch and edit client',()=>{
+ const html=read('admin-driver.html'),gateway=read('bigred-admin-gateway-command-center.js');
+ const line=gateway.split('\n').find(l=>l.startsWith('const driverHTML = '));
+ assert.equal(JSON.parse(line.slice('const driverHTML = '.length,-1)),html);
+ assert.match(html,/window\.__brcSecureDriverRelease===true/);
+ assert.match(html,/if\(secureDriverRelease\)return saveSecureEditFallback\(\)/);
+});

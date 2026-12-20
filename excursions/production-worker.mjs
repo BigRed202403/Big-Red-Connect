@@ -22,6 +22,7 @@ import {runLiveCheckoutMaintenance} from './production-checkout-maintenance.mjs'
 import {createManualStandardBookingHost,createManualStandardBookingService} from './manual-standard-booking.mjs';
 import {createTrustedManualPosition} from './manual-standard-pricing.mjs';
 import {createDriverPageRelease} from './production-driver-page-release.mjs';
+import {createSecureStandardEditHost,createSecureStandardEditService} from './secure-standard-edit.mjs';
 import {createSecureRiderHost} from './secure-rider-host.mjs';
 import {DRIVER_LOCK_KEY} from './bookings-adapter.mjs';
 export {RiderProfileStore};
@@ -61,6 +62,7 @@ export class ProductionBookingCoordinator extends DurableObject{
  constructor(ctx,env){super(ctx,env);this.bindings=env;this.impl=new BookingCoordinator(ctx,env)}
  #check(){if(!standardReady(this.bindings))throw Error('Standard bookings unavailable')}
  // The clock is read within the production object, not from HTTP bodies.
+ editDriverStandard(actor,command){if(!manualReady(this.bindings)||this.bindings.EXCURSION_STANDARD_FALLBACK_READY!=='true'||!ownerMatches(actor,this.bindings))throw Error('Secure edit unavailable');return this.impl.editDriverStandard(actor,command)}
  findManualStandard(actor,bookingId,draftHash){if(!manualReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Manual dispatch unavailable');return this.impl.findManualStandard(actor,bookingId,draftHash)}
  createManualStandard(actor,owner,draftHash,booking){if(!manualReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Manual dispatch unavailable');return this.impl.createManualStandard(actor,owner,draftHash,booking)}
  findStandardRequest(...args){this.#check();return this.impl.findStandardRequest(...args)}
@@ -178,12 +180,17 @@ export default {
     return Response.json(await env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).approveExisting(actor,input),{headers:{'Cache-Control':'no-store, private'}});
    }
    const loadPage=staticPageLoader(env);
-   if(u.pathname==='/secure-admin/command-center')return createDriverPageRelease({origin,loadPage,authenticate})(req,env);
+   if(['/secure-admin/command-center','/secure-admin/driver'].includes(u.pathname))return createDriverPageRelease({origin,loadPage,authenticate})(req,env);
    let routeDriver;
-   if(u.pathname==='/secure-admin/standard-bookings/manual'){
+   if(['/secure-admin/standard-bookings/manual','/secure-admin/standard-bookings/edit'].includes(u.pathname)){
     if(!manualReady(env))return hidden();
     const coordinator=standardBookingCoordinatorBinding(env),resolvePositionOrigin=createTrustedManualPosition({locationService:env.DRIVER_LOCATION});
     const resolveRoute=createGoogleStandardRouteResolver({apiKey:env.GOOGLE_MAPS_SERVER_KEY,hq:{lat:35.31810,lng:-97.49453},eventPlaceIds:parseIds(env.EXCURSION_EVENT_PLACE_IDS),airportPlaceIds:parseIds(env.EXCURSION_AIRPORT_PLACE_IDS||'[]'),reserveBudget:({owner,calls})=>coordinator.reserveStandardRouteBudget(owner,calls),resolvePositionOrigin});
+    if(u.pathname==='/secure-admin/standard-bookings/edit'){
+     if(env.EXCURSION_STANDARD_FALLBACK_READY!=='true')return hidden();
+     const service=createSecureStandardEditService({coordinator,resolveRoute,resolveWindow:createVerifiedStandardWindowResolver({bufferMinutes:intConfig(env.EXCURSION_STANDARD_BUFFER_MINUTES)})});
+     return createSecureStandardEditHost({origin,authenticate,service,isReady:e=>manualReady(e)&&e.EXCURSION_STANDARD_FALLBACK_READY==='true'})(req,env);
+    }
     const service=createManualStandardBookingService({coordinator,resolveRoute,resolveReviewedRider:(actor,phone)=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).resolveManualRider(actor,phone)});
     return createManualStandardBookingHost({origin,authenticate,service,isReady:manualReady})(req,env);
    }
