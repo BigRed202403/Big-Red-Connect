@@ -475,7 +475,7 @@ export class BookingCoordinator extends ReservationLock {
  readOperationalBoard(actor,now=Date.now()){
   if(actor?.role!=='owner'||!nonempty(actor.id)||!whole(now))return null;
   const rows=this.sql.exec("SELECT revision,record FROM booking_state WHERE COALESCE(json_extract(record,'$.kind'),'excursion')<>'standard' AND json_extract(record,'$.status') IN ('requested','awaiting_payment','confirmed','active','awaiting_balance') ORDER BY json_extract(record,'$.pickupMs'),id LIMIT 50").toArray();
-  return {serverNowMs:now,bookings:rows.map(row=>excursionView(JSON.parse(row.record),row.revision,now))};
+  return {serverNowMs:now,bookings:rows.map(row=>excursionView(JSON.parse(row.record),row.revision,now)),...(notificationsEnabled(this.env)?{notificationSummary:this.notices.summary(now)}:{})};
  }
  readOwnedExcursions(actor,now=Date.now()){
   if(actor?.role!=='rider'||!nonempty(actor.id)||!whole(now))return null;

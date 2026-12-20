@@ -43,3 +43,13 @@ test('standard notifications are written once in the booking transaction and can
  assert.equal(rows().length,3);assert.equal(rows().filter(r=>r.kind==='driver_cancel').length,1);
  assert.doesNotMatch(JSON.stringify(rows()),/4055550100/);assert.equal(db.prepare('SELECT count(*) AS n FROM booking_projection').get().n,0);
 });
+
+test('owner board reports only aggregate notification states; rider board excludes diagnostics',t=>{
+ const {storage,queue}=fixture(t);const lock=new BookingCoordinator({storage},env);const now=2000000;
+ queue.enqueue('private-identifier','rider-a','rider_update',now);
+ const board=lock.readOperationalBoard({role:'owner',id:'owner'},now);
+ assert.deepEqual(board.notificationSummary,{pending:1,accepted:0,review:0,expired:0,suppressed:0});
+ assert.doesNotMatch(JSON.stringify(board.notificationSummary),/rider-a|private-identifier/);
+ assert.equal(lock.readOperationalBoard({role:'rider',id:'rider-a'},now),null);
+ assert.equal(lock.readOwnedExcursions({role:'rider',id:'rider-a'},now).notificationSummary,undefined);
+});

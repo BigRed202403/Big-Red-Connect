@@ -47,6 +47,8 @@ export function mountDriverExcursions(container,{fetcher=fetch}={}){
    container.hidden=false;enabled=true;
    const heading=doc.createElement('h2');heading.textContent='Private excursions';
    const nodes=[heading];
+   const n=board.notificationSummary;
+   if(n&&[n.pending,n.accepted,n.review,n.expired,n.suppressed].every(v=>Number.isSafeInteger(v)&&v>=0)){const p=doc.createElement("p");p.textContent="Booking push alerts (last 24h): "+n.pending+" pending · "+n.accepted+" accepted by provider · "+(n.review+n.expired)+" need review · "+n.suppressed+" opted out";p.setAttribute("role","status");nodes.push(p)}
    if(!board.bookings.length){const p=doc.createElement('p');p.textContent='No active excursion bookings.';nodes.push(p)}
    for(const view of board.bookings){
     const card=doc.createElement('div');renderExcursionCard(card,view,{nowMs:board.serverNowMs,operationalTiming:true,hideDisabledActions:board.ownerReviewEnabled===true&&view.status==='requested',enabledActions:['arrive','start','finish','no_show',...(board.cancellationEnabled===true&&view.status!=='requested'?['cancel']:[])],onCommand:async command=>{
@@ -135,3 +137,4 @@ export function mountRiderExcursions(container,{fetcher=fetch,allowRequest=false
  }
  refresh();return ()=>{disposed=true;container.hidden=true};
 }
+

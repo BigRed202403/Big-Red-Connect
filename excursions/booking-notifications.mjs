@@ -11,6 +11,11 @@ export class BookingNotifications{
   if(!Object.hasOwn(messages,kind)||!Number.isSafeInteger(now)||now<0||!(kind==='rider_update'?rider(recipient):recipient==='admin_driver_live'))return;
   this.sql.exec('INSERT OR IGNORE INTO booking_notifications VALUES (?,?,?,?,?,?,0,?)',key,crypto.randomUUID(),recipient,kind,now,now,'pending');
  }
+ summary(now=Date.now()){
+  const result={pending:0,accepted:0,review:0,expired:0,suppressed:0};
+  for(const row of this.sql.exec("SELECT state,COUNT(*) AS count FROM booking_notifications WHERE created_ms>=? OR state='pending' GROUP BY state",now-86400000).toArray())if(Object.hasOwn(result,row.state))result[row.state]=row.count;
+  return result;
+ }
  async drain({send,canPush,clock=Date.now}){
   const now=clock();
   // Expire obsolete alerts rather than unexpectedly delivering yesterday's request.
