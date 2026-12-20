@@ -24,8 +24,9 @@ export async function createProductionRiderAuth({ctx,env,phoneKeySecret,loadExis
  const options={environment:'production',productionReady:true,origin};
  const identities=await createReviewedRiderIdentityService({...options,origin:env.EXCURSION_IDENTITY_ADMIN_ORIGIN,registry:new ReviewedRiderIdentityRegistry(ctx),loadExistingProfile,authenticateOwner,phoneKeySecret});
  const verifier=await createInboundRiderVerification({...options,enabled:true,store:new InboundRiderChallenges(ctx),limiter:new PhoneVerificationRateLimiter(ctx),resolveExistingRider:identities.resolveExistingRider,phoneKeySecret,businessPhone:env.QUO_BUSINESS_PHONE,now});
- const store=new RiderSessionStore(ctx);
- const sessions=createRiderSessions({origin,store,consumeVerifiedProof:verifier.consumeVerifiedProof,now});
+ const ttlMs=30*24*60*60*1000;
+ const store=new RiderSessionStore(ctx,{maxTtlMs:ttlMs});
+ const sessions=createRiderSessions({origin,store,consumeVerifiedProof:verifier.consumeVerifiedProof,now,ttlMs,rolling:true});
  const guarded=createReviewedRiderSessionGuard({sessions,identities});
  const host=createInboundRiderHost({...options,enabled:true,login:verifier,sessions:{issue:sessions.issue,revoke:sessions.revoke,authenticate:guarded.authenticate,renew:sessions.renew},resolveClientKey});
  const identityHost=createOwnedRiderIdentityHost({origin,sessions:guarded});
