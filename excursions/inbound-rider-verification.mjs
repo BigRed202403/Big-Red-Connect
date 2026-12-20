@@ -45,8 +45,8 @@ export class InboundRiderChallenges {
 }
 // Verification starts reuse the existing canonical rate-limiter and phone-key domain.
 // Two independent random tokens: only the SMS token is transmitted by the rider.
-export async function createInboundRiderVerification({environment,enabled,store,limiter,resolveExistingRider,phoneKeySecret,businessPhone,now=Date.now}={}){
- if(environment!=='staging'||enabled!==true||!['create','confirm','consume'].every(k=>typeof store?.[k]==='function')||typeof limiter?.reserve!=='function'||typeof resolveExistingRider!=='function'||!(phoneKeySecret instanceof Uint8Array)||phoneKeySecret.length!==32||typeof businessPhone!=='string'||normalizeRiderPhone(businessPhone)!==businessPhone)throw Error('Verification unavailable');
+export async function createInboundRiderVerification({environment,productionReady=false,enabled,store,limiter,resolveExistingRider,phoneKeySecret,businessPhone,now=Date.now}={}){
+ if((environment!=='staging'&&!(environment==='production'&&productionReady===true))||enabled!==true||!['create','confirm','consume'].every(k=>typeof store?.[k]==='function')||typeof limiter?.reserve!=='function'||typeof resolveExistingRider!=='function'||!(phoneKeySecret instanceof Uint8Array)||phoneKeySecret.length!==32||typeof businessPhone!=='string'||normalizeRiderPhone(businessPhone)!==businessPhone)throw Error('Verification unavailable');
  const key=await crypto.subtle.importKey('raw',phoneKeySecret,{name:'HMAC',hash:'SHA-256'},false,['sign']);
  const phoneKey=async p=>hex(await crypto.subtle.sign('HMAC',key,encoder.encode('brc-phone-v1:'+p)));
  const clock=()=>{const t=now();if(!time(t)||!time(t+INBOUND_TTL_MS))throw Error('Verification unavailable');return t};

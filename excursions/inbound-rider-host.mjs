@@ -1,4 +1,4 @@
-// Staging-only HTTP boundary. Supply the existing reviewed-session service and
+// Gated HTTP boundary. Staging requires owner Access; production uses a dedicated path. Supply the existing reviewed-session service and
 // trusted client-key resolver. Mount on a dedicated same-origin login host only.
 import { InboundVerificationRateLimitError } from './inbound-rider-verification.mjs';
 const headers={'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"};
@@ -29,25 +29,28 @@ $('restart').onclick=()=>{reset();status('Wait at least one minute before starti
 try{const p=JSON.parse(sessionStorage.getItem(key));if(p&&p.expiresAt>Date.now()&&/^\\+1[0-9]{10}$/.test(p.recipient)&&/^BRC VERIFY [a-f0-9]{32}$/.test(p.message)&&/^[a-f0-9]{64}$/.test(p.browserToken)&&typeof p.phone==='string')show(p);else reset()}catch{reset()}
 fetch('/inbound/session',{credentials:'same-origin',cache:'no-store'}).then(r=>{if(r.ok)signed()}).catch(()=>{});
 `;
-export function createInboundRiderHost({environment,enabled,origin,login,sessions,authenticateOwner,resolveClientKey}={}){
- if(environment!=='staging'||enabled!==true||typeof origin!=='string'||!origin.startsWith('https://')||new URL(origin).origin!==origin||typeof login?.begin!=='function'||!['issue','authenticate','revoke'].every(k=>typeof sessions?.[k]==='function')||typeof authenticateOwner!=='function'||typeof resolveClientKey!=='function')throw Error('Host unavailable');
+export function createInboundRiderHost({environment,productionReady=false,enabled,origin,login,sessions,authenticateOwner,resolveClientKey}={}){
+ const live=environment==='production'&&productionReady===true;
+ const prefix=live?'/secure-rider/login':'';
+ const root=prefix||'/';
+ if((environment!=='staging'&&!live)||enabled!==true||typeof origin!=='string'||!origin.startsWith('https://')||new URL(origin).origin!==origin||typeof login?.begin!=='function'||!['issue','authenticate','revoke'].every(k=>typeof sessions?.[k]==='function')||(!live&&typeof authenticateOwner!=='function')||typeof resolveClientKey!=='function')throw Error('Host unavailable');
  return async req=>{
   const u=new URL(req.url),site=req.headers.get('Sec-Fetch-Site'),from=req.headers.get('Origin');
-  if(u.origin!==origin||u.search||site==='cross-site'&&!(req.method==='GET'&&u.pathname==='/'&&req.headers.get('Sec-Fetch-Mode')==='navigate')||from!==null&&from!==origin)return hidden();
-  try{if((await authenticateOwner(req))?.role!=='owner')return hidden()}catch{return hidden()}
+  if(u.origin!==origin||u.search||site==='cross-site'&&!(req.method==='GET'&&u.pathname===root&&req.headers.get('Sec-Fetch-Mode')==='navigate')||from!==null&&from!==origin)return hidden();
+  if(!live){try{if((await authenticateOwner(req))?.role!=='owner')return hidden()}catch{return hidden()}}
   if(req.method==='GET'){
-   if(u.pathname==='/')return asset(page,'text/html; charset=utf-8');
-   if(u.pathname==='/inbound-login.css')return asset(css,'text/css; charset=utf-8');
-   if(u.pathname==='/inbound-login.js')return asset(script,'text/javascript; charset=utf-8');
-   if(u.pathname==='/inbound/session')return await sessions.authenticate(req)?json({ok:true}):json({error:'Not signed in'},401);
+   if(u.pathname===root)return asset(live?page.replaceAll('/inbound-login',prefix+'/inbound-login'):page,'text/html; charset=utf-8');
+   if(u.pathname===prefix+'/inbound-login.css')return asset(css,'text/css; charset=utf-8');
+   if(u.pathname===prefix+'/inbound-login.js')return asset(live?script.replaceAll('/inbound/',prefix+'/inbound/').replace('brc-inbound-pending-v1','brc-live-inbound-pending-v1'):script,'text/javascript; charset=utf-8');
+   if(u.pathname===prefix+'/inbound/session')return await sessions.authenticate(req)?json({ok:true}):json({error:'Not signed in'},401);
    return hidden();
   }
   if(req.method!=='POST'||from!==origin)return hidden();
   try{
-   if(u.pathname==='/inbound/begin')return json(await login.begin(await input(req,['phone']),await resolveClientKey(req)));
-   if(u.pathname==='/inbound/finish'){const r=await sessions.issue(await input(req,['phone','browserToken']));return json({ok:true},200,{'Set-Cookie':r.setCookie})}
-   if(u.pathname==='/inbound/logout'){await input(req,[]);const r=await sessions.revoke(req);return json({ok:true},200,{'Set-Cookie':r.setCookie})}
-  }catch(e){if(u.pathname==='/inbound/begin'&&e instanceof InboundVerificationRateLimitError)return json({error:'Verification temporarily limited'},429);return json({error:'Verification unavailable'},401)}
+   if(u.pathname===prefix+'/inbound/begin')return json(await login.begin(await input(req,['phone']),await resolveClientKey(req)));
+   if(u.pathname===prefix+'/inbound/finish'){const r=await sessions.issue(await input(req,['phone','browserToken']));return json({ok:true},200,{'Set-Cookie':r.setCookie})}
+   if(u.pathname===prefix+'/inbound/logout'){await input(req,[]);const r=await sessions.revoke(req);return json({ok:true},200,{'Set-Cookie':r.setCookie})}
+  }catch(e){if(u.pathname===prefix+'/inbound/begin'&&e instanceof InboundVerificationRateLimitError)return json({error:'Verification temporarily limited'},429);return json({error:'Verification unavailable'},401)}
   return hidden();
  };
 }

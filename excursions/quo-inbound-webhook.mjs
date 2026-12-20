@@ -15,9 +15,9 @@ async function readBounded(request){
  const bytes=new Uint8Array(total);let offset=0;for(const part of chunks){bytes.set(part,offset);offset+=part.length}return bytes;
 }
 const reply=status=>new Response(null,{status,headers:{'Cache-Control':'no-store'}});
-export async function createQuoInboundWebhook({environment,enabled,secret,origin,path='/webhooks/quo/inbound-verification',orgId,inboxId,businessPhone,acceptVerifiedMessage,now=Date.now}={}){
+export async function createQuoInboundWebhook({environment,productionReady=false,enabled,secret,origin,path='/webhooks/quo/inbound-verification',orgId,inboxId,businessPhone,acceptVerifiedMessage,now=Date.now}={}){
  const bytes=typeof secret==='string'&&secret.startsWith('whsec_')?base64(secret.slice(6)):null;
- if(environment!=='staging'||enabled!==true||!bytes||bytes.length<24||bytes.length>64||typeof origin!=='string'||new URL(origin).origin!==origin||!origin.startsWith('https://')||path!=='/webhooks/quo/inbound-verification'||!strictId(orgId,'OR')||!strictId(inboxId,'PN')||typeof businessPhone!=='string'||normalizeRiderPhone(businessPhone)!==businessPhone||typeof acceptVerifiedMessage!=='function')throw Error('Webhook unavailable');
+ if((environment!=='staging'&&!(environment==='production'&&productionReady===true))||enabled!==true||!bytes||bytes.length<24||bytes.length>64||typeof origin!=='string'||new URL(origin).origin!==origin||!origin.startsWith('https://')||path!=='/webhooks/quo/inbound-verification'||!strictId(orgId,'OR')||!strictId(inboxId,'PN')||typeof businessPhone!=='string'||normalizeRiderPhone(businessPhone)!==businessPhone||typeof acceptVerifiedMessage!=='function')throw Error('Webhook unavailable');
  const key=await crypto.subtle.importKey('raw',bytes,{name:'HMAC',hash:'SHA-256'},false,['verify']);
  return async request=>{
   const url=new URL(request.url);

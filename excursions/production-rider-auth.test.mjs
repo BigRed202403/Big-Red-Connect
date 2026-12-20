@@ -1,0 +1,72 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {createProductionRiderAuth,productionRiderAuthReady,PRODUCTION_LOGIN_PATH as path,PRODUCTION_QUO_PATH as hook} from './production-rider-auth.mjs';
+
+const origin='https://example.test',phone='+12025550101',other='+12025550102',business='+12025550100',secretBytes=new Uint8Array(32).fill(7);
+const envBase={EXCURSION_ENVIRONMENT:'production',EXCURSION_PRODUCTION_RIDER_AUTH_ENABLED:'true',EXCURSION_REVIEWED_IDENTITY_READY:'true',EXCURSION_QUO_INBOUND_ENABLED:'true',EXCURSION_RIDER_ORIGIN:origin,EXCURSION_IDENTITY_ADMIN_ORIGIN:origin,QUO_BUSINESS_PHONE:business,QUO_ORG_ID:'ORexample',QUO_INBOX_ID:'PNexample',QUO_WEBHOOK_SECRET:'whsec_'+Buffer.from(secretBytes).toString('base64')};
+function fixture(){
+ const db=new DatabaseSync(':memory:'),sql={exec:(q,...args)=>{const rows=db.prepare(q).all(...args);return {toArray:()=>rows}}};
+ const storage={sql,transactionSync:fn=>{db.exec('BEGIN');try{const v=fn();db.exec('COMMIT');return v}catch(e){db.exec('ROLLBACK');throw e}}};
+ const env={...envBase},profiles=new Map([['rider-first',{riderId:'rider-first',phone}],['rider-second',{riderId:'rider-second',phone:other}]]);
+ let at=Date.parse('2026-12-19T23:00:00Z'),owner=false;
+ const post=(route,data,source=origin,cookie='')=>new Request(origin+route,{method:'POST',headers:{Origin:source,'Content-Type':'application/json',Cookie:cookie},body:JSON.stringify(data)});
+ const config={ctx:{storage},env,phoneKeySecret:new Uint8Array(32).fill(9),loadExistingProfile:async id=>profiles.get(id),authenticateOwner:async()=>owner?{id:'owner',role:'owner'}:null,resolveClientKey:async()=> 'a'.repeat(64),now:()=>at};
+ const signed=async(message,sender=phone,tamper=false)=>{
+  const stamp=String(Math.floor(at/1000)),id='delivery-test';
+  const body=JSON.stringify({apiVersion:'2026-03-30',type:'message.received',data:{context:{orgId:'ORexample',phoneNumberId:'PNexample',senderIdentifier:sender,recipientIdentifiers:[business]},resource:{id:'ACtest',direction:'incoming',status:'received',media:[],text:message,createdAt:new Date(at).toISOString()}}});
+  const key=await crypto.subtle.importKey('raw',secretBytes,{name:'HMAC',hash:'SHA-256'},false,['sign']);
+  const sig=Buffer.from(await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(id+'.'+stamp+'.'+body))).toString('base64');
+  return new Request(origin+hook,{method:'POST',headers:{'Content-Type':'application/json','webhook-id':id,'webhook-timestamp':stamp,'webhook-signature':'v1,'+sig},body:tamper?body+' ':body});
+ };
+ return {db,env,profiles,config,post,signed,advance:ms=>at+=ms,owner:()=>owner=true};
+}
+test('production authority fails closed unless distinct gates and trusted dependencies are present',async()=>{
+ const f=fixture();
+ for(const k of ['EXCURSION_ENVIRONMENT','EXCURSION_PRODUCTION_RIDER_AUTH_ENABLED','EXCURSION_REVIEWED_IDENTITY_READY','EXCURSION_QUO_INBOUND_ENABLED']){
+  const env={...f.env,[k]:'false'};assert.equal(productionRiderAuthReady(env),false);await assert.rejects(createProductionRiderAuth({...f.config,env}));
+ }
+ for(const k of ['loadExistingProfile','authenticateOwner','resolveClientKey','phoneKeySecret'])await assert.rejects(createProductionRiderAuth({...f.config,[k]:undefined}));
+});
+test('public login accepts only signed inbound proof for reviewed canonical identity; drift and logout revoke access',async()=>{
+ const f=fixture(),auth=await createProductionRiderAuth(f.config);
+ const get=(route,cookie='')=>new Request(origin+route,{headers:{Cookie:cookie}});
+ const review=(id,p)=>auth.approveExisting(f.post('/secure-admin/rider-identity-review',{}),{riderId:id,verifiedContactPhone:p,contactVerified:true});
+ await assert.rejects(review('rider-first',phone));f.owner();
+ assert.deepEqual(await review('rider-first',phone),{status:'approved'});assert.deepEqual(await review('rider-second',other),{status:'approved'});
+ assert.equal((await auth.fetch(get('/'))).status,404);
+ assert.equal((await auth.fetch(f.post('/secure-admin/rider-identity-review',{}))).status,404);
+ assert.match(await (await auth.fetch(get(path))).text(),/\/secure-rider\/login\/inbound-login.js/);
+ const script=await (await auth.fetch(get(path+'/inbound-login.js'))).text();assert.match(script,/\/secure-rider\/login\/inbound\/begin/);assert.doesNotThrow(()=>new Function(script));
+ assert.equal((await auth.fetch(f.post(path+'/inbound/begin',{phone},'https://evil.test'))).status,404);
+ assert.equal((await auth.fetch(f.post(path+'/inbound/begin',{phone,riderId:'rider-second'}))).status,401);
+ async function login(p){
+  const b=await (await auth.fetch(f.post(path+'/inbound/begin',{phone:p}))).json();
+  assert.equal((await auth.fetch(await f.signed(b.message,p,true))).status,401);
+  assert.equal((await auth.fetch(f.post(path+'/inbound/finish',{phone:p,browserToken:b.browserToken}))).status,401);
+  assert.equal((await auth.fetch(await f.signed(b.message,p===phone?other:phone))).status,204);
+  assert.equal((await auth.fetch(f.post(path+'/inbound/finish',{phone:p,browserToken:b.browserToken}))).status,401);
+  assert.equal((await auth.fetch(await f.signed(b.message,p))).status,204);
+  const r=await auth.fetch(f.post(path+'/inbound/finish',{phone:p,browserToken:b.browserToken}));assert.equal(r.status,200);
+  assert.match(r.headers.get('Set-Cookie'),/Secure; HttpOnly; SameSite=Strict/);
+  assert.equal((await auth.fetch(f.post(path+'/inbound/finish',{phone:p,browserToken:b.browserToken}))).status,401);
+  return r.headers.get('Set-Cookie').split(';')[0];
+ }
+ const first=await login(phone),second=await login(other);
+ assert.deepEqual(await auth.authenticate(get(path,first)),{id:'rider-first',role:'rider'});
+ assert.deepEqual(await auth.authenticate(get(path,second)),{id:'rider-second',role:'rider'});
+ assert.equal(await auth.authenticate(new Request('https://different.test/',{headers:{Cookie:second}})),null);
+ f.profiles.set('rider-first',{riderId:'rider-first',phone:business});
+ assert.equal(await auth.authenticate(get(path,first)),null);
+ assert.equal((await auth.fetch(f.post(path+'/inbound/logout',{},origin,second))).status,200);
+ assert.equal(await auth.authenticate(get(path,second)),null);
+ f.env.EXCURSION_PRODUCTION_RIDER_AUTH_ENABLED='false';
+ assert.equal((await auth.fetch(get(path))).status,404);assert.equal(await auth.authenticate(get(path,first)),null);
+});
+test('unreviewed canonical profile cannot finish even after genuine signed SMS',async()=>{
+ const f=fixture(),auth=await createProductionRiderAuth(f.config);
+ const b=await (await auth.fetch(f.post(path+'/inbound/begin',{phone}))).json();
+ assert.equal((await auth.fetch(await f.signed(b.message))).status,204);
+ assert.equal((await auth.fetch(f.post(path+'/inbound/finish',{phone,browserToken:b.browserToken}))).status,401);
+ assert.equal(f.db.prepare('SELECT count(*) AS n FROM rider_sessions').get().n,0);
+});

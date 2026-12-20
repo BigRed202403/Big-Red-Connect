@@ -46,8 +46,8 @@ export class ReviewedRiderIdentityRegistry {
   return {phoneKey:row.phone_key};
  }
 }
-export async function createReviewedRiderIdentityService({environment,registry,loadExistingProfile,authenticateOwner,origin,phoneKeySecret}={}){
- if(environment!=='staging'||!['approve','resolve','resolveRider'].every(k=>typeof registry?.[k]==='function')||typeof loadExistingProfile!=='function'||typeof authenticateOwner!=='function'||typeof origin!=='string'||!origin.startsWith('https://')||new URL(origin).origin!==origin||!(phoneKeySecret instanceof Uint8Array)||phoneKeySecret.length!==32)throw Error('Trusted identity services required');
+export async function createReviewedRiderIdentityService({environment,productionReady=false,registry,loadExistingProfile,authenticateOwner,origin,phoneKeySecret}={}){
+ if((environment!=='staging'&&!(environment==='production'&&productionReady===true))||!['approve','resolve','resolveRider'].every(k=>typeof registry?.[k]==='function')||typeof loadExistingProfile!=='function'||typeof authenticateOwner!=='function'||typeof origin!=='string'||!origin.startsWith('https://')||new URL(origin).origin!==origin||!(phoneKeySecret instanceof Uint8Array)||phoneKeySecret.length!==32)throw Error('Trusted identity services required');
  const key=await crypto.subtle.importKey('raw',phoneKeySecret,{name:'HMAC',hash:'SHA-256'},false,['sign']);
  // Separate domain from the temporary verification challenges and rate limits.
  const phoneKey=async p=>hex(await crypto.subtle.sign('HMAC',key,encode('brc-reviewed-rider-identity-v1:'+p)));
