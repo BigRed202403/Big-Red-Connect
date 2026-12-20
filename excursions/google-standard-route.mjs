@@ -11,12 +11,13 @@ const duration=v=>{if(typeof v!=='string'||!/^\d+(?:\.\d+)?s$/.test(v))throw Err
 function distance(v){if(typeof v!=='number'||!Number.isFinite(v)||v<0)throw Error('Invalid route distance');return v/1609.34;}
 function haversine(a,b){const rad=d=>d*Math.PI/180,lat=rad(b.lat-a.lat),lng=rad(b.lng-a.lng);const h=Math.sin(lat/2)**2+Math.cos(rad(a.lat))*Math.cos(rad(b.lat))*Math.sin(lng/2)**2;return 6378137*2*Math.asin(Math.sqrt(Math.min(1,Math.max(0,h))))/1609.34;}
 const geocoded=g=>{if(!g||g.partialMatch===true||(g.geocoderStatus?.code??0)!==0||typeof g.placeId!=='string'||!g.placeId||!Array.isArray(g.type))throw Error('Exact resolved address required');return g};
-export function createGoogleStandardRouteResolver({apiKey,hq,eventPlaceIds,airportPlaceIds=[],reserveBudget,resolvePositionOrigin,request=globalThis.fetch}={}){
- if(typeof apiKey!=='string'||!apiKey.trim()||!pos(hq)||!Array.isArray(eventPlaceIds)||!eventPlaceIds.length||!Array.isArray(airportPlaceIds)||[...eventPlaceIds,...airportPlaceIds].some(x=>typeof x!=='string'||!x)||typeof reserveBudget!=='function'||typeof request!=='function')throw Error('Trusted routing configuration required');
+export function createGoogleStandardRouteResolver({apiKey,routeTransport,hq,eventPlaceIds,airportPlaceIds=[],reserveBudget,resolvePositionOrigin,request=globalThis.fetch}={}){
+ if((typeof routeTransport!=='function'&&(typeof apiKey!=='string'||!apiKey.trim()))||!pos(hq)||!Array.isArray(eventPlaceIds)||!eventPlaceIds.length||!Array.isArray(airportPlaceIds)||[...eventPlaceIds,...airportPlaceIds].some(x=>typeof x!=='string'||!x)||typeof reserveBudget!=='function'||typeof request!=='function')throw Error('Trusted routing configuration required');
  const events=new Set(eventPlaceIds),airports=new Set(airportPlaceIds);
  async function route(origin,destination,intermediates=[],geocode=false){
   const fields=['routes.distanceMeters','routes.duration','routes.legs.startLocation','routes.legs.endLocation'];if(geocode)fields.push('geocodingResults');
-  const res=await request(root,{method:'POST',redirect:'error',signal:AbortSignal.timeout(12000),headers:{'Content-Type':'application/json','X-Goog-Api-Key':apiKey,'X-Goog-FieldMask':fields.join(',')},body:JSON.stringify({origin,destination,intermediates,travelMode:'DRIVE',routingPreference:'TRAFFIC_UNAWARE',computeAlternativeRoutes:false,languageCode:'en-US',units:'IMPERIAL'})});
+  const body={origin,destination,intermediates,travelMode:'DRIVE',routingPreference:'TRAFFIC_UNAWARE',computeAlternativeRoutes:false,languageCode:'en-US',units:'IMPERIAL'};
+  const res=routeTransport?await routeTransport(geocode?'passenger':'standard',body):await request(root,{method:'POST',redirect:'error',signal:AbortSignal.timeout(12000),headers:{'Content-Type':'application/json','X-Goog-Api-Key':apiKey,'X-Goog-FieldMask':fields.join(',')},body:JSON.stringify(body)});
   if(!res.ok){await res.body?.cancel();throw Error('Routing unavailable')}
   const data=await res.json(),r=data?.routes?.[0];if(!r||!Array.isArray(r.legs)||r.legs.length!==intermediates.length+1)throw Error('Route unavailable');
   return {miles:distance(r.distanceMeters),minutes:duration(r.duration),legs:r.legs,geocoding:data.geocodingResults};

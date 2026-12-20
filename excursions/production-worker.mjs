@@ -14,6 +14,7 @@ import {createProductionProfileStorage} from './production-profile-storage.mjs';
 import {createProductionWorkerHost} from './production-worker-host.mjs';
 import {createStandardBookingAdapter,standardBookingCoordinatorBinding} from './standard-booking-adapter.mjs';
 import {createStandardQuoteResolver} from './standard-ride-pricing.mjs';
+import {createPrivateRouteTransport} from './private-routing-service.mjs';
 import {createGoogleStandardRouteResolver} from './google-standard-route.mjs';
 import {createStandardDriverBookingHost,createVerifiedStandardWindowResolver} from './secure-standard-driver-host.mjs';
 import {createOwnedExcursionHost,createOperationalAdminHost} from './operational-app-host.mjs';
@@ -134,7 +135,7 @@ export class ProductionRiderAuth extends DurableObject{
   let standardBookingAdapter;
   if(standardReady(env)){
    const coordinator=standardBookingCoordinatorBinding(env);
-   const resolveRoute=createGoogleStandardRouteResolver({apiKey:env.GOOGLE_MAPS_SERVER_KEY,hq:{lat:35.31810,lng:-97.49453},eventPlaceIds:parseIds(env.EXCURSION_EVENT_PLACE_IDS),airportPlaceIds:parseIds(env.EXCURSION_AIRPORT_PLACE_IDS||'[]'),reserveBudget:({owner,calls})=>coordinator.reserveStandardRouteBudget(owner,calls)});
+   const resolveRoute=createGoogleStandardRouteResolver({routeTransport:createPrivateRouteTransport(env.PRIVATE_ROUTING),hq:{lat:35.31810,lng:-97.49453},eventPlaceIds:parseIds(env.EXCURSION_EVENT_PLACE_IDS),airportPlaceIds:parseIds(env.EXCURSION_AIRPORT_PLACE_IDS||'[]'),reserveBudget:({owner,calls})=>coordinator.reserveStandardRouteBudget(owner,calls)});
    standardBookingAdapter=createStandardBookingAdapter({coordinator,profileStore,resolveQuote:createStandardQuoteResolver({resolveRoute})});
   }
   return createProductionRiderAuth({ctx:this.ctxRef,env,phoneKeySecret:secret,profileStore,
@@ -150,7 +151,7 @@ export class ProductionRiderAuth extends DurableObject{
   if(['/secure-rider/excursions/quote','/secure-rider/excursions/request'].includes(u.pathname)){
    if(!general)return hidden();
    const coordinator=standardBookingCoordinatorBinding(env);
-   const resolvePricing=createProductionExcursionPricing({venues,apiKey:env.GOOGLE_MAPS_SERVER_KEY,hq:{lat:35.31810,lng:-97.49453},reserveBudget:({owner,calls})=>coordinator.reserveStandardRouteBudget(owner,calls)});
+   const resolvePricing=createProductionExcursionPricing({venues,routeTransport:createPrivateRouteTransport(env.PRIVATE_ROUTING),hq:{lat:35.31810,lng:-97.49453},reserveBudget:({owner,calls})=>coordinator.reserveStandardRouteBudget(owner,calls)});
    return createGeneralRiderRequestHost({origin,sessions,resolvePricing,dispatch:dispatchGeneralRiderRequest})(req,env);
   }
   if(u.pathname==='/secure-rider/excursions/payment'){
@@ -202,7 +203,7 @@ export default {
    if(['/secure-admin/standard-bookings/manual','/secure-admin/standard-bookings/edit'].includes(u.pathname)){
     if(!manualReady(env))return hidden();
     const coordinator=standardBookingCoordinatorBinding(env),resolvePositionOrigin=createTrustedManualPosition({locationService:env.DRIVER_LOCATION});
-    const resolveRoute=createGoogleStandardRouteResolver({apiKey:env.GOOGLE_MAPS_SERVER_KEY,hq:{lat:35.31810,lng:-97.49453},eventPlaceIds:parseIds(env.EXCURSION_EVENT_PLACE_IDS),airportPlaceIds:parseIds(env.EXCURSION_AIRPORT_PLACE_IDS||'[]'),reserveBudget:({owner,calls})=>coordinator.reserveStandardRouteBudget(owner,calls),resolvePositionOrigin});
+    const resolveRoute=createGoogleStandardRouteResolver({routeTransport:createPrivateRouteTransport(env.PRIVATE_ROUTING),hq:{lat:35.31810,lng:-97.49453},eventPlaceIds:parseIds(env.EXCURSION_EVENT_PLACE_IDS),airportPlaceIds:parseIds(env.EXCURSION_AIRPORT_PLACE_IDS||'[]'),reserveBudget:({owner,calls})=>coordinator.reserveStandardRouteBudget(owner,calls),resolvePositionOrigin});
     if(u.pathname==='/secure-admin/standard-bookings/edit'){
      if(env.EXCURSION_STANDARD_FALLBACK_READY!=='true')return hidden();
      const service=createSecureStandardEditService({coordinator,resolveRoute,resolveWindow:createVerifiedStandardWindowResolver({bufferMinutes:intConfig(env.EXCURSION_STANDARD_BUFFER_MINUTES)})});
