@@ -260,3 +260,11 @@ Workflow 50566245109 at 77fe6016d0ab5d4472a44c4ae2304b7355d0712b passed 392 unit
 ### Verified rolling rider session checkpoint — 2026-12-19
 
 Commit `8a1f75a219311b86c47d6f2189841b988b2ba690`, workflow `50568945342` (#352): success. Supersedes failed runs #350 and #351 for the renewal integration. Production-only composition enables 30-day rolling sessions and matching SQLite lifetime, with guarded same-origin renewal. Regression coverage verifies renewal on day 29, inactive expiry, cross-origin rejection and revocation. Login-page foreground activity wiring exists; dedicated browser behavior coverage and Rider Hub integration remain pending. Legacy session guard remains unchanged. No deployment or activation performed; retain all production gates off pending profile fencing, authenticated migration and booking protection.
+
+
+### Legacy profile cutover checkpoint
+- Verified workflow #370 (50572894502), commit 0c7e8a53b8de3d84075930c9e95d8629eaaaaa09.
+- Deployed bigred-rider-profile source captured with an inactive whole-worker fence; existing RIDER_PROFILE KV binding confirmed read-only.
+- Private migration composition requires owner authorization and complete trusted cutover evidence. Evidence provider is NOT mounted; no drain or snapshot verification has occurred.
+- Browser renewal controller and identity-checked opt-in remain inactive on existing rider pages.
+- Production remains unchanged. Before activation, inventory every writer, establish a verified write barrier and consistent source snapshot, then wire authenticated profile and booking access. Never infer drainage from a configuration flag alone.
