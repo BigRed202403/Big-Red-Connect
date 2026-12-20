@@ -110,7 +110,9 @@
 <script>
 const BOOKINGS_API = "https://bigred-bookings.bigredtransportation.workers.dev";
 
+let secureHubContext=null;
 function getProfile(){
+  if(window.__brcSecurePageRelease === true)return secureHubContext?.profile || {};
   try {
     return JSON.parse(localStorage.getItem("bigred_rider_profile_v1") || "{}");
   } catch {
@@ -248,6 +250,8 @@ function enableAlertsFromHub(){
 }
 
 async function loadActiveRide(){
+  // Secure booking endpoint must be wired before release; never use legacy lookup.
+  if(window.__brcSecurePageRelease === true)return;
   const profile = getProfile();
   const riderId = profile.riderId || localStorage.getItem("riderId") || "";
   const phone = (profile.phone || localStorage.getItem("riderPhone") || "").replace(/\D/g,"");
@@ -277,7 +281,15 @@ async function loadActiveRide(){
   }
 }
 
-document.addEventListener("DOMContentLoaded", () => {
+document.addEventListener("DOMContentLoaded", async () => {
+  if(window.__brcSecurePageRelease === true){
+    try{
+      const {bootstrapSecureRider}=await import("/rider/secure-rider-bootstrap.mjs");
+      const {createSecureRiderLogout}=await import("/rider/secure-rider-logout.mjs");
+      secureHubContext=await bootstrapSecureRider();
+      window.__brcSecureLogout=createSecureRiderLogout({session:secureHubContext.session,clearLocalState:()=>{clearRiderAuthStorage();localStorage.removeItem("riderPhone");},logoutOneSignal:onesignalLogoutSafe,navigate:()=>location.replace("/secure-rider/login")});
+    }catch{document.getElementById("welcomeName").textContent="Secure session unavailable. Please sign in again.";return;}
+  }
   const profile = getProfile();
 
   if (profile.name) {
@@ -290,6 +302,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   document.getElementById("logoutBtn").addEventListener("click", (e) => {
     e.preventDefault();
+    if(window.__brcSecurePageRelease === true){void window.__brcSecureLogout();return;}
     localStorage.removeItem("bigred_rider_profile_v1");
     localStorage.removeItem("riderId");
     localStorage.removeItem("riderName");
