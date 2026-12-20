@@ -30,3 +30,15 @@ export function mountSecureSessionGuard({guard=createSecureSessionGuard(),target
  for(const event of events)target.addEventListener(event,activity,{passive:true});
  return Object.freeze({logout:()=>guard.logout(),dispose:()=>{for(const event of events)target.removeEventListener(event,activity)}});
 }
+
+// Fail closed: a local profile never authorizes mounting this controller.
+export async function connectAuthenticatedRiderGuard({request=globalThis.fetch,target=window,expectedRiderId}={}){
+ if(typeof expectedRiderId!=='string'||!expectedRiderId)return null;
+ try{
+  const response=await request('/secure-rider/identity',{credentials:'same-origin',cache:'no-store'});
+  if(!response.ok)return null;
+  const identity=await response.json();
+  if(identity.riderId!==expectedRiderId)return null;
+  return mountSecureSessionGuard({target,guard:createSecureSessionGuard({request})});
+ }catch{return null}
+}
