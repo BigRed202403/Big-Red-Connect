@@ -5,6 +5,7 @@ import {paymentQuote} from './payment-policy.mjs';
 import {ReservationPaymentAttempts} from './reservation-payment-attempt.mjs';
 import {HostedCheckoutIntents} from './hosted-checkout-intents.mjs';
 import {PaymentIntents} from './payment-intents.mjs';
+import {StandardRiderBookingStore} from './standard-rider-booking-store.mjs';
 import {ReservationLock} from './reservation-lock.mjs';
 import * as lifecycle from './lifecycle.mjs';
 import {excursionView} from './booking-view.mjs';
@@ -46,6 +47,7 @@ export class BookingCoordinator extends ReservationLock {
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_projection (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, record TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS payment_references (reference TEXT PRIMARY KEY, booking_id TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS standard_payment_settlements (booking_id TEXT PRIMARY KEY, reference TEXT NOT NULL UNIQUE, method TEXT NOT NULL, amount_cents INTEGER NOT NULL, settled_ms INTEGER NOT NULL, confirmed_by TEXT)');
+  this.standardRiders=new StandardRiderBookingStore({storage:this.storage,commitDispatch:(c,now)=>this.commit(c,now)});
  }
  async flushProjection(){
   if(!this.env.BOOKING_PROJECTION_KV)return {written:0,failed:0,disabled:true};
@@ -355,11 +357,32 @@ export class BookingCoordinator extends ReservationLock {
    return {ok:true};
   });
  }
+ // Private RPC: production wrapper must authorize the caller, supply verified quote/profile,
+ // and keep rider PII in the coordinator rather than the KV projection.
+ findStandardRequest(owner,key,hash){return this.standardRiders.findRequest(owner,key,hash)}
+ createOwnedStandard(owner,key,hash,booking){return this.standardRiders.createOwned(owner,key,hash,booking)}
+ readOwnedStandard(owner,id){return this.standardRiders.readOwned(owner,id)}
+ listOwnedStandard(owner){return this.standardRiders.listOwned(owner)}
+ readDriverStandard(actor,id){return this.standardRiders.readDriver(actor,id)}
+ listDriverStandard(actor){return this.standardRiders.listDriver(actor)}
+ async cancelOwnedStandard(owner,id,now=Date.now()){
+  if(this.env.BOOKING_PROJECTION_KV)await this.scheduleProjection();
+  const result=this.standardRiders.cancelOwned(owner,id,now);
+  if(result.status==='cancelled'&&this.env.BOOKING_PROJECTION_KV){try{await this.flushProjection()}catch{}}
+  return result;
+ }
+ async transitionDriverStandard(actor,c,now=Date.now()){
+  if(this.env.BOOKING_PROJECTION_KV)await this.scheduleProjection();
+  const result=this.standardRiders.transitionDriver(actor,c,now);
+  if(result.status==='updated'&&this.env.BOOKING_PROJECTION_KV){try{await this.flushProjection()}catch{}}
+  return result;
+ }
  // Private only: ownership is created atomically with a new booking, never
  // inferred from historical client claims or changed by later lifecycle commands.
  executeForRider(c,actor,now){
   if(actor?.role!=='rider'||!nonempty(actor.id)||actor.id.trim()!==actor.id||c?.action!=='request'||c.expectedRevision!==0||!nonempty(c.id)||!nonempty(c.commandId))return {ok:false,error:'invalid rider request'};
   return this.storage.transactionSync(()=>{
+   if(this.standardRiders.isManaged(c.id))return {ok:false,error:'booking unavailable'};
    const existing=this.sql.exec('SELECT rider_id FROM booking_rider_owners WHERE booking_id=?',c.id).toArray()[0];
    const booking=this.sql.exec('SELECT id FROM booking_state WHERE id=?',c.id).toArray()[0];
    if((booking&&!existing)||(existing&&(!booking||existing.rider_id!==actor.id)))return {ok:false,error:'booking unavailable'};
@@ -399,6 +422,7 @@ export class BookingCoordinator extends ReservationLock {
  execute(c,now){
   if(!c||String(c.action).startsWith('operational_')||!nonempty(c.id)||!nonempty(c.commandId)||!Number.isSafeInteger(c.expectedRevision)||c.expectedRevision<0)return {ok:false,error:'invalid command'};
   return this.storage.transactionSync(()=>{
+   if(this.standardRiders.isManaged(c.id))return {ok:false,error:'dedicated standard booking transition required'};
    if(c.action==='confirm'&&(c.input?.payment?.hostedCheckoutVerified===true||this.hostedCheckout.get(c.id)||this.paymentAttempts.get(c.id)||this.paymentIntents.get(c.id,'reservation')))return {ok:false,error:'dedicated financial operation required'};
    if(c.action==='settle'&&(this.hostedBalance.get(c.id)||this.paymentIntents.get(c.id,'balance')))return {ok:false,error:'dedicated financial operation required'};
    if(['confirm','settle'].includes(c.action)&&this.sql.exec('SELECT rider_id FROM booking_rider_owners WHERE booking_id=?',c.id).toArray().length)return {ok:false,error:'dedicated financial operation required'};
