@@ -564,6 +564,21 @@ UPDATED:
   // =====================================================
   // CONFIG
   // =====================================================
+  const secureRequestMode = window.__brcSecurePageRelease === true;
+  let secureRequestContext = null;
+  let secureRequestReady = null;
+  const securePlaces = new Map();
+  function initializeSecureRequest(){
+    if(!secureRequestReady)secureRequestReady=(async()=>{
+      const {bootstrapSecureRider}=await import("/rider/secure-rider-bootstrap.mjs");
+      const {createSecureRiderLogout}=await import("/rider/secure-rider-logout.mjs");
+      const {createSecureStandardBookingClient}=await import("/rider/secure-standard-booking-client.mjs");
+      const context=await bootstrapSecureRider();
+      window.__brcSecureLogout=createSecureRiderLogout({session:context.session,clearLocalState:()=>{clearRiderAuthStorage();securePlaces.clear();secureRequestContext=null;},logoutOneSignal:onesignalLogoutSafe,navigate:()=>location.replace("/secure-rider/login")});
+      return secureRequestContext={...context,bookings:createSecureStandardBookingClient()};
+    })();
+    return secureRequestReady;
+  }
   const API_BOOK   = "https://bigred-bookings.bigredtransportation.workers.dev";
   const PUSH_API   = "https://bigred-push.bigredtransportation.workers.dev/push/ride-request";
   const STATUS_API = "https://bigred-status-updater.bigredtransportation.workers.dev/status";
@@ -717,6 +732,7 @@ UPDATED:
 
 
   function setLastRideId(id) {
+    if(secureRequestMode)return;
     if (!id) return;
     try {
       localStorage.setItem(LS_LAST_RIDE_ID, String(id));
@@ -753,17 +769,20 @@ UPDATED:
 
 
   function loadProfileSummary() {
-    const name  = localStorage.getItem("riderName") || "";
-    const phone = localStorage.getItem("riderPhone") || "";
-    const home  = localStorage.getItem("riderHome") || "";
-    const gate  = localStorage.getItem("riderGate") || "";
+    const p=secureRequestContext?.profile;
+    const name  = secureRequestMode ? p?.name || "" : localStorage.getItem("riderName") || "";
+    const phone = secureRequestMode ? p?.phone || "" : localStorage.getItem("riderPhone") || "";
+    const home  = secureRequestMode ? p?.homeAddress || "" : localStorage.getItem("riderHome") || "";
+    const gate  = secureRequestMode ? p?.gateCode || "" : localStorage.getItem("riderGate") || "";
     const rid   = ensureRiderId();
 
 
     const summary = document.getElementById("profileSummary");
 
 
-    if (!name && !phone) {
+    if(secureRequestMode){
+      summary.textContent=p ? `${name || "Rider"}${phone ? " · "+formatPhone(phone) : ""}${home ? " · Home pickup: "+home : ""}` : "Sign in to request a ride.";
+    } else if (!name && !phone) {
       summary.innerHTML =
         `Not logged in. <strong><a href="/rider-login.html" style="color:#ff6666;">Tap here to log in</a></strong>.`;
     } else {
@@ -801,7 +820,7 @@ UPDATED:
 
 
   function getNotifyPref() {
-    const v = String(localStorage.getItem(NOTIFY_PREF_KEY) || "both").toLowerCase();
+    const v = String((secureRequestMode ? secureRequestContext?.profile.notifyPref : localStorage.getItem(NOTIFY_PREF_KEY)) || "both").toLowerCase();
     return (v === "sms" || v === "push" || v === "both") ? v : "both";
   }
 
@@ -902,6 +921,7 @@ UPDATED:
 
 
   function savePlace(key, placeObj) {
+    if(secureRequestMode){securePlaces.set(key,placeObj);return;}
     try {
       sessionStorage.setItem(key, JSON.stringify(placeObj));
     } catch (e) {}
@@ -909,6 +929,7 @@ UPDATED:
 
 
   function loadPlace(key) {
+    if(secureRequestMode)return securePlaces.get(key)||null;
     try {
       const raw = sessionStorage.getItem(key);
       return raw ? JSON.parse(raw) : null;
@@ -919,6 +940,7 @@ UPDATED:
 
 
   function clearPlace(key) {
+    if(secureRequestMode){securePlaces.delete(key);return;}
     try {
       sessionStorage.removeItem(key);
     } catch (e) {}
@@ -2083,10 +2105,9 @@ UPDATED:
       setLastRideId(repeatId);
 
 
-      const res = await fetch(
-        `${API_BOOK}/api/bookings/${encodeURIComponent(repeatId)}?t=${Date.now()}`,
-        { cache:"no-store" }
-      );
+      const res = secureRequestMode
+        ? await secureRequestContext.bookings.readResponse(repeatId)
+        : await fetch(`${API_BOOK}/api/bookings/${encodeURIComponent(repeatId)}?t=${Date.now()}`,{cache:"no-store"});
 
 
       if (!res.ok) {
@@ -2973,6 +2994,7 @@ UPDATED:
   // SEND REQUEST
   // =====================================================
   async function sendRequest() {
+    if (secureRequestMode && !secureRequestContext) { showToast("Sign in to request a ride"); return; }
     if (!lastFare) {
       showToast("Get an estimate first");
       return;
@@ -2988,12 +3010,12 @@ UPDATED:
     requestInFlight = true;
 
 
-    const name = localStorage.getItem("riderName") || "Rider";
-    const phone = localStorage.getItem("riderPhone") || "";
+    const name = secureRequestMode ? secureRequestContext.profile.name || "Rider" : localStorage.getItem("riderName") || "Rider";
+    const phone = secureRequestMode ? secureRequestContext.profile.phone || "" : localStorage.getItem("riderPhone") || "";
     const riderId = ensureRiderId();
     const q = lastFare;
     const pax = Number(document.getElementById("passengers").value);
-    if (!Number.isInteger(pax) || pax < 1 || pax > 4 || pax !== q.passengers) { alert("Select 1–4 passengers and recalculate your fare."); return; }
+    if (!Number.isInteger(pax) || pax < 1 || pax > 4 || pax !== q.passengers) { requestInFlight=false; alert("Select 1–4 passengers and recalculate your fare."); return; }
 
 
     const scheduledLocal =
@@ -3161,7 +3183,7 @@ UPDATED:
 
 
     try {
-      response = await fetch(API_BOOK + "/api/bookings", {
+      response = secureRequestMode ? await secureRequestContext.bookings.createResponse({...payload,pricing:{...payload.pricing,paymentMethod:q.pay}}) : await fetch(API_BOOK + "/api/bookings", {
         method:"POST",
         headers:{ "Content-Type":"application/json" },
         body:JSON.stringify(payload)
@@ -3180,16 +3202,17 @@ UPDATED:
     }
 
 
-    const booking = await response.json();
+    let booking;
+    try{booking=await response.json();if(!booking?.id||(secureRequestMode&&typeof booking.id!=="string"))throw Error();}catch{requestInFlight=false;alert("Unable to confirm request. Please text RED before retrying.");return;}
     const rideId = booking.id;
 
 
     setLastRideId(rideId);
-    localStorage.setItem("lastRideId", rideId);
+    if(!secureRequestMode)localStorage.setItem("lastRideId", rideId);
 
 
     try {
-      await fetch(PUSH_API, {
+      if(!secureRequestMode)await fetch(PUSH_API, {
         method:"POST",
         headers:{
           "Content-Type":"application/json",
@@ -3295,12 +3318,15 @@ UPDATED:
     initDefaultScheduleIfEmpty();
 
 
+    if(secureRequestMode){
+      try{await initializeSecureRequest();}catch{const summary=document.getElementById("profileSummary");summary.textContent="Unable to verify your sign-in. ";const link=document.createElement("a");link.href="/secure-rider/login";link.textContent="Sign in";summary.append(link);return;}
+    }
     const didRepeat = await prefillFromRepeatRideIfAny();
 
 
     if (!didRepeat && !repeatLocked) {
       prefillFromEstimateQuery();
-      applyHandoffValues();
+      if(!secureRequestMode)applyHandoffValues();
       initDefaultScheduleIfEmpty();
     }
 
@@ -3414,6 +3440,11 @@ UPDATED:
 
   OneSignalDeferred.push(async function(OneSignal) {
     try {
+      if(secureRequestMode){
+        const context=await initializeSecureRequest();
+        if(secureRequestContext===context)await OneSignal.login(context.profile.riderId);
+        return;
+      }
       const raw = localStorage.getItem("bigred_rider_profile_v1");
       if (!raw) return;
 
