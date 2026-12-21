@@ -1,3 +1,4 @@
+import {sharedLedgerEnabled} from './shared-payment-production-gate.mjs';
 // Square-hosted checkout. Sandbox is the default; production requires a separate explicit gate. Trusted booking intent is supplied by the server.
 // This module cannot save cards or initiate an automatic card-on-file charge.
 const BASES=Object.freeze({sandbox:'https://connect.squareupsandbox.com/v2',production:'https://connect.squareup.com/v2'});
@@ -11,8 +12,8 @@ export function validateHostedCheckout(intent,purpose='reservation',shared=false
  if(!['reservation','balance'].includes(purpose)||!valid(intent?.bookingId)||!valid(intent.bookingReference,40)||!valid(intent.idempotencyKey,192)||intent.purpose!==purpose||!Number.isSafeInteger(intent.amountCents)||intent.amountCents<=0||(purpose==='reservation'&&!shared&&intent.amountCents!==6000)||intent.authorized!==true)throw Error('Invalid authorized checkout');
 }
 export const validateReservationCheckout=intent=>validateHostedCheckout(intent,'reservation');
-export function createSquareHostedCheckout({accessToken,locationId,apiVersion,fetcher=fetch,purpose='reservation',environment='sandbox',liveEnabled=false,rideKind='excursion',shared=false}={}){
- if((shared&&environment!=='sandbox')||!['standard','excursion'].includes(rideKind)||(rideKind==='standard'&&purpose!=='balance'&&!shared)||!Object.hasOwn(BASES,environment)||(environment==='production'&&liveEnabled!==true)||!['reservation','balance'].includes(purpose)||![accessToken,locationId,apiVersion].every(x=>valid(x,500)))throw Error('Checkout configuration unavailable');
+export function createSquareHostedCheckout({accessToken,locationId,apiVersion,fetcher=fetch,purpose='reservation',environment='sandbox',liveEnabled=false,rideKind='excursion',shared=false,sharedLiveEnabled=false}={}){
+ if((shared&&environment!=='sandbox'&&sharedLiveEnabled!==true)||!['standard','excursion'].includes(rideKind)||(rideKind==='standard'&&purpose!=='balance'&&!shared)||!Object.hasOwn(BASES,environment)||(environment==='production'&&liveEnabled!==true)||!['reservation','balance'].includes(purpose)||![accessToken,locationId,apiVersion].every(x=>valid(x,500)))throw Error('Checkout configuration unavailable');
  const BASE=BASES[environment],safeLink=url=>safeHostedCheckoutLink(url,environment);
  async function call(path,method='GET',body){
   try{
@@ -100,8 +101,8 @@ export function createSquareHostedCheckout({accessToken,locationId,apiVersion,fe
 }
 
 // Never call this until the owner explicitly approves live financial activation.
-export function createLiveSquareHostedCheckout({env,purpose='reservation',fetcher=fetch,rideKind='excursion'}={}){
- if(env?.EXCURSION_ENVIRONMENT!=='production'||env.EXCURSION_LIVE_PAYMENT_ENABLED!=='true'||env.EXCURSION_SHARED_DISPATCH_READY!=='true')throw Error('Live checkout disabled');
- return createSquareHostedCheckout({accessToken:env.SQUARE_LIVE_ACCESS_TOKEN,locationId:env.SQUARE_LIVE_LOCATION_ID,apiVersion:env.SQUARE_LIVE_API_VERSION,purpose,fetcher,rideKind,environment:'production',liveEnabled:true});
+export function createLiveSquareHostedCheckout({env,purpose='reservation',fetcher=fetch,rideKind='excursion',shared=false}={}){
+ if(env?.EXCURSION_ENVIRONMENT!=='production'||env.EXCURSION_LIVE_PAYMENT_ENABLED!=='true'||env.EXCURSION_SHARED_DISPATCH_READY!=='true'||(shared&&!sharedLedgerEnabled(env)))throw Error('Live checkout disabled');
+ return createSquareHostedCheckout({accessToken:env.SQUARE_LIVE_ACCESS_TOKEN,locationId:env.SQUARE_LIVE_LOCATION_ID,apiVersion:env.SQUARE_LIVE_API_VERSION,purpose,fetcher,rideKind,environment:'production',liveEnabled:true,shared,sharedLiveEnabled:shared&&sharedLedgerEnabled(env)});
 }
 

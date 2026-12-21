@@ -1,10 +1,12 @@
-// Shared checkout is staging-only. Existing Square-hosted order/payment
+// Shared checkout uses the isolated provider environment. Existing Square-hosted order/payment
 // validation is reused; no saved cards, raw card data or payment creation here.
 import {safeHostedCheckoutLink} from './square-hosted-checkout.mjs';
 const id=(x,max=200)=>typeof x==='string'&&x.length>0&&x.length<=max&&x.trim()===x;
 const rows=(sql,q,...args)=>sql.exec(q,...args).toArray();
 export class SharedSquareCheckout {
- constructor(sql){
+ constructor(sql,environment='sandbox'){
+  if(!['sandbox','production'].includes(environment))throw Error('Invalid checkout environment');
+  this.environment=environment;
   this.sql=sql;
   sql.exec('CREATE TABLE IF NOT EXISTS shared_square_checkouts (attempt_id TEXT PRIMARY KEY,booking_id TEXT NOT NULL,purpose TEXT NOT NULL,intent TEXT NOT NULL,state TEXT NOT NULL,checkout TEXT,reference TEXT UNIQUE,result TEXT)');
   sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS shared_square_active ON shared_square_checkouts(booking_id) WHERE state IN ('prepared','submitted','created','late')");
@@ -28,7 +30,7 @@ export class SharedSquareCheckout {
  submit(attemptId){const row=this.get(attemptId);if(row?.state!=='prepared')throw Error('Checkout requires reconciliation');this.sql.exec("UPDATE shared_square_checkouts SET state='submitted' WHERE attempt_id=?",attemptId);return row.intent}
  created(attemptId,checkout){
   const row=this.get(attemptId),{linkId,orderId,locationId,url}=checkout??{};
-  if(!id(linkId)||!id(orderId,192)||!id(locationId)||!safeHostedCheckoutLink(url,'sandbox'))throw Error('Invalid checkout identity');
+  if(!id(linkId)||!id(orderId,192)||!id(locationId)||!safeHostedCheckoutLink(url,this.environment))throw Error('Invalid checkout identity');
   const normalized={linkId,orderId,locationId,url};
   if(row?.state==='created'&&JSON.stringify(row.checkout)===JSON.stringify(normalized))return row;
   if(row?.state!=='submitted')throw Error('Checkout requires reconciliation');

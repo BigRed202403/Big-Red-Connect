@@ -1,6 +1,8 @@
+import {createLiveRefundAdapter} from './production-refunds.mjs';
 import {sharedPaymentView} from './shared-payment-view.mjs';
 import {SharedSquareCheckout} from './shared-square-checkout.mjs';
-import {createSquareHostedCheckout} from './square-hosted-checkout.mjs';
+import {sharedLedgerEnabled,sharedLedgerOwnerAuthorized} from './shared-payment-production-gate.mjs';
+import {createSquareHostedCheckout,createLiveSquareHostedCheckout} from './square-hosted-checkout.mjs';
 import {manualExcursionActorAuthorized} from './manual-excursion-gate.mjs';
 import {riderPreview} from './rider-request.mjs';
 import {POLICY} from './domain.mjs';
@@ -37,7 +39,7 @@ export class BookingCoordinator extends ReservationLock {
   const guardHostedIdentity=(table,{linkId,orderId})=>{
    if(this.sql.exec('SELECT booking_id FROM '+table+' WHERE link_id=? OR order_id=?',linkId,orderId).toArray().length||this.sql.exec("SELECT booking_id FROM shared_square_checkouts WHERE json_extract(checkout,'$.linkId')=? OR json_extract(checkout,'$.orderId')=?",linkId,orderId).toArray().length)throw Error('Checkout identity belongs to another intent');
   };
-  this.sharedSquare=new SharedSquareCheckout(this.sql);
+  this.sharedSquare=new SharedSquareCheckout(this.sql,this.env.EXCURSION_ENVIRONMENT==='production'?'production':'sandbox');
   this.sql.exec('CREATE TABLE IF NOT EXISTS shared_payment_refunds (reference TEXT PRIMARY KEY, booking_id TEXT NOT NULL, payment_reference TEXT NOT NULL, payload TEXT NOT NULL)');
   const legacyOnly=id=>{if(this.sql.exec('SELECT booking_id FROM shared_square_checkouts WHERE booking_id=? LIMIT 1',id).toArray().length)throw Error('Shared checkout requires reconciliation');if(this.sql.exec('SELECT booking_id FROM shared_payment_receipts WHERE booking_id=? LIMIT 1',id).toArray().length)throw Error('Shared payment requires reconciliation')};
   const checkoutEnvironment=env.EXCURSION_ENVIRONMENT==='production'?'production':'sandbox';
@@ -400,7 +402,8 @@ export class BookingCoordinator extends ReservationLock {
   return this.storage.transactionSync(()=>readCoordinatorPaymentHistory(this.sql,bookingId,now));
  }
  recordSharedBalance({bookingId,commandId,expectedRevision,method,reference,amountCents,actor},now){
-  if(this.env.EXCURSION_ENVIRONMENT==='production'||this.env.EXCURSION_SHARED_LEDGER_ENABLED!=='true')throw Error('Shared payment writer disabled');
+  if(!sharedLedgerEnabled(this.env))throw Error('Shared payment writer disabled');
+  if(!sharedLedgerOwnerAuthorized(this.env,actor))throw Error('Authenticated owner required');
   if(actor?.role!=='owner'||!nonempty(actor.id)||!nonempty(bookingId)||!nonempty(commandId)||!whole(expectedRevision)||!whole(now)||!whole(amountCents)||amountCents===0||!['cash','venmo','cash_app'].includes(method)||!nonempty(reference))throw Error('Authenticated owner tender required');
   const payload=JSON.stringify({type:'shared-balance',bookingId,commandId,expectedRevision,method,reference,amountCents,actorId:actor.id});
   return this.storage.transactionSync(()=>{
@@ -428,9 +431,9 @@ export class BookingCoordinator extends ReservationLock {
   });
  }
  // Private view methods retain the existing owner/rider authorization boundary.
- // Production stays on the existing projections until activation is approved.
+ // Existing projections stay in use until the separately gated ledger is ready.
  readSharedRiderPayment(id,actor,now){
-  if(this.env.EXCURSION_ENVIRONMENT==='production'||this.env.EXCURSION_SHARED_LEDGER_ENABLED!=='true'||!this.readOwnedContext(id,actor))return null;
+  if(!sharedLedgerEnabled(this.env)||!this.readOwnedContext(id,actor))return null;
   return this.storage.transactionSync(()=>sharedPaymentView(this.sql,id,now));
  }
  readSharedOwnerPayment(id,actor,now){
@@ -441,10 +444,11 @@ export class BookingCoordinator extends ReservationLock {
   if(input?.confirmedReceived!==true)throw Error('Confirmed manual balance receipt required');
   return this.recordSharedBalance(input,now);
  }
- // Staging-only reservation and tip commands. The owner must attest that the
+ // Gated reservation and tip commands. The owner must attest that the
  // manual tender has actually been received; provider receipts use a separate verified adapter.
  assertSharedManual(actor,bookingId,commandId,expectedRevision,now){
-  if(this.env.EXCURSION_ENVIRONMENT==='production'||this.env.EXCURSION_SHARED_LEDGER_ENABLED!=='true')throw Error('Shared payment writer disabled');
+  if(!sharedLedgerEnabled(this.env))throw Error('Shared payment writer disabled');
+  if(!sharedLedgerOwnerAuthorized(this.env,actor))throw Error('Authenticated owner required');
   if(actor?.role!=='owner'||!nonempty(actor.id)||!nonempty(bookingId)||!nonempty(commandId)||!whole(expectedRevision)||!whole(now))throw Error('Authenticated owner command required');
  }
  sharedCommandReplay(commandId,payload){
@@ -521,7 +525,7 @@ export class BookingCoordinator extends ReservationLock {
    return this.saveSharedCommand(bookingId,commandId,payload,h,{...b,sharedPaymentVersion:1,tipCents:r.summary.tipCents},now);
   });
  }
- // Private staging-only checkout claim; caller supplies a unique stable attempt ID
+ // Private gated checkout claim; caller supplies a unique stable attempt ID
  // and server-generated provider identifiers after owner authentication.
  beginSharedSquareCheckout({bookingId,attemptId,expectedRevision,purpose,amountCents,bookingReference,idempotencyKey,actor},now){
   this.assertSharedManual(actor,bookingId,attemptId,expectedRevision,now);
@@ -534,7 +538,7 @@ export class BookingCoordinator extends ReservationLock {
    return this.sharedSquare.prepare(input);
   });
  }
- // Only privately injected transport uses the existing sandbox hosted checkout
+ // Only privately injected transport uses the existing hosted checkout
  // API. Never expose the transport or verified-receipt method in a public route.
  async createSharedSquareLink({attemptId,actor},now,square){
   const r=this.sharedSquare.get(attemptId);
@@ -637,12 +641,13 @@ export class BookingCoordinator extends ReservationLock {
    return result;
   });
  }
- // Sandbox transport factory, no production credentials or live option.
+ // Reuse the configured production Square factory; sandbox credentials cannot enter production.
  sharedSquareTransport(attemptId,{accessToken,locationId,apiVersion,fetcher=fetch}={}){
   const r=this.sharedSquare.get(attemptId);
-  if(this.env.EXCURSION_ENVIRONMENT==='production'||this.env.EXCURSION_SHARED_LEDGER_ENABLED!=='true'||!r)throw Error('Shared checkout disabled');
+  if(!sharedLedgerEnabled(this.env)||!r)throw Error('Shared checkout disabled');
   const b=JSON.parse(this.sql.exec('SELECT record FROM booking_state WHERE id=?',r.booking_id).toArray()[0]?.record??'null');
   if(!b)throw Error('Checkout booking missing');
+  if(this.env.EXCURSION_ENVIRONMENT==='production')return createLiveSquareHostedCheckout({env:this.env,fetcher,purpose:r.purpose,rideKind:b.kind==='standard'?'standard':'excursion',shared:true});
   return createSquareHostedCheckout({accessToken,locationId,apiVersion,fetcher,purpose:r.purpose,rideKind:b.kind==='standard'?'standard':'excursion',environment:'sandbox',shared:true});
  }
  // Record actual refunds only against a pending cancellation obligation and
@@ -673,9 +678,17 @@ export class BookingCoordinator extends ReservationLock {
  // Read-only sandbox refund verification. No POST/automatic refund capability.
  async verifySharedSquareRefund({bookingId,commandId,expectedRevision,paymentReference,reference,amountCents,actor},now,{accessToken,locationId,apiVersion,fetcher=fetch,clock=Date.now}={}){
   this.assertSharedManual(actor,bookingId,commandId,expectedRevision,now);
-  if(![accessToken,locationId,apiVersion,reference,paymentReference].every(nonempty)||!whole(amountCents)||amountCents===0)throw Error('Invalid refund verification');
+  const live=this.env.EXCURSION_ENVIRONMENT==='production';
+  if(live)locationId=this.env.SQUARE_LIVE_LOCATION_ID;
+  if(![locationId,reference,paymentReference,...(live?[]:[accessToken,apiVersion])].every(nonempty)||!whole(amountCents)||amountCents===0)throw Error('Invalid refund verification');
   const checkout=this.sql.exec("SELECT * FROM shared_square_checkouts WHERE booking_id=? AND reference=? AND state IN ('applied','late','refunded_late')",bookingId,paymentReference).toArray()[0];
   if(!checkout||JSON.parse(checkout.checkout).locationId!==locationId)throw Error('Refund payment identity mismatch');
+  if(live){
+   const r=await createLiveRefundAdapter({env:this.env,fetcher}).readSharedRefund(reference,{paymentId:paymentReference,amountCents});
+   if(!r.verified)throw Error('Refund not verified');
+   if(checkout.state!=='applied')return this.applyVerifiedLateSquareRefund({bookingId,commandId,expectedRevision,paymentReference,reference,amountCents,actor},clock());
+   return this.applySharedReservationRefund({bookingId,commandId,expectedRevision,paymentReference,reference,amountCents,actor,providerVerified:true},clock());
+  }
   const response=await fetcher('https://connect.squareupsandbox.com/v2/refunds/'+encodeURIComponent(reference),{method:'GET',redirect:'error',headers:{Authorization:'Bearer '+accessToken,'Square-Version':apiVersion}});
   if(!response.ok)throw Error('Refund not verified');
   const data=await response.json(),r=data.refund;
