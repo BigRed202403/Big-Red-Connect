@@ -99,6 +99,11 @@
       "type": "plain_text",
       "name": "EXCURSION_MANUAL_OWNER_ENABLED",
       "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_SHARED_LEDGER_ENABLED",
+      "text": "false"
     }
   ],
   "migrations": {

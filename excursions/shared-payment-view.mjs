@@ -1,10 +1,10 @@
 import {readCoordinatorPaymentHistory} from './coordinator-payment-history.mjs';
 // An authoritative per-booking snapshot, not a payout report. Only the owner
 // variant includes raw receipt references needed to identify a refund.
-export function sharedPaymentView(sql,id,now,{owner=false}={}){
+export function sharedPaymentView(sql,id,now,{owner=false,force=false}={}){
  const row=sql.exec('SELECT record FROM booking_state WHERE id=?',id).toArray()[0];if(!row)return null;
  const b=JSON.parse(row.record);
- if(!b.sharedPaymentVersion&&b.reservationRequiredCents===undefined&&!sql.exec('SELECT attempt_id FROM shared_square_checkouts WHERE booking_id=? LIMIT 1',id).toArray().length)return null;
+ if(!force&&!b.sharedPaymentVersion&&b.reservationRequiredCents===undefined&&!sql.exec('SELECT attempt_id FROM shared_square_checkouts WHERE booking_id=? LIMIT 1',id).toArray().length)return null;
  const h=readCoordinatorPaymentHistory(sql,id,now);if(!h?.tracked)return null;
  const s=h.summary,standard=b.kind==='standard';
  const receipts=[...h.legacyReceipts,...h.receipts],methods=[...new Set(receipts.filter(r=>r.purpose!=='tip').map(r=>r.method))];

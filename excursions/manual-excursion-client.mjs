@@ -55,3 +55,8 @@ export function createManualExcursionClient({fetcher=fetch,randomId=()=>crypto.r
  function reset(){if(attempt||busy)throw Error('Resolve the existing request first');draft=draftKey=quote=consent=completed=null;sequence++;return view()}
  return Object.freeze({setDraft,refreshQuote,acceptConsent,revokeConsent,submit,retry:sendAttempt,reset,view});
 }
+
+// Served only by the authenticated staging fixture page; reuse the same client.
+export function manualExcursionBrowserSource(){
+ return [`const path=${JSON.stringify(path)},draftKeys=${JSON.stringify(draftKeys)},estimateKeys=${JSON.stringify(estimateKeys)};`,`const snapshot=${snapshot.toString()},key=${key.toString()},whole=${whole.toString()};`,validQuote.toString(),createManualExcursionClient.toString()].join('\n');
+}

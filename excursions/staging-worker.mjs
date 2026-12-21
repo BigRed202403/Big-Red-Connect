@@ -10,12 +10,14 @@ import {runReconciliationAudit,dispatchScheduledAudit,readReconciliationAudit} f
 import {createStagingFeeRunner,dispatchScheduledFees,readFeeCheckpoint} from './staging-fee-sync.mjs';
 import {runFixtureRequest,readFixtureRequest,approveFixtureRequest,runFixtureReservation,runFixtureTrip} from './staging-rider-request.mjs';
 import {handleStagingAdmin} from './staging-admin-host.mjs';
+import {manageFixturePayment,stagingSharedEnabled} from './staging-shared-payment.mjs';
 import {stagingManualObject,stagingManualActor,isManualFixtureItinerary,MANUAL_EXCURSION_FIXTURE_RIDER} from './staging-manual-excursion.mjs';
 
 // Separate Worker-local SQLite namespaces. No production bindings or public
 // pass-through to coordinator, proof or session storage.
 export class StagingBookingCoordinator extends DurableObject {
- constructor(ctx,env){super(ctx,env);this.impl=new BookingCoordinator(ctx,stagingManualObject(ctx,env)?{EXCURSION_ENVIRONMENT:'staging',EXCURSION_MANUAL_OWNER_ENABLED:'true'}:{});this.smokeCtx=ctx;this.smokeEnv=env;this.feeRunner=createStagingFeeRunner({env,ctx,coordinator:this.impl})}
+ constructor(ctx,env){super(ctx,env);this.impl=new BookingCoordinator(ctx,stagingManualObject(ctx,env)?{EXCURSION_ENVIRONMENT:'staging',EXCURSION_MANUAL_OWNER_ENABLED:'true',EXCURSION_SHARED_LEDGER_ENABLED:stagingSharedEnabled(env)?'true':'false'}:{});this.smokeCtx=ctx;this.smokeEnv=env;this.feeRunner=createStagingFeeRunner({env,ctx,coordinator:this.impl})}
+ manageFixturePayment(b,actor){return manageFixturePayment({env:this.smokeEnv,ctx:this.smokeCtx,impl:this.impl,b,actor})}
  findManualExcursion(actor,id,hash){if(!stagingManualObject(this.smokeCtx,this.smokeEnv)||!stagingManualActor(actor,this.smokeEnv))throw Error('Manual excursion unavailable');return this.impl.findManualExcursion(actor,id,hash)}
  createManualExcursion(actor,riderId,hash,command,consent){if(!stagingManualObject(this.smokeCtx,this.smokeEnv)||!stagingManualActor(actor,this.smokeEnv)||riderId!==MANUAL_EXCURSION_FIXTURE_RIDER||!isManualFixtureItinerary(command?.input?.itinerary))throw Error('Manual excursion unavailable');return this.impl.createManualExcursion(actor,riderId,hash,command,consent)}
  runFixtureTrip(action,actor){return runFixtureTrip({env:this.smokeEnv,ctx:this.smokeCtx,coordinator:this.impl,actor,action})}

@@ -9,6 +9,8 @@ import {DRIVER_LOCK_KEY} from './bookings-adapter.mjs';
 import {financialStatusPage} from './staging-financial-status-page.mjs';
 import {riderFixturePath,handleRiderFixture} from './staging-rider-fixture.mjs';
 import {MANUAL_EXCURSION_PATH,handleStagingManualExcursion} from './staging-manual-excursion.mjs';
+import {SHARED_OWNER_PATH,handleStagingSharedPayment} from './staging-shared-payment.mjs';
+import {SHARED_OWNER_PAGE,handleStagingManualPaymentPage} from './staging-manual-payment-page.mjs';
 const financePath='/secure-admin/financial-automation';
 const auditPath='/secure-admin/reconciliation-audit';
 const smokePath='/secure-admin/square-hosted-smoke';
@@ -44,6 +46,8 @@ function hostedSmokePage(){
 }
 export async function handleStagingAdmin(request,env,ctx,{probe=diagnoseSquareSandboxLocation}={}){
  const u=new URL(request.url),origin=env?.EXCURSION_STAGING_ORIGIN;
+ if(u.pathname===SHARED_OWNER_PATH)return handleStagingSharedPayment(request,env,ctx);
+ if(u.pathname===SHARED_OWNER_PAGE)return handleStagingManualPaymentPage(request,env,ctx);
  if(u.pathname===MANUAL_EXCURSION_PATH)return handleStagingManualExcursion(request,env,ctx);
  if(u.pathname.startsWith('/secure-admin/excursions/')){
   if(env?.EXCURSION_ENVIRONMENT!=='staging'||env.EXCURSION_ADMIN_ENABLED!=='true'||env.EXCURSION_OPERATIONAL_TIMING_ENABLED!=='true'||!origin||u.origin!==origin)return json({error:'not found'},404);
