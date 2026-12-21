@@ -274,6 +274,11 @@
       "type": "plain_text",
       "name": "EXCURSION_PRIVATE_DISPATCH_READ_ENABLED",
       "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_PRIVATE_DISPATCH_WRITE_ENABLED",
+      "text": "false"
     }
   ],
   "migrations": {

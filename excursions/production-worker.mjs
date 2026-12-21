@@ -11,6 +11,7 @@ import {standardSettlementEnabled,readStandardSettlement,settleStandardReceived,
 // forwarded directly. All configuration values come from Worker bindings.
 import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
 import {createPrivateDispatchReadHost} from './private-dispatch-read.mjs';
+import {createPrivateDispatchWriteHost} from './private-dispatch-write.mjs';
 import {BookingCoordinator} from './booking-coordinator.mjs';
 import {RiderProfileStore} from './rider-profile-store.mjs';
 import {createProductionRiderAuth,productionRiderAuthReady,productionQuoPreflight,PRODUCTION_RIDER_AUTH_OBJECT} from './production-rider-auth.mjs';
@@ -205,6 +206,27 @@ export class PrivateDispatchReads extends WorkerEntrypoint {
   if(!standardReady(env)||env.EXCURSION_PRIVATE_DISPATCH_READ_ENABLED!=='true'||!ownerEmail(env))return hidden();
   const coordinator=standardBookingCoordinatorBinding(env),actor={id:ownerEmail(env),role:'owner'};
   return createPrivateDispatchReadHost({list:()=>coordinator.listDriverStandard(actor),read:id=>coordinator.readDriverStandard(actor,id),excursions:()=>coordinator.readOperationalBoard(actor),isReady:()=>true})(req,env);
+ }
+}
+
+const privateWritesReady=e=>manualReady(e)&&e.EXCURSION_PRIVATE_DISPATCH_WRITE_ENABLED==='true'&&e.EXCURSION_STANDARD_DRIVER_READY==='true'&&e.EXCURSION_STANDARD_FALLBACK_READY==='true'&&!!ownerEmail(e);
+// Separately named binding for writes; the previously released read service
+// continues to reject every mutation, even after this gate is enabled.
+export class PrivateDispatchWrites extends WorkerEntrypoint {
+ async fetch(req){
+  const env=this.env;
+  if(!privateWritesReady(env))return hidden();
+  try{
+   const origin=env.EXCURSION_RIDER_ORIGIN,actor={id:ownerEmail(env),role:'owner'},authenticate=async()=>actor;
+   const coordinator=standardBookingCoordinatorBinding(env);
+   const resolveWindow=createVerifiedStandardWindowResolver({bufferMinutes:intConfig(env.EXCURSION_STANDARD_BUFFER_MINUTES)});
+   function routeResolver(){return createGoogleStandardRouteResolver({routeTransport:createPrivateRouteTransport(env.PRIVATE_ROUTING),hq:{lat:35.31810,lng:-97.49453},eventPlaceIds:parseIds(env.EXCURSION_EVENT_PLACE_IDS),airportPlaceIds:parseIds(env.EXCURSION_AIRPORT_PLACE_IDS||'[]'),reserveBudget:({owner,calls})=>coordinator.reserveStandardRouteBudget(owner,calls),resolvePositionOrigin:createTrustedManualPosition({locationService:env.DRIVER_LOCATION})})}
+   return createPrivateDispatchWriteHost({origin,isReady:privateWritesReady,
+    manual:(r,e)=>createManualStandardBookingHost({origin,authenticate,isReady:privateWritesReady,service:createManualStandardBookingService({coordinator,resolveRoute:routeResolver(),resolveReviewedRider:(a,phone)=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).resolveManualRider(a,phone)})})(r,e),
+    edit:(r,e)=>createSecureStandardEditHost({origin,authenticate,isReady:privateWritesReady,service:createSecureStandardEditService({coordinator,resolveRoute:routeResolver(),resolveWindow})})(r,e),
+    transition:createStandardDriverBookingHost({origin,authenticate,coordinator:env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY),isReady:privateWritesReady,resolveWindow})
+   })(req,env);
+  }catch{return fail()}
  }
 }
 

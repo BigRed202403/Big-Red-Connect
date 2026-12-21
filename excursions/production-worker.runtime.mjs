@@ -8,7 +8,7 @@ function fixture(t,patch={}){
 test('production runtime template defaults deny, binds only new private SQLite classes, and has zero route budget',async t=>{
  const mf=fixture(t);
  const vars=Object.fromEntries(meta.bindings.filter(b=>b.type==='plain_text').map(b=>[b.name,b.text]));
- for(const gate of ['EXCURSION_NEW_RIDER_ENROLLMENT_ENABLED','EXCURSION_MIGRATION_EXECUTE_ENABLED','EXCURSION_MIGRATION_ENABLED','EXCURSION_STANDARD_HOSTED_PAYMENT_ENABLED','EXCURSION_STANDARD_SETTLEMENT_ENABLED','EXCURSION_STANDARD_SETTLEMENT_READY','EXCURSION_NOTIFICATIONS_ENABLED','EXCURSION_NOTIFICATIONS_READY','EXCURSION_GENERAL_REQUEST_ENABLED','EXCURSION_OWNER_REVIEW_READY','EXCURSION_LIVE_PAYMENTS_READY','EXCURSION_LIVE_PAYMENT_ENABLED','EXCURSION_LIVE_REFUNDS_ENABLED','EXCURSION_STANDARD_MIGRATION_ENABLED','EXCURSION_STANDARD_DRIVER_READY','EXCURSION_STANDARD_MANUAL_READY','EXCURSION_STANDARD_FALLBACK_READY','EXCURSION_PRIVATE_DISPATCH_READ_ENABLED'])assert.equal(vars[gate],'false');
+ for(const gate of ['EXCURSION_NEW_RIDER_ENROLLMENT_ENABLED','EXCURSION_MIGRATION_EXECUTE_ENABLED','EXCURSION_MIGRATION_ENABLED','EXCURSION_STANDARD_HOSTED_PAYMENT_ENABLED','EXCURSION_STANDARD_SETTLEMENT_ENABLED','EXCURSION_STANDARD_SETTLEMENT_READY','EXCURSION_NOTIFICATIONS_ENABLED','EXCURSION_NOTIFICATIONS_READY','EXCURSION_GENERAL_REQUEST_ENABLED','EXCURSION_OWNER_REVIEW_READY','EXCURSION_LIVE_PAYMENTS_READY','EXCURSION_LIVE_PAYMENT_ENABLED','EXCURSION_LIVE_REFUNDS_ENABLED','EXCURSION_STANDARD_MIGRATION_ENABLED','EXCURSION_STANDARD_DRIVER_READY','EXCURSION_STANDARD_MANUAL_READY','EXCURSION_STANDARD_FALLBACK_READY','EXCURSION_PRIVATE_DISPATCH_READ_ENABLED','EXCURSION_PRIVATE_DISPATCH_WRITE_ENABLED'])assert.equal(vars[gate],'false');
  assert.equal(vars.EXCURSION_ROUTE_DAILY_CAP,'0');assert.equal(vars.EXCURSION_ROUTE_RIDER_DAILY_CAP,'0');
  assert.equal(meta.bindings.some(b=>b.script_name||b.namespace_id||b.type==='secret_text'),false);
  assert.deepEqual(meta.bindings.filter(b=>b.type==='service').map(b=>({name:b.name,service:b.service})),[{name:'DRIVER_LOCATION',service:'location-reader'}]);
@@ -65,4 +65,15 @@ test('private dispatch named service is isolated and legacy writes remain denied
  const list=await mf.dispatchFetch(origin+'/api/driver/bookings?scope=active');assert.equal(list.status,200);assert.deepEqual(await list.json(),[]);
  assert.equal((await mf.dispatchFetch(origin+'/api/admin/bookings/manual',{method:'POST'})).status,405);
  const candidate=await mf.getWorker('candidate');assert.equal((await candidate.fetch(origin+'/api/driver/bookings?scope=active')).status,404);
+});
+
+test('private write binding is isolated from the public fetch and read entrypoint',async t=>{
+ const service=await readFile(new URL('./private-dispatch-write.mjs',import.meta.url),'utf8');
+ const mf=new Miniflare({workers:[
+ {name:'gateway',modules:true,compatibilityDate:'2025-01-01',script:`export default {fetch(req,env){return env.WRITE.fetch('https://bigred-bookings.bigredtransportation.workers.dev'+new URL(req.url).pathname,{method:req.method,headers:{'Content-Type':'application/json'},body:req.body})}}`,serviceBindings:{WRITE:{name:'candidate',entrypoint:'PrivateDispatchWrites'}}},
+ {name:'candidate',modules:true,compatibilityDate:'2025-01-01',script:service+`\nimport {WorkerEntrypoint} from 'cloudflare:workers';export class PrivateDispatchWrites extends WorkerEntrypoint {fetch(req){const h=async r=>Response.json(await r.json());return createPrivateDispatchWriteHost({origin:'https://trusted.example',isReady:()=>true,manual:h,transition:h,edit:h})(req,{})}}export class PrivateDispatchReads extends WorkerEntrypoint {fetch(){return new Response('read only',{status:405})}}export default {fetch(){return new Response('not found',{status:404})}}`}
+ ]});t.after(()=>mf.dispose());
+ const cmd={action:'transition',expectedRevision:3,commandId:'test-retry',status:'ACCEPTED'};
+ const r=await mf.dispatchFetch(origin+'/api/driver/bookings/ride-1',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(cmd)});assert.equal(r.status,200);assert.deepEqual(await r.json(),{expectedRevision:3,commandId:'test-retry',status:'ACCEPTED'});
+ const candidate=await mf.getWorker('candidate');assert.equal((await candidate.fetch(origin+'/api/driver/bookings/ride-1',{method:'PUT',body:JSON.stringify(cmd)})).status,404);
 });
