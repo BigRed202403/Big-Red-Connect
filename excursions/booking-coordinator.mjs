@@ -1,3 +1,4 @@
+import {manualExcursionActorAuthorized} from './manual-excursion-gate.mjs';
 import {riderPreview} from './rider-request.mjs';
 import {POLICY} from './domain.mjs';
 import {readCoordinatorPaymentHistory} from './coordinator-payment-history.mjs';
@@ -525,9 +526,9 @@ export class BookingCoordinator extends ReservationLock {
   return row?{booking:JSON.parse(row.record),riderId:owner.rider_id}:null;
  }
  // Owner-assisted requests are distinct from rider-authenticated submissions.
- // Staging only until the new owner route, consent and financial gates pass.
+ // Production remains disabled until both explicit owner-create gates and existing prerequisites pass.
  assertManualExcursionActor(actor,id,hash){
-  if(this.env.EXCURSION_ENVIRONMENT==='production'||this.env.EXCURSION_MANUAL_OWNER_ENABLED!=='true'||actor?.role!=='owner'||!nonempty(actor.id)||actor.id.trim()!==actor.id||!/^excursion-manual-[a-f0-9]{64}$/.test(id)||!(/^[a-f0-9]{64}$/.test(hash)))throw Error('Manual excursion unavailable');
+  if(!manualExcursionActorAuthorized(actor,this.env)||!/^excursion-manual-[a-f0-9]{64}$/.test(id)||!(/^[a-f0-9]{64}$/.test(hash)))throw Error('Manual excursion unavailable');
  }
  findManualExcursion(actor,id,hash){
   this.assertManualExcursionActor(actor,id,hash);

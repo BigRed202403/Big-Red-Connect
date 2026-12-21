@@ -31,6 +31,8 @@ import {createExcursionCancellationHost} from './excursion-cancellation-host.mjs
 import {runLiveRefundQueue,createOwnerRefundHost} from './production-refunds.mjs';
 import {runLiveCheckoutMaintenance} from './production-checkout-maintenance.mjs';
 import {createManualStandardBookingHost,createManualStandardBookingService} from './manual-standard-booking.mjs';
+import {createManualExcursionHost,createManualExcursionService} from './manual-excursion-booking.mjs';
+import {manualExcursionCreationEnabled} from './manual-excursion-gate.mjs';
 import {createTrustedManualPosition} from './manual-standard-pricing.mjs';
 import {createDriverPageRelease} from './production-driver-page-release.mjs';
 import {createSecureStandardEditHost,createSecureStandardEditService} from './secure-standard-edit.mjs';
@@ -46,6 +48,7 @@ const generalReady=e=>ownerReviewReady(e)&&e.EXCURSION_STANDARD_DRIVER_READY==='
 const hidden=()=>Response.json({error:'not found'},{status:404,headers:{'Cache-Control':'no-store, private'}});
 const fail=()=>Response.json({error:'service unavailable'},{status:503,headers:{'Cache-Control':'no-store, private'}});
 const ownerEmail=e=>typeof e?.EXCURSION_OWNER_EMAIL==='string'&&/^[^\s@]+@[^\s@]+$/.test(e.EXCURSION_OWNER_EMAIL)?e.EXCURSION_OWNER_EMAIL.toLowerCase():null;
+const ownerManualExcursionReady=e=>manualExcursionCreationEnabled(e)&&generalReady(e)&&manualReady(e);
 function ownerMatches(actor,env){return actor?.role==='owner'&&ownerEmail(env)!==null&&actor.id===ownerEmail(env);}
 function parseSecret(hex){if(typeof hex!=='string'||!/^[a-fA-F0-9]{64}$/.test(hex))throw Error('Private identity key unavailable');return Uint8Array.from(hex.match(/../g),x=>parseInt(x,16))}
 function intConfig(v){if(typeof v!=='string'||!/^\d{1,8}$/.test(v))throw Error('Policy configuration unavailable');return Number(v)}
@@ -83,6 +86,8 @@ export class ProductionBookingCoordinator extends DurableObject{
  #check(){if(!standardReady(this.bindings))throw Error('Standard bookings unavailable')}
  // The clock is read within the production object, not from HTTP bodies.
  editDriverStandard(actor,command){if(!manualReady(this.bindings)||this.bindings.EXCURSION_STANDARD_FALLBACK_READY!=='true'||!ownerMatches(actor,this.bindings))throw Error('Secure edit unavailable');return this.impl.editDriverStandard(actor,command)}
+ findManualExcursion(actor,bookingId,requestHash){if(!ownerManualExcursionReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Manual excursion unavailable');return this.impl.findManualExcursion(actor,bookingId,requestHash)}
+ async createManualExcursion(actor,riderId,requestHash,command,consent){if(!ownerManualExcursionReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Manual excursion unavailable');await this.impl.scheduleProjection();const result=this.impl.createManualExcursion(actor,riderId,requestHash,command,consent);if(result.status==='requested'){try{await this.impl.flushProjection()}catch{}}return result}
  findManualStandard(actor,bookingId,draftHash){if(!manualReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Manual dispatch unavailable');return this.impl.findManualStandard(actor,bookingId,draftHash)}
  createManualStandard(actor,owner,draftHash,booking){if(!manualReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Manual dispatch unavailable');return this.impl.createManualStandard(actor,owner,draftHash,booking)}
  findStandardRequest(...args){this.#check();return this.impl.findStandardRequest(...args)}
@@ -252,6 +257,13 @@ export default {
    if(u.pathname==='/secure-admin/migration'||(req.method==='GET'&&u.pathname==='/secure-admin/migration/'))return createProductionMigrationHost({origin,authenticate,identityReview:(actor,b)=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).precutoverIdentityReview(actor,b),runMapsSmoke:actor=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_MAPS_SMOKE_OBJECT).runMapsSmoke(actor),execute:(actor,b)=>runProductionMigration({env,actor,action:b.action,expected:b,commitBookings:(a,plan)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).importLegacyStandardSnapshot(a,plan),applyIdentityReviews:(a,profileDigest)=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).precutoverIdentityReview(a,{action:'identity_apply',profileDigest})})})(req,env);
    const loadPage=createProductionStaticPageLoader(env);
    if(['/secure-admin/command-center','/secure-admin/driver'].includes(u.pathname))return createDriverPageRelease({origin,loadPage,authenticate})(req,env);
+   if(u.pathname==='/secure-admin/excursions/manual'){
+    if(!ownerManualExcursionReady(env))return hidden();
+    const coordinator=standardBookingCoordinatorBinding(env),venues=reviewedExcursionVenues(env.EXCURSION_REVIEWED_VENUES);
+    const resolvePricing=createProductionExcursionPricing({venues,routeTransport:createPrivateRouteTransport(env.PRIVATE_ROUTING),hq:{lat:35.31810,lng:-97.49453},reserveBudget:({owner,calls})=>coordinator.reserveStandardRouteBudget(owner,calls)});
+    const service=createManualExcursionService({coordinator,resolvePricing,resolveReviewedRider:(actor,phone)=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).resolveManualRider(actor,phone)});
+    return createManualExcursionHost({origin,authenticate,service,isReady:ownerManualExcursionReady})(req,env);
+   }
    if(u.pathname==='/secure-admin/driver/checkout')return createStandardHostedPaymentHost({origin,role:'owner',authenticate,dispatch:(actor,command)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).runStandardHostedPayment(actor,command)})(req,env);
    if(['/secure-admin/driver/payment','/secure-admin/driver/settlement'].includes(u.pathname)){
     if(!standardSettlementEnabled(env))return hidden();

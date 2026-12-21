@@ -94,6 +94,11 @@
       "type": "plain_text",
       "name": "EXCURSION_RIDER_BALANCE_ENABLED",
       "text": "false"
+    },
+    {
+      "type": "plain_text",
+      "name": "EXCURSION_MANUAL_OWNER_ENABLED",
+      "text": "false"
     }
   ],
   "migrations": {

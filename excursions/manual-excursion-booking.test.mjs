@@ -58,3 +58,14 @@ test('owner host is closed when disabled, cross-origin, non-owner or malformed',
  assert.equal((await host(owner)(req({...input,actor:owner}),{})).status,400);
  assert.equal((await host(owner)(req(),{})).status,200);
 });
+
+test('production-ready coordinator still requires explicit complete gates and the configured owner',async t=>{
+ const env={EXCURSION_ENVIRONMENT:'production',EXCURSION_OWNER_EMAIL:owner.id+'@example.test'};
+ for(const name of ['EXCURSION_ADMIN_ENABLED','EXCURSION_SHARED_DISPATCH_READY','EXCURSION_STANDARD_BOOKINGS_READY','EXCURSION_LEGACY_BOOKINGS_FENCED','EXCURSION_TRANSACTIONAL_PROFILE_READY','EXCURSION_LEGACY_PROFILE_FENCED','EXCURSION_GENERAL_REQUEST_ENABLED','EXCURSION_OWNER_REVIEW_READY','EXCURSION_OPERATIONAL_TIMING_ENABLED','EXCURSION_LIVE_PAYMENT_ENABLED','EXCURSION_LIVE_PAYMENTS_READY','EXCURSION_STANDARD_MANUAL_READY','EXCURSION_MANUAL_OWNER_ENABLED','EXCURSION_MANUAL_OWNER_READY'])env[name]='true';
+ const f=fixture(t,{env}),configured={role:'owner',id:env.EXCURSION_OWNER_EMAIL};
+ await assert.rejects(f.service(owner,input),/Manual excursion unavailable/);
+ const paused=fixture(t,{env:{...env,EXCURSION_MANUAL_OWNER_READY:'false'}});
+ await assert.rejects(paused.service(configured,input),/Manual excursion unavailable/);
+ const res=await f.service(configured,input);assert.equal(res.status,'requested');
+ assert.equal(f.count('booking_state'),1);assert.equal(f.count('payment_references'),0);
+});
