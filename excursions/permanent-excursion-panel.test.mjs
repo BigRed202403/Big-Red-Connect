@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mountRiderExcursions,attachExcursionAddressAutocomplete} from './permanent-excursion-panel.mjs';
+import {mountRiderExcursions,mountDriverExcursions,attachExcursionAddressAutocomplete} from './permanent-excursion-panel.mjs';
 class El{
  constructor(tag,doc){this.tag=tag;this.ownerDocument=doc;this.children=[];this.events={};this.attrs={};this.value='';this.textContent='';this.classList={add:()=>{}}}
  append(...children){this.children.push(...children)}
@@ -104,4 +104,13 @@ test('event and optional stop addresses entered once power both routing and the 
  await button(form,'Estimate driving time').fire('click');assert.deepEqual(JSON.parse(calls.at(-1)[1]),{pickup:'Home',dropoff:'Home',stops:['Event address','Dinner address']});
  await button(form,'Calculate estimate').fire('click');const q=JSON.parse(calls.at(-1)[1]);assert.equal(q.draft.itinerary.description,'Night out · Event: Event address · Stop: Dinner address');assert.equal(q.draft.itinerary.dropoff,'Home');
  named(form,'eventAddress').value='Changed address';await form.fire('input',named(form,'eventAddress'));assert.equal(button(form,'Submit request').hidden,true);
+});
+
+test('driver requested card has compact fare, clear approval, and no pre-trip timer or writes', async()=>{
+ const container=new El('div',doc), calls=[];
+ const view={id:'excursion-test',revision:1,status:'requested',pickupMs:Date.now()+86400000,durationMinutes:120,passengers:3,minimum:60,elapsedMs:0,paidCents:0,estimate:{totalCents:12000,balanceCents:12000},itinerary:{description:'Example tour · Event: Example address',pickup:'A',dropoff:'B',venueLabel:'Custom itinerary'}};
+ const dispose=mountDriverExcursions(container,{fetcher:async(path,options)=>{calls.push([path,options?.method]);return Response.json({serverNowMs:Date.now(),bookings:[view],ownerReviewEnabled:true,refundMaintenanceEnabled:true})}});
+ try{await tick();const nodes=all(container),values=nodes.map(x=>x.textContent);
+ assert.ok(values.includes('Example tour'));assert.ok(values.includes('Awaiting approval'));assert.ok(values.includes('$120.00'));assert.ok(values.includes('$60.00'));assert.ok(values.includes('View itinerary'));assert.ok(values.includes('Approve & request deposit'));assert.ok(!values.includes('Elapsed time'));assert.ok(!values.includes('Current fare'));assert.deepEqual(calls,[['/secure-admin/excursions/board',undefined]]);
+ }finally{dispose()}
 });
