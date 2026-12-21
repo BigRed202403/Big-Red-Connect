@@ -6,8 +6,8 @@ function fixture(){
  const db=new DatabaseSync(':memory:');
  const storage={sql:{exec(q,...args){
   const statement=db.prepare(q);
-  if(/^\s*SELECT/i.test(q)){const rows=statement.all(...args);return Object.assign(rows,{toArray:()=>rows})}
-  statement.run(...args);return [];
+  if(/^\s*SELECT/i.test(q)){const rows=statement.all(...args);return {toArray:()=>rows}}
+  statement.run(...args);return {toArray:()=>[]};
  }},transactionSync(fn){db.exec('BEGIN');try{const result=fn();db.exec('COMMIT');return result}catch(e){db.exec('ROLLBACK');throw e}}};
  const c=new BookingCoordinator({storage});
  const seed=(id,method='cash')=>{const b={id,kind:'standard',status:'completed',paymentMethod:method,fareCents:3500,finalFare:{totalCents:3500,surchargeCents:0},paymentStatus:'awaiting_payment',paidCents:0};db.prepare('INSERT INTO booking_state VALUES (?,?,?)').run(id,1,JSON.stringify(b))};

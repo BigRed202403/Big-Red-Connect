@@ -1,3 +1,4 @@
+const rowsOf=cursor=>typeof cursor.toArray==='function'?cursor.toArray():[...cursor];
 // Internal guard for use inside the coordinator's atomic transaction.
 // Existing references must be reconciled, never collected again.
 export function assertUnusedLegacyPaymentReference(sql,reference){
@@ -11,7 +12,7 @@ export function assertUnusedLegacyPaymentReference(sql,reference){
  'SELECT booking_id FROM hosted_checkout_intents WHERE payment_id=?',
  'SELECT booking_id FROM hosted_balance_intents WHERE payment_id=?'
  ];
- for(const query of queries)if([...sql.exec(query,reference)].length)throw Error('Existing payment reference requires reconciliation');
+ for(const query of queries)if(rowsOf(sql.exec(query,reference)).length)throw Error('Existing payment reference requires reconciliation');
 }
 
 // The only exception is a specific already-verified provider intent being
@@ -26,7 +27,7 @@ export function assertCollectiblePaymentReference(sql,reference,provider=null){
   let matched=false;
   for(const table of tables){
    const column=table.startsWith('hosted_')?'payment_id':'reference';
-   const rows=[...sql.exec('SELECT * FROM '+table+' WHERE '+column+'=?',reference)];
+   const rows=rowsOf(sql.exec('SELECT * FROM '+table+' WHERE '+column+'=?',reference));
    for(const row of rows){
     const purpose=table==='charge_intents'?row.purpose:table==='hosted_checkout_intents'?'reservation':table==='hosted_balance_intents'?'balance':null;
     if(table!==provider.table||row.booking_id!==provider.bookingId||purpose!==provider.purpose||row.state!=='verified'||matched)throw Error('Existing payment reference requires reconciliation');
@@ -37,5 +38,5 @@ export function assertCollectiblePaymentReference(sql,reference,provider=null){
  }
  // Shared ledger keys historically encode the tender method. Compare the raw
  // reference independently of that method to prevent cross-channel reuse.
- if([...sql.exec("SELECT booking_id FROM shared_payment_receipts WHERE json_extract(payload,'$.receipt.reference')=?",reference)].length)throw Error('Existing shared payment reference requires reconciliation');
+ if(rowsOf(sql.exec("SELECT booking_id FROM shared_payment_receipts WHERE json_extract(payload,'$.receipt.reference')=?",reference)).length)throw Error('Existing shared payment reference requires reconciliation');
 }

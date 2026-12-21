@@ -1,4 +1,5 @@
 import {previewVerifiedReceipt,summarizeVerifiedPayments} from './shared-payment-balance.mjs';
+const rowsOf=cursor=>typeof cursor.toArray==='function'?cursor.toArray():[...cursor];
 // Internal only. Caller must authenticate, verify tender and resolve authoritative
 // fare terms. Not wired to production until legacy references and refunds reconcile.
 export class SharedPaymentStore {
@@ -9,8 +10,8 @@ export class SharedPaymentStore {
   this.sql.exec('CREATE TABLE IF NOT EXISTS shared_payment_revisions (booking_id TEXT PRIMARY KEY, revision INTEGER NOT NULL)');
  }
  read(bookingId){
-  const revision=[...this.sql.exec('SELECT revision FROM shared_payment_revisions WHERE booking_id=?',bookingId)][0]?.revision??0;
-  const receipts=[...this.sql.exec('SELECT payload FROM shared_payment_receipts WHERE booking_id=? ORDER BY rowid',bookingId)].map(r=>JSON.parse(r.payload).receipt);
+  const revision=rowsOf(this.sql.exec('SELECT revision FROM shared_payment_revisions WHERE booking_id=?',bookingId))[0]?.revision??0;
+  const receipts=rowsOf(this.sql.exec('SELECT payload FROM shared_payment_receipts WHERE booking_id=? ORDER BY rowid',bookingId)).map(r=>JSON.parse(r.payload).receipt);
   return {revision,receipts};
  }
  record({bookingId,commandId,expectedRevision,terms,receipt,actorId,nowMs}){
@@ -19,12 +20,12 @@ export class SharedPaymentStore {
   const normalized={method:receipt.method,reference:receipt.reference,purpose:receipt.purpose,amountCents:receipt.amountCents,verified:true};
   const payload=JSON.stringify({bookingId,commandId,expectedRevision,terms:{fareCents:terms.fareCents,reservationRequiredCents:terms.reservationRequiredCents??0},receipt:normalized,actorId});
   return this.storage.transactionSync(()=>{
-   const prior=[...this.sql.exec('SELECT payload FROM shared_payment_receipts WHERE command_id=?',commandId)][0];
+   const prior=rowsOf(this.sql.exec('SELECT payload FROM shared_payment_receipts WHERE command_id=?',commandId))[0];
    const state=this.read(bookingId);
    if(prior){if(JSON.parse(prior.payload).command!==payload)throw Error('Command conflict');return {revision:state.revision,summary:summarizeVerifiedPayments({...terms,receipts:state.receipts}),replayed:true}}
    if(state.revision!==expectedRevision)throw Error('Revision conflict');
    const reference=JSON.stringify([normalized.method,normalized.reference]);
-   if([...this.sql.exec("SELECT reference FROM shared_payment_receipts WHERE json_extract(payload,'$.receipt.reference')=?",normalized.reference)].length)throw Error('Receipt already recorded');
+   if(rowsOf(this.sql.exec("SELECT reference FROM shared_payment_receipts WHERE json_extract(payload,'$.receipt.reference')=?",normalized.reference)).length)throw Error('Receipt already recorded');
    this.legacyGuard(normalized.reference);
    const summary=previewVerifiedReceipt({...terms,receipts:state.receipts},normalized);
    const revision=state.revision+1;if(!Number.isSafeInteger(revision))throw Error('Revision overflow');
