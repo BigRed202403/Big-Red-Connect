@@ -336,3 +336,7 @@ Admin mounted same protected excursion component above separate standard ride co
 
 ### Cross-page UI acceptance — owner direction 2026-12-21
 - Preserve existing black/red visual system, navigation, page structure and mobile-first layout. Extend existing components, not parallel payment dashboards. Admin and Command Center share payment controls and status terminology; Rider Hub presents the same verified financial totals without owner-only controls. Standard and excursion manual forms share common fields, with conditional excursion details. Use consistent labels Reservation payment, Remaining balance, Tip, Paid in full; operational and payment states remain separate. Verify narrow iPhone layout, touch targets, no horizontal overflow, and existing ride flow regression before activation. No redesign authorized.
+
+
+### Phase 1 checkpoint — 2026-12-21
+Owner-approved PRODUCTION-IMPLEMENTATION-PLAN.md (3484fc7) governs remaining scope. Shared store 4a88cd8 and tests 53ccfaa verified by workflow 50839154637 (566/566). Reconciliation 23c20c6 and tests 804309c verified by workflow 50840440473 (555 unit + 15 runtime, 570/570). All modules remain isolated. Next batch: authoritative legacy SQL adapter, cross-ledger reference claims, atomic booking and receipt updates, verified refund persistence, cancellation collectibility and financial projections; test against existing coordinator before activation. No production changes or charges. Phase 1 not yet complete.
