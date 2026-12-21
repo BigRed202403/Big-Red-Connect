@@ -427,3 +427,5 @@ Manual console integration commit 3c99d00 CI 50913667442 succeeded. Shared ledge
 
 ### Shared owner payment route
 Owner-only canonical coordinator route connects existing shared manual receipts, standard reservation terms, hosted Square checkout, inspection, recovery, closure, and confirmed/verified refunds. Explicit same-origin body and role checks, bounded input, existing durable idempotency and revision checks. Local route tests 2/2. Not enabled or deployed; permanent payment controls, rider/finance projections, refund initiation and final production acceptance remain.
+
+CI 50914160755 had one failure caused only by changed owner-tender rejection text. Preserved the existing error contract; retested shared payment and owner route (17/17). Await consolidated CI at the latest commit.

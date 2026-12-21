@@ -403,7 +403,7 @@ export class BookingCoordinator extends ReservationLock {
  }
  recordSharedBalance({bookingId,commandId,expectedRevision,method,reference,amountCents,actor},now){
   if(!sharedLedgerEnabled(this.env))throw Error('Shared payment writer disabled');
-  if(!sharedLedgerOwnerAuthorized(this.env,actor))throw Error('Authenticated owner required');
+  if(!sharedLedgerOwnerAuthorized(this.env,actor))throw Error('Authenticated owner tender required');
   if(actor?.role!=='owner'||!nonempty(actor.id)||!nonempty(bookingId)||!nonempty(commandId)||!whole(expectedRevision)||!whole(now)||!whole(amountCents)||amountCents===0||!['cash','venmo','cash_app'].includes(method)||!nonempty(reference))throw Error('Authenticated owner tender required');
   const payload=JSON.stringify({type:'shared-balance',bookingId,commandId,expectedRevision,method,reference,amountCents,actorId:actor.id});
   return this.storage.transactionSync(()=>{
