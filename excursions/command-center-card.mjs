@@ -1,5 +1,6 @@
 // Isolated Command Center card. No network calls or automatic audio activation.
 // Host supplies authenticated view, explicit command handler, and user-armed tone callback.
+import {POLICY} from './domain.mjs';
 const money=c=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(c/100);
 const clock=ms=>{const n=Math.max(0,Math.floor(ms/1000));return [Math.floor(n/3600),Math.floor(n/60)%60,n%60].map(x=>String(x).padStart(2,'0')).join(':')};
 export function excursionCardModel(view,nowMs,{operationalTiming=false}={}){
@@ -25,14 +26,19 @@ export function createHoldAlertTracker(){
   seen.set(key,stage);return stage;
  };
 }
-export function renderExcursionCard(container,view,{nowMs=Date.now(),onCommand,enabledActions=[],operationalTiming=false,hideDisabledActions=false}={}){
+export function renderExcursionCard(container,view,{nowMs=Date.now(),onCommand,enabledActions=[],operationalTiming=false,hideDisabledActions=false,compact=false}={}){
  const model=excursionCardModel(view,nowMs,{operationalTiming}),doc=container.ownerDocument;
  const section=doc.createElement('section');section.className='brc-excursion-card';
- const heading=doc.createElement('h3');heading.textContent=model.title;section.append(heading);
- const status=doc.createElement('p');status.textContent=model.status.replaceAll('_',' ');section.append(status);
+ const heading=doc.createElement('h3');heading.textContent=compact?(view.itinerary.description.split(' · Event: ')[0].split(' · Stop ')[0]||model.title):model.title;section.append(heading);
+ const status=doc.createElement('p');status.textContent=compact?({requested:'Awaiting approval',awaiting_payment:'Awaiting deposit',confirmed:'Confirmed',active:'In progress',awaiting_balance:'Balance due'}[model.status]||model.status.replaceAll('_',' ')):model.status.replaceAll('_',' ');status.className='brc-excursion-state';section.append(status);
  const dl=doc.createElement('dl');
- for(const [label,value] of [['Elapsed time',model.elapsed],['Time remaining',model.remaining],['Estimated fare',model.estimated],['Reservation payment',model.paid],['Current fare',model.current],['Remaining balance',model.balance]]){
-  const dt=doc.createElement('dt'),dd=doc.createElement('dd');dt.textContent=label;dd.textContent=value;dl.append(dt,dd);
+ const rows=compact&&model.status==='requested'?[['Estimated fare',model.estimated],['Deposit due',money(Math.max(0,POLICY.reservationCents-view.paidCents))],['After deposit',money(Math.max(0,view.estimate.totalCents-POLICY.reservationCents))]]:
+ compact&&model.status==='awaiting_payment'?[['Hold remaining',model.remaining],['Estimated fare',model.estimated],['Deposit due',money(Math.max(0,POLICY.reservationCents-view.paidCents))]]:
+ compact&&model.status==='confirmed'?[['Estimated fare',model.estimated],['Deposit paid',model.paid],['Remaining balance',model.balance]]:
+ [...(!compact||model.status==='active'?[['Elapsed time',model.elapsed],['Time remaining',model.remaining]]:[]),['Estimated fare',model.estimated],['Reservation payment',model.paid],['Current fare',model.current],['Remaining balance',model.balance]];
+ for(const [label,value] of rows){
+  const dt=doc.createElement('dt'),dd=doc.createElement('dd');dt.textContent=label;dd.textContent=value;
+  if(compact){const field=doc.createElement('div');field.append(dt,dd);dl.append(field)}else dl.append(dt,dd);
  }
  section.append(dl);
  const labels={arrive:'Driver arrived',no_show:'Record no-show',approve:'Approve request',confirm:'Verify payment',start:'Start excursion',extend:'Extend excursion',finish:'End excursion',settle:'Verify balance',cancel:'Cancel reservation'};
