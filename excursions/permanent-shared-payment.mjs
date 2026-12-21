@@ -1,0 +1,78 @@
+import {safeHostedCheckoutLink} from './square-hosted-checkout.mjs';
+const money=c=>Number.isSafeInteger(c)?'$'+(c/100).toFixed(2):'—';
+const cents=s=>/^\d+(?:\.\d{1,2})?$/.test(s??'')?Math.round(Number(s)*100):null;
+// Existing review actions open this single owner-only payment panel, not a new page.
+export async function openSharedDriverPayment(bookingId,{doc=document,fetcher=fetch,notify=globalThis.alert,onLegacyRecovery}={}){
+ const call=async b=>{
+  const r=await fetcher('/secure-admin/driver/shared-payment',{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify({bookingId,...b})});
+  if(!r.ok)throw Error('Payment requires review');return r.json();
+ };
+ const el=(tag,t)=>{const n=doc.createElement(tag);if(t!==undefined)n.textContent=t;return n};
+ const dialog=el('dialog'),content=el('div'),heading=el('h2','Review payment'),close=el('button','Close'),status=el('p');
+ dialog.style.cssText='background:#181818;color:#fff;border:1px solid #777;border-radius:8px;width:min(90vw,420px);max-height:85vh;overflow:auto;padding:16px';
+ close.type='button';close.addEventListener('click',()=>dialog.close());dialog.append(heading,status,content,close);doc.body.append(dialog);dialog.addEventListener('close',()=>dialog.remove(),{once:true});dialog.showModal();
+ let busy=false,pending=null;
+ function button(label,fn){const b=el('button',label);b.type='button';b.className='btn';b.addEventListener('click',fn);return b}
+ function field(label,node){const l=el('label',label+' ');l.style.display='block';l.append(node);return l}
+ function draw(data){
+  const v=data?.payment,a=data?.checkout;if(v?.bookingId!==bookingId||!Number.isSafeInteger(v.revision))throw Error();
+  if(data.legacyRecoveryRequired&&typeof onLegacyRecovery==='function'){dialog.close();Promise.resolve(onLegacyRecovery()).catch(()=>notify?.('Existing payment requires review.'));return}
+  content.replaceChildren();
+  for(const [label,n] of [['Received',v.receivedCents],['Reservation remaining',v.reservationDueCents],['Balance remaining',v.balanceDueCents],['Tips',v.tipCents],['Refund due',v.refundDueCents]])content.append(el('p',label+': '+money(n)));
+  status.textContent=v.reviewRequired?'Payment requires review. Do not collect twice.':'Payment status: '+v.status.replaceAll('_',' ');
+  const execute=async cmd=>{
+   if(busy)return;busy=true;pending=cmd;for(const b of content.querySelectorAll('button'))b.disabled=true;close.disabled=true;
+   try{const result=await call(cmd);pending=null;draw(result)}
+   catch{status.textContent='Action unconfirmed. Retry the same command or close and review payment history.';content.replaceChildren(button('Retry same command',()=>execute(pending)),button('Read payment status',refresh))}
+   finally{busy=false;close.disabled=false}
+  };
+  const rev={expectedRevision:v.revision};
+  const cmd=()=>({...rev,commandId:crypto.randomUUID()});
+  if(a){
+   if(a.state==='created'&&safeHostedCheckoutLink(a.url,'production')){const link=el('a','Open existing Square checkout');link.href=a.url;link.target='_blank';link.rel='noopener noreferrer';content.append(link)}
+   if(['created','closing'].includes(a.state))content.append(button('Verify Square payment',()=>execute({action:'square_inspect',attemptId:a.attemptId})));
+   if(a.state==='submitted')content.append(button('Recover existing checkout',()=>execute({action:'square_recover',attemptId:a.attemptId})));
+   if(['prepared','created','closing'].includes(a.state))content.append(button('Close unused checkout',()=>{if(globalThis.confirm('Close this checkout only if the rider no longer needs it?'))execute({action:'square_close',attemptId:a.attemptId})}));
+  }
+  if(!a&&!v.reviewRequired){
+   if(v.rideKind==='standard'&&v.rideStatus==='confirmed'&&v.receivedCents===0){
+    const reservation=el('input');reservation.type='number';reservation.min='0';reservation.step='.01';
+    content.append(field('Reservation amount ($)',reservation),button('Set reservation amount',()=>{const n=cents(reservation.value);if(n!==null&&globalThis.confirm('Set reservation to '+money(n)+'?'))execute({action:'reservation_terms',...cmd(),reservationRequiredCents:n})}));
+   }
+   if(['completed','awaiting_balance'].includes(v.rideStatus)){
+    const tip=el('input');tip.type='number';tip.min='.01';tip.step='.01';
+    const method=el('select');for(const [key,label] of [['cash','Cash'],['venmo','Venmo'],['cash_app','Cash App']]){const o=el('option',label);o.value=key;method.append(o)}
+    const reference=el('input');reference.placeholder='Transfer reference (digital tips)';
+    content.append(field('Tip received ($)',tip),method,reference,button('Record received tip',()=>{const amountCents=cents(tip.value),ref=method.value==='cash'?'cash-'+crypto.randomUUID():reference.value.trim();if(amountCents>0&&ref&&globalThis.confirm('Confirm this tip was actually received?'))execute({action:'manual',...cmd(),purpose:'tip',method:method.value,reference:ref,amountCents,confirmedReceived:true,alternateApproved:false,establishedCustomer:false,goodPaymentStanding:false})}));
+   }
+   const due=v.reservationDueCents||v.balanceDueCents,purpose=v.reservationDueCents?'reservation':'balance';
+   if(due>0){
+    const value=el('input');value.type='number';value.min='.01';value.max=String(due/100);value.step='.01';value.value=(due/100).toFixed(2);
+    content.append(field('Amount to collect ($)',value),button('Create Square checkout',()=>{const n=cents(value.value);if(n>0&&n<=due)execute({action:'square_begin',...rev,attemptId:crypto.randomUUID(),purpose,amountCents:n})}));
+    const method=el('select');for(const [key,label] of [['cash','Cash'],['venmo','Venmo'],['cash_app','Cash App']]){const o=el('option',label);o.value=key;method.append(o)}
+    const reference=el('input');reference.placeholder='Transfer reference (digital payments)';
+    content.append(field('Money already received via',method),reference,button('Record received payment',()=>{
+     const n=cents(value.value),ref=method.value==='cash'?'cash-'+crypto.randomUUID():reference.value.trim();
+     if(!(n>0&&n<=due&&ref)||!globalThis.confirm('Confirm '+money(n)+' has already been received, not merely promised?'))return;
+     const alternate=purpose==='reservation'&&method.value!=='cash';
+     if(alternate&&!globalThis.confirm('Confirm established customer, good payment standing and approved alternate tender?'))return;
+     execute({action:'manual',...cmd(),purpose,method:method.value,reference:ref,amountCents:n,confirmedReceived:true,alternateApproved:alternate,establishedCustomer:alternate,goodPaymentStanding:alternate});
+    }));
+   }
+  }
+  if(v.refundDueCents>0&&Array.isArray(v.receipts)){
+   const receipts=v.receipts.filter(r=>r.purpose==='reservation'&&r.amountCents>r.refundedCents);
+   for(const r of receipts){
+    const amount=el('input');amount.type='number';amount.step='.01';amount.value=(Math.min(v.refundDueCents,r.amountCents-r.refundedCents)/100).toFixed(2);
+    const reference=el('input');reference.placeholder=r.method==='square'?'Completed Square refund ID':'Returned payment reference';
+    content.append(el('p','Refund original '+r.method+' receipt'),field('Refund amount ($)',amount),reference,button(r.method==='square'?'Verify completed Square refund':'Record returned payment',()=>{
+     const n=cents(amount.value),ref=reference.value.trim();if(!(n>0&&n<=v.refundDueCents&&n<=r.amountCents-r.refundedCents&&ref))return;
+     if(r.method!=='square'&&!globalThis.confirm('Confirm this amount was actually returned to the customer?'))return;
+     execute({action:r.method==='square'?'square_refund_verify':'manual_refund',...cmd(),paymentReference:r.reference,reference:ref,amountCents:n,...(r.method==='square'?{}:{confirmedReturned:true})});
+    }));
+   }
+  }
+ }
+ async function refresh(){if(busy)return;busy=true;try{draw(await call({action:'read'}))}catch{status.textContent='Payment status unavailable.';content.replaceChildren(button('Refresh',refresh));notify?.('Payment review unavailable. No payment initiated.')}finally{busy=false}}
+ await refresh();
+}

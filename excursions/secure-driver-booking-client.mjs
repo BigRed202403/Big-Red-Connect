@@ -70,7 +70,8 @@ export function chooseAcceptanceTender(booking,status,ask=globalThis.prompt){
  if(!method)throw Error('Payment method required; ride not accepted');
  return method;
 }
-export async function reviewDriverSettlement(client,id,{confirm=globalThis.confirm,notify=globalThis.alert}={}){
+export async function reviewDriverSettlement(client,id,{confirm=globalThis.confirm,notify=globalThis.alert,legacyOnly=false}={}){
+ if(!legacyOnly&&globalThis.__brcSharedPaymentRelease===true){const {openSharedDriverPayment}=await import('./permanent-shared-payment.mjs');return openSharedDriverPayment(id,{notify,onLegacyRecovery:()=>reviewDriverSettlement(client,id,{confirm,notify,legacyOnly:true})})}
  const v=await client.payment(id);
  if(v.status==='paid'){notify('Payment already recorded.');return}
  if(v.paymentMethod==='square'&&['balance_due','review_required'].includes(v.status)){
@@ -90,3 +91,4 @@ export async function reviewDriverSettlement(client,id,{confirm=globalThis.confi
  if(!label||!confirm('Confirm you actually received '+amount+' via '+label+' for this ride.'))return;
  await client.settle(id,v,true);notify('Payment recorded.');
 }
+

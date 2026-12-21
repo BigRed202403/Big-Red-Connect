@@ -48,7 +48,7 @@ export async function runProductionSharedPayment({env,coordinator:c,actor,b,cloc
   const payment=c.storage.transactionSync(()=>sharedPaymentView(c.sql,bookingId,clock(),{owner:true,force:true}));
   if(!payment)throw Error('Booking unavailable');
   const active=c.sql.exec("SELECT attempt_id,state,checkout FROM shared_square_checkouts WHERE booking_id=? AND state IN ('prepared','submitted','created','closing','late') LIMIT 1",bookingId).toArray()[0];
-  return {payment,checkout:active?{attemptId:active.attempt_id,state:active.state,...(active.state==='created'&&active.checkout?{url:JSON.parse(active.checkout).url}:{})}:null};
+  return {payment,legacyRecoveryRequired:!active&&payment.issues.includes('provider_requires_reconciliation'),checkout:active?{attemptId:active.attempt_id,state:active.state,...(active.state==='created'&&active.checkout?{url:JSON.parse(active.checkout).url}:{})}:null};
  };
  if(b.action==='read')return view();
  // Every write is subject to the coordinator's existing durable claim, revision,

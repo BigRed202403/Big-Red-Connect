@@ -1,3 +1,4 @@
+import {sharedLedgerOwnerAuthorized} from './shared-payment-production-gate.mjs';
 import {manualExcursionActorAuthorized} from './manual-excursion-gate.mjs';
 import {reviewedExcursionVenues} from './production-excursion-pricing.mjs';
 // Protected Command Center release. Never attach this route until the manual
@@ -18,6 +19,11 @@ export function createDriverPageRelease({origin,loadPage,authenticate}={}){
    const html=await res.text(),head=/<head(?:\s[^>]*)?>/i.exec(html);
    if(!head||!html.includes('window.__brcSecureDriverRelease===true')||html.includes('window.__brcSecureDriverRelease = true;'))throw Error('Verified Command Center source required');
    const marker='<script>window.__brcSecureDriverRelease = true;</script>';let next=html.slice(0,head.index+head[0].length)+marker+html.slice(head.index+head[0].length);
+   if(sharedLedgerOwnerAuthorized(env,actor)){
+    next=next.replace(marker,marker+'<script>window.__brcSharedPaymentRelease = true;</script>');
+    next=next.replace('secureDriverRelease&&b.status==="COMPLETED"?`<button type="button" class="chip" data-action="reviewPayment"','secureDriverRelease&&["ACCEPTED","ENROUTE","ARRIVED","PICKED_UP","COMPLETED","CANCELLED"].includes(b.status)?`<button type="button" class="chip" data-action="reviewPayment"');
+    next=next.replace("secureDriverRelease&&b.status==='COMPLETED'?`<button type=\"button\" class=\"btn small\" data-ride-payment", "secureDriverRelease&&['ACCEPTED','ENROUTE','ARRIVED','PICKED_UP','COMPLETED','CANCELLED'].includes(b.status)?`<button type=\"button\" class=\"btn small\" data-ride-payment");
+   }
    // Mount the already tested manual excursion client only on enabled, protected owner pages.
    if(manualExcursionActorAuthorized(actor,env)&&/<\/body>/i.test(next)){
     try{
@@ -32,5 +38,6 @@ export function createDriverPageRelease({origin,loadPage,authenticate}={}){
   }catch{return new Response('Secure dispatch unavailable. Do not use a legacy write route.',{status:503,headers:{'Cache-Control':'no-store, private'}})}
  };
 }
+
 
 

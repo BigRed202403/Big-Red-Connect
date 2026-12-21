@@ -194,6 +194,9 @@ export function mountDriverExcursions(container,{fetcher=fetch}={}){
      }
      review.addEventListener('submit',e=>{e.preventDefault();if(review.reportValidity())send('approve')});decline.addEventListener('click',()=>send('decline'));card.append(review);
     }
+    if(globalThis.__brcSharedPaymentRelease===true&&view.status!=='requested'){
+     const payment=doc.createElement('button');payment.type='button';payment.textContent='Review payment';payment.addEventListener('click',async()=>{try{const {openSharedDriverPayment}=await import('./permanent-shared-payment.mjs');await openSharedDriverPayment(view.id,{doc,fetcher})}catch{payment.textContent='Payment unavailable; refresh'}});card.append(payment);
+    }
     nodes.push(card)
    }
    if(board.refundMaintenanceEnabled===true){
@@ -265,4 +268,5 @@ export function mountRiderExcursions(container,{fetcher=fetch,allowRequest=false
  }
  refresh();return ()=>{disposed=true;container.hidden=true};
 }
+
 
