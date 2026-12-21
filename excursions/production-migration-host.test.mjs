@@ -89,3 +89,11 @@ test('promotion follows verified profile seeds and booking import; returns revie
  const res=await f.run('execute',{}, {applyIdentityReviews:async(a,digest)=>{assert.equal(a.id,owner.id);assert.equal(digest,f.env.EXCURSION_MIGRATION_PROFILE_DIGEST);assert.equal(f.stored.size,1);assert.equal(f.calls(),1);applied++;return {status:'identity_applied',approved:1,pending:0}}});
  assert.equal(applied,1);assert.equal(res.status,'migrated');assert.equal(res.reviewedIdentities,1);assert.equal(res.pendingIdentities,0);
 });
+
+test('transfer controls require current fence evidence and remain unavailable with payment or notification enabled',async()=>{
+ const f=await fixture(),path=origin+'/secure-admin/migration',env={...f.env,EXCURSION_MIGRATION_DRAINED_MS:String(Date.now()-180000)};let calls=0;
+ const host=createProductionMigrationHost({origin,authenticate:async()=>owner,execute:async()=>{calls++;return {status:'migrated'}}});
+ const post=()=>new Request(path,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({action:'execute',profileDigest:env.EXCURSION_MIGRATION_PROFILE_DIGEST,bookingDigest:env.EXCURSION_MIGRATION_BOOKING_DIGEST})});
+ for(const patch of [{EXCURSION_LEGACY_BOOKINGS_FENCED:'false'},{EXCURSION_MIGRATION_DRAINED_MS:String(Date.now())},{EXCURSION_LIVE_PAYMENT_ENABLED:'true'},{EXCURSION_NOTIFICATIONS_ENABLED:'true'}]){const e={...env,...patch};assert.doesNotMatch(await (await host(new Request(path),e)).text(),/Import verified snapshot/);assert.equal((await host(post(),e)).status,404)}
+ assert.equal(calls,0);const html=await (await host(new Request(path),env)).text();assert.match(html,/Import verified snapshot/);assert.match(html,/id="transfer" type="button" disabled/);assert.doesNotThrow(()=>new Function(html.match(/<script nonce="[^"]+">([\s\S]*)<\/script>/)[1]));assert.equal((await host(post(),env)).status,200);assert.equal(calls,1);
+});

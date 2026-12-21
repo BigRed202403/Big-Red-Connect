@@ -15,6 +15,10 @@ function evidence(env,now){
  if(env.EXCURSION_LEGACY_BOOKINGS_FENCED!=='true'||env.EXCURSION_LEGACY_PROFILE_FENCED!=='true'||!Number.isSafeInteger(t)||t<1||now-t<120000||now-t>86400000||!digest(env.EXCURSION_MIGRATION_BOOKING_DIGEST)||!digest(env.EXCURSION_MIGRATION_PROFILE_DIGEST)||!env.EXCURSION_MIGRATION_FENCE_REFERENCE)throw Error('Verified fence and drain required');
  return {legacyIngressBlocked:true,directIngressBlocked:true,allLegacyWritersStopped:true,outstandingWritesDrained:true,sourceSnapshotVerified:true,sourceDigest:env.EXCURSION_MIGRATION_BOOKING_DIGEST};
 }
+function transferEnabled(env,now=Date.now()){
+ if(!migrationEnabled(env)||env.EXCURSION_MIGRATION_EXECUTE_ENABLED!=='true'||env.EXCURSION_LIVE_PAYMENT_ENABLED==='true'||env.EXCURSION_NOTIFICATIONS_ENABLED==='true')return false;
+ try{evidence(env,now);return true}catch{return false}
+}
 export async function runProductionMigration({env,actor,action,expected,now=Date.now,readProfiles=()=>readPrivateProfileSnapshot(env.LEGACY_PROFILE_SOURCE,{bulk:true}),readBookings=()=>readPrivateStandardBookingSnapshot(env.LEGACY_BOOKINGS_SOURCE,{bulk:true}),commitBookings,applyIdentityReviews}={}){
  if(!migrationEnabled(env)||!owner(actor,env)||!['preview','rehearse','execute'].includes(action)||(action==='execute'&&env.EXCURSION_MIGRATION_EXECUTE_ENABLED!=='true'))return {status:'unavailable'};
  try{
@@ -55,7 +59,7 @@ export function createProductionMigrationHost({origin,authenticate,execute,check
   if(!['GET','POST'].includes(req.method))return json({error:'method not allowed'},405);
   if(req.method==='POST'&&req.headers.get('Origin')!==origin)return json({error:'forbidden'},403);
   const actor=await authenticate(req,env);if(!owner(actor,env))return json({error:'unauthorized'},401);
-  if(req.method==='GET')return migrationPreviewPage({mapsSmokeEnabled:mapsSmokeEnabled(env),identityReviewEnabled:typeof identityReview==='function'&&env.EXCURSION_MIGRATION_EXECUTE_ENABLED!=='true'});
+  if(req.method==='GET')return migrationPreviewPage({transferEnabled:transferEnabled(env),mapsSmokeEnabled:mapsSmokeEnabled(env),identityReviewEnabled:typeof identityReview==='function'&&env.EXCURSION_MIGRATION_EXECUTE_ENABLED!=='true'});
   let b;try{
    if(req.headers.get('Content-Type')?.split(';')[0].trim()!=='application/json'||!req.body)throw Error();
    const reader=req.body.getReader(),d=new TextDecoder('utf-8',{fatal:true});let n=0,s='';
@@ -71,7 +75,7 @@ export function createProductionMigrationHost({origin,authenticate,execute,check
   }
   if(b.action==='maps_smoke'){if(!mapsSmokeEnabled(env)||typeof runMapsSmoke!=='function')return json({error:'not found'},404);return json(await runMapsSmoke(actor),200);}
   if(b.action==='connections'){const result=await checkConnections(env);return json(result,result.status==='unavailable'?404:200);}
-  if(b.action==='execute'&&env.EXCURSION_MIGRATION_EXECUTE_ENABLED!=='true')return json({error:'not found'},404);
+  if(b.action==='execute'&&!transferEnabled(env))return json({error:'not found'},404);
   const result=await execute(actor,b);return json(result,result.status==='unavailable'?404:result.status==='review_required'?409:200);
  };
 }
