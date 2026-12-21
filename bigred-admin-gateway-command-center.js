@@ -175,7 +175,14 @@ export default {
     if (request.headers.get('Content-Type')) headers.set('Content-Type', request.headers.get('Content-Type'));
     headers.set(['status', 'location'].includes(service) ? 'X-Auth-Token' : 'X-Admin-Secret', env.LEGACY_GATEWAY_SECRET);
     try {
-      const upstream = await fetch(target, { method: request.method, headers, body: ['POST','PUT'].includes(request.method) ? request.body : undefined, redirect: 'manual' });
+      // Booking reads must use the private service; never fall back to fenced legacy HTTP.
+      const options = { method: request.method, headers, body: ['POST','PUT'].includes(request.method) ? request.body : undefined, redirect: 'manual' };
+      if (service === 'bookings' && request.method === 'GET' && !env.DISPATCH_BOOKINGS) {
+        return Response.json({ error: 'Secure dispatch reads unavailable' }, { status: 503, headers: { 'Cache-Control': 'no-store' } });
+      }
+      const upstream = service === 'bookings' && request.method === 'GET'
+        ? await env.DISPATCH_BOOKINGS.fetch(target, options)
+        : await fetch(target, options);
       const responseHeaders = new Headers({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
       if (upstream.headers.get('Content-Type')) responseHeaders.set('Content-Type', upstream.headers.get('Content-Type'));
       return new Response(upstream.body, { status: upstream.status, headers: responseHeaders });
