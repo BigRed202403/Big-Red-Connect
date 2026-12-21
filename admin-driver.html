@@ -496,6 +496,9 @@ body.mode-admin .driver-only{display:none;}
   <div>
     <section>
       <h2>Driver Dispatch Board</h2>
+      <div id="brc-excursion-driver" hidden></div>
+      <script type="module">if(window.__brcSecureDriverRelease===true){import('/excursions/permanent-excursion-panel.mjs').then(m=>m.mountDriverExcursions(document.getElementById('brc-excursion-driver')));}</script>
+      <h3>Standard rides</h3>
       <details class="preview-box" style="margin-bottom:12px;">
         <summary style="cursor:pointer;font-weight:700;">Added-stop policy — $5 / up to 10 minutes</summary>
         <p>Added stops are $5 each and are intended for brief stops of up to 10 minutes. The fare includes the complete pickup → stops → final dropoff route.</p>
