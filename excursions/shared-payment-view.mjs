@@ -1,0 +1,19 @@
+import {readCoordinatorPaymentHistory} from './coordinator-payment-history.mjs';
+// An authoritative per-booking snapshot, not a payout report. Only the owner
+// variant includes raw receipt references needed to identify a refund.
+export function sharedPaymentView(sql,id,now,{owner=false}={}){
+ const row=sql.exec('SELECT record FROM booking_state WHERE id=?',id).toArray()[0];if(!row)return null;
+ const b=JSON.parse(row.record);
+ if(!b.sharedPaymentVersion&&b.reservationRequiredCents===undefined&&!sql.exec('SELECT attempt_id FROM shared_square_checkouts WHERE booking_id=? LIMIT 1',id).toArray().length)return null;
+ const h=readCoordinatorPaymentHistory(sql,id,now);if(!h?.tracked)return null;
+ const s=h.summary,standard=b.kind==='standard';
+ const receipts=[...h.legacyReceipts,...h.receipts],methods=[...new Set(receipts.filter(r=>r.purpose!=='tip').map(r=>r.method))];
+ const refundDueCents=b.refundDueCents??0;
+ const status=h.reviewRequired?'review_required':h.terminal?(b.refundStatus==='completed'?'refunded':b.status):h.reservationOpen&&s.reservationOutstandingCents>0?'reservation_due':h.balanceOpen&&s.balanceCents>0?'balance_due':b.status==='completed'&&s.balanceCents===0?'paid':s.farePaidCents>0?'deposit_received':'not_due';
+ const finalFareCents=b.finalFare?.totalCents??null;
+ const reservationDueCents=h.reservationOpen&&!h.reviewRequired&&!h.terminal?Math.min(s.reservationOutstandingCents,s.balanceCents):0;
+ const balanceDueCents=h.balanceOpen&&!h.reviewRequired&&!h.terminal?s.balanceCents:0;
+ const base={bookingId:id,revision:h.revision,rideKind:standard?'standard':'excursion',status,paymentMethod:methods.length>1?'mixed':methods[0]??null,finalFareCents,receivedCents:s.farePaidCents,refundedCents:s.refundedCents,reservationPaidCents:s.reservationPaidCents,reservationDueCents,balanceDueCents,refundDueCents,tipCents:s.tipCents,receiptAvailable:!h.reviewRequired&&!h.terminal&&status==='paid'&&finalFareCents!==null&&s.farePaidCents===finalFareCents&&s.refundedCents===0};
+ if(!owner)return base;
+ return {...base,rideStatus:b.status,reviewRequired:h.reviewRequired,issues:h.issues,recordedReceiptsCents:s.grossCollectedCents-s.tipCents,recordedRefundsCents:s.refundedCents,recordedOutstandingCents:balanceDueCents,collectibleCents:h.collectibleCents,unappliedSquareCents:h.unappliedSquareCents,receipts:receipts.map(({reference,method,purpose,amountCents})=>({reference,method,purpose,amountCents,refundedCents:h.refunds.filter(r=>r.paymentReference===reference).reduce((n,r)=>n+r.amountCents,0)}))};
+}

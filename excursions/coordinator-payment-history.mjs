@@ -30,7 +30,7 @@ export function readCoordinatorPaymentHistory(sql,bookingId,now,consumingAttempt
  }
  const legacyReceipts=[],refunds=[],issues=new Set();
  const sharedCheckouts=rows(sql,'SELECT * FROM shared_square_checkouts WHERE booking_id=?',bookingId);
- for(const p of sharedCheckouts)if(!['applied','refunded_late'].includes(p.state)&&p.attempt_id!==consumingAttempt)issues.add(p.state==='late'?'late_square_receipt_requires_review':'shared_square_checkout_requires_reconciliation');
+ for(const p of sharedCheckouts)if(!['applied','refunded_late','closed'].includes(p.state)&&p.attempt_id!==consumingAttempt)issues.add(p.state==='late'?'late_square_receipt_requires_review':'shared_square_checkout_requires_reconciliation');
  const disposition=first(sql,'SELECT * FROM reservation_payment_dispositions WHERE booking_id=?',bookingId);
  const settlement=first(sql,'SELECT * FROM '+(standard?'standard_payment_settlements':'excursion_balance_settlements')+' WHERE booking_id=?',bookingId);
  const queue=first(sql,'SELECT * FROM refund_queue WHERE booking_id=?',bookingId);

@@ -1,3 +1,4 @@
+import {sharedPaymentView} from './shared-payment-view.mjs';
 import {SharedSquareCheckout} from './shared-square-checkout.mjs';
 import {createSquareHostedCheckout} from './square-hosted-checkout.mjs';
 import {manualExcursionActorAuthorized} from './manual-excursion-gate.mjs';
@@ -134,7 +135,7 @@ export class BookingCoordinator extends ReservationLock {
    try{
     const {id,actor}=await request.json();
     if(!this.readOwnedContext(id,actor))return Response.json({error:'not found'},{status:404,headers:{'Cache-Control':'no-store'}});
-    const view=readRiderPayment(this.sql,id);
+    const view=this.readSharedRiderPayment(id,actor,Date.now())??readRiderPayment(this.sql,id);
     return Response.json(view??{error:'not found'},{status:view?200:404,headers:{'Cache-Control':'no-store'}});
    }catch{return Response.json({error:'payment view unavailable'},{status:503,headers:{'Cache-Control':'no-store'}})}
   }
@@ -426,6 +427,20 @@ export class BookingCoordinator extends ReservationLock {
    return result;
   });
  }
+ // Private view methods retain the existing owner/rider authorization boundary.
+ // Production stays on the existing projections until activation is approved.
+ readSharedRiderPayment(id,actor,now){
+  if(this.env.EXCURSION_ENVIRONMENT==='production'||this.env.EXCURSION_SHARED_LEDGER_ENABLED!=='true'||!this.readOwnedContext(id,actor))return null;
+  return this.storage.transactionSync(()=>sharedPaymentView(this.sql,id,now));
+ }
+ readSharedOwnerPayment(id,actor,now){
+  this.assertSharedManual(actor,id,'read-payment',0,now);
+  return this.storage.transactionSync(()=>sharedPaymentView(this.sql,id,now,{owner:true}));
+ }
+ recordAcknowledgedSharedBalance(input,now){
+  if(input?.confirmedReceived!==true)throw Error('Confirmed manual balance receipt required');
+  return this.recordSharedBalance(input,now);
+ }
  // Staging-only reservation and tip commands. The owner must attest that the
  // manual tender has actually been received; provider receipts use a separate verified adapter.
  assertSharedManual(actor,bookingId,commandId,expectedRevision,now){
@@ -534,6 +549,38 @@ export class BookingCoordinator extends ReservationLock {
   const checkout=await create(intent);
   return this.storage.transactionSync(()=>this.sharedSquare.created(attemptId,checkout));
  }
+ // Recovery is bounded and read-only; zero/ambiguous matches do not release
+ // the claim or trigger creation. Existing provider validation checks the order.
+ async recoverSharedSquareLink({attemptId,actor},now,square){
+  const r=this.sharedSquare.get(attemptId);
+  this.assertSharedManual(actor,r?.booking_id,attemptId,0,now);
+  if(r.state==='created')return r;
+  if(r.state!=='submitted')throw Error('Checkout recovery unavailable');
+  const recover=r.purpose==='reservation'?square.recoverReservationLink:square.recoverBalanceLink;
+  const checkout=await recover(r.intent);
+  return this.storage.transactionSync(()=>this.sharedSquare.created(attemptId,checkout));
+ }
+ async closeSharedSquareLink({attemptId,actor},now,square,clock=Date.now){
+  const r=this.sharedSquare.get(attemptId);
+  this.assertSharedManual(actor,r?.booking_id,attemptId,0,now);
+  if(r.state==='closed')return {status:'closed'};
+  if(['applied','late','refunded_late'].includes(r.state))return {status:'paid',result:r.result};
+  if(r.state==='prepared')return this.storage.transactionSync(()=>this.sharedSquare.abandonPrepared(attemptId));
+  if(!['created','closing'].includes(r.state))throw Error('Checkout recovery required before closure');
+  const fresh=r.state==='created';
+  // Claim deletion BEFORE I/O. After a lost response never repeat DELETE;
+  // only inspect the authoritative order until the outcome is known.
+  if(fresh)this.storage.transactionSync(()=>this.sharedSquare.beginClosing(attemptId));
+  const operation=r.purpose==='reservation'?(fresh?square.closeReservationLink:square.inspectReservation):(fresh?square.closeBalanceLink:square.inspectBalance);
+  const outcome=await operation(r.intent,r.checkout);
+  if(outcome?.status==='paid')return {status:'paid',result:this.applyVerifiedSharedSquareReceipt({attemptId,payment:outcome.payment,actor},clock())};
+  if(outcome?.status==='cancelled_no_tender')return this.storage.transactionSync(()=>{
+   const latest=this.sharedSquare.get(attemptId);
+   if(['applied','late','refunded_late'].includes(latest.state))return {status:'paid',result:latest.result};
+   return this.sharedSquare.closeVerified(attemptId);
+  });
+  return {status:'review_required'};
+ }
  async verifySharedSquarePayment({attemptId,paymentId,actor},now,square,clock=Date.now){
   const r=this.sharedSquare.get(attemptId);
   this.assertSharedManual(actor,r?.booking_id,attemptId,0,now);
@@ -541,7 +588,7 @@ export class BookingCoordinator extends ReservationLock {
    if(r.reference!==paymentId)throw Error('Conflicting checkout receipt');
    return r.result;
   }
-  if(r.state!=='created')throw Error('Checkout not created');
+  if(!['created','closing'].includes(r.state))throw Error('Checkout not created');
   const read=r.purpose==='reservation'?square.readReservationPayment:square.readBalancePayment;
   const payment=await read(paymentId,r.intent,r.checkout);
   if(payment?.reference!==paymentId)throw Error('Conflicting checkout receipt');

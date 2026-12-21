@@ -8,6 +8,7 @@ export class SharedSquareCheckout {
   this.sql=sql;
   sql.exec('CREATE TABLE IF NOT EXISTS shared_square_checkouts (attempt_id TEXT PRIMARY KEY,booking_id TEXT NOT NULL,purpose TEXT NOT NULL,intent TEXT NOT NULL,state TEXT NOT NULL,checkout TEXT,reference TEXT UNIQUE,result TEXT)');
   sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS shared_square_active ON shared_square_checkouts(booking_id) WHERE state IN ('prepared','submitted','created','late')");
+  sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS shared_square_active_v2 ON shared_square_checkouts(booking_id) WHERE state IN ('prepared','submitted','created','closing','late')");
   sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS shared_square_order ON shared_square_checkouts(json_extract(checkout,'$.orderId'))");
   sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS shared_square_link ON shared_square_checkouts(json_extract(checkout,'$.linkId'))");
   sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS shared_square_key ON shared_square_checkouts(json_extract(intent,'$.idempotencyKey'))");
@@ -34,9 +35,24 @@ export class SharedSquareCheckout {
   for(const table of ['hosted_checkout_intents','hosted_balance_intents'])if(rows(this.sql,'SELECT booking_id FROM '+table+' WHERE order_id=? OR link_id=?',orderId,linkId).length)throw Error('Legacy checkout identity conflict');
   this.sql.exec("UPDATE shared_square_checkouts SET state='created',checkout=? WHERE attempt_id=?",JSON.stringify(normalized),attemptId);return this.get(attemptId);
  }
+ // Only a never-submitted claim can be released without provider evidence.
+ abandonPrepared(attemptId){
+  const r=this.get(attemptId);if(r?.state!=='prepared')throw Error('Checkout requires reconciliation');
+  this.sql.exec("UPDATE shared_square_checkouts SET state='closed' WHERE attempt_id=?",attemptId);
+  return {status:'closed'};
+ }
+ beginClosing(attemptId){
+  const r=this.get(attemptId);if(r?.state!=='created')throw Error('Checkout requires reconciliation');
+  this.sql.exec("UPDATE shared_square_checkouts SET state='closing' WHERE attempt_id=?",attemptId);return r;
+ }
+ closeVerified(attemptId){
+  const r=this.get(attemptId);if(r?.state==='closed')return {status:'closed'};
+  if(!['created','closing'].includes(r?.state))throw Error('Checkout requires reconciliation');
+  this.sql.exec("UPDATE shared_square_checkouts SET state='closed' WHERE attempt_id=?",attemptId);return {status:'closed'};
+ }
  validatePayment(attemptId,p){
   const r=this.get(attemptId);
-  if(!r||!['created','applied','late','refunded_late'].includes(r.state)||p?.verified!==true||p.method!=='square'||!id(p.reference)||p.amountCents!==r.intent.amountCents||p.orderId!==r.checkout.orderId||p.linkId!==r.checkout.linkId||p.locationId!==r.checkout.locationId)throw Error('Verified shared checkout receipt required');
+  if(!r||!['created','closing','applied','late','refunded_late'].includes(r.state)||p?.verified!==true||p.method!=='square'||!id(p.reference)||p.amountCents!==r.intent.amountCents||p.orderId!==r.checkout.orderId||p.linkId!==r.checkout.linkId||p.locationId!==r.checkout.locationId)throw Error('Verified shared checkout receipt required');
   if(r.reference&&r.reference!==p.reference)throw Error('Conflicting checkout receipt');
   return r;
  }

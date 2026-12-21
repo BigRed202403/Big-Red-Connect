@@ -97,3 +97,52 @@ test('lost link creation response keeps durable submission fenced; retry cannot 
  assert.equal(attempts,1);assert.equal(f.h().collectibleCents,0);
  assert.equal(f.db.prepare('SELECT state FROM shared_square_checkouts').get().state,'submitted');
 });
+test('lost creation response can recover exact existing link without another create request',async t=>{
+ const f=fixture(t);f.standard();f.terms();f.receipt();const a=adapter(f);a.begin();
+ await assert.rejects(()=>f.c.createSharedSquareLink({attemptId:'a',actor:owner},now+m,{createReservationLink:async()=>{throw Error('lost')}}),/lost/);
+ const methods=[],link={id:'link-a',order_id:'order-a',url:'https://sandbox.square.link/u/a'};
+ let noMatch=true;
+ const fetcher=async(url,options)=>{methods.push(options.method);if(url.includes('payment-links?'))return Response.json({payment_links:noMatch?[]:[link]});return Response.json({order:{id:'order-a',location_id:'sandbox-location',reference_id:'ref-a',total_money:{amount:600,currency:'USD'},state:'OPEN'}})};
+ const square=f.c.sharedSquareTransport('a',{accessToken:'mock',locationId:'sandbox-location',apiVersion:'mock',fetcher});
+ await assert.rejects(()=>f.c.recoverSharedSquareLink({attemptId:'a',actor:owner},now+m,square),/unique match/);assert.equal(f.h().collectibleCents,0);
+ noMatch=false;const result=await f.c.recoverSharedSquareLink({attemptId:'a',actor:owner},now+m,square);assert.equal(result.state,'created');assert.ok(methods.every(m=>m==='GET'));
+ assert.equal((await a.verify()).booking.paidCents,1000);
+});
+test('checkout closure uses one DELETE at most; lost response is recovered by inspecting cancelled order',async t=>{
+ const f=fixture(t);f.standard();f.terms();f.receipt();const a=adapter(f);a.begin();await a.create();
+ let deleted=0,closed=false;
+ const fetcher=async(url,options)=>{if(options.method==='DELETE'){deleted++;closed=true;throw Error('lost response')};return Response.json({order:{id:'order-a',location_id:'sandbox-location',reference_id:'ref-a',total_money:{amount:600,currency:'USD'},state:closed?'CANCELED':'OPEN',tenders:[]}})};
+ const square=f.c.sharedSquareTransport('a',{accessToken:'mock',locationId:'sandbox-location',apiVersion:'mock',fetcher});
+ const close=()=>f.c.closeSharedSquareLink({attemptId:'a',actor:owner},now+m,square,()=>now+m);
+ await assert.rejects(close,/reconcile/);assert.equal(f.h().collectibleCents,0);
+ assert.equal((await close()).status,'closed');assert.equal((await close()).status,'closed');assert.equal(deleted,1);assert.equal(f.h().collectibleCents,600);
+});
+test('closure racing with a verified payment applies payment instead of releasing the collection claim',async t=>{
+ const f=fixture(t);f.standard();f.terms();f.receipt();const a=adapter(f);a.begin();await a.create();
+ const fetcher=async(url,options)=>{assert.equal(options.method,'GET');const money={amount:600,currency:'USD'};if(url.includes('/payments/'))return Response.json({payment:{id:a.reference,order_id:'order-a',location_id:'sandbox-location',status:'COMPLETED',amount_money:money,total_money:money}});return Response.json({order:{id:'order-a',location_id:'sandbox-location',reference_id:'ref-a',total_money:money,state:'COMPLETED',tenders:[{payment_id:a.reference,amount_money:money}]}})};
+ const square=f.c.sharedSquareTransport('a',{accessToken:'mock',locationId:'sandbox-location',apiVersion:'mock',fetcher});
+ const result=await f.c.closeSharedSquareLink({attemptId:'a',actor:owner},now+m,square,()=>now+m);assert.equal(result.status,'paid');assert.equal(result.result.booking.paidCents,1000);assert.equal(f.h().collectibleCents,0);
+});
+test('prepared checkout can be abandoned without network; submitted cannot be abandoned',async t=>{
+ const f=fixture(t);f.standard();f.terms();f.receipt();const a=adapter(f);a.begin();
+ assert.equal((await f.c.closeSharedSquareLink({attemptId:'a',actor:owner},now+m,{})).status,'closed');assert.equal(f.h().collectibleCents,600);
+ const b=adapter(f,'reservation','second');b.begin();await assert.rejects(()=>f.c.createSharedSquareLink({attemptId:'second',actor:owner},now+m,{createReservationLink:async()=>{throw Error('lost')}}),/lost/);
+ await assert.rejects(()=>f.c.closeSharedSquareLink({attemptId:'second',actor:owner},now+m,{}),/recovery required/);assert.equal(f.h().collectibleCents,0);
+});
+test('shared owner view and owned rider view reflect exact partial payments but never expose rider-facing references',async t=>{
+ const f=fixture(t);f.standard();f.terms();f.receipt();
+ f.db.prepare('INSERT INTO booking_rider_owners VALUES (?,?)').run('s','rider-one');
+ const rider={role:'rider',id:'rider-one'},stranger={role:'rider',id:'rider-two'};
+ let v=f.c.readSharedRiderPayment('s',rider,now+m);assert.equal(v.reservationDueCents,600);assert.equal(v.receivedCents,400);assert.equal(v.balanceDueCents,0);assert.equal(v.receipts,undefined);
+ assert.equal(f.c.readSharedRiderPayment('s',stranger,now+m),null);
+ assert.throws(()=>f.c.readSharedOwnerPayment('s',rider,now+m),/owner/);
+ const a=adapter(f);a.begin();v=f.c.readSharedRiderPayment('s',rider,now+m);assert.equal(v.status,'review_required');assert.equal(v.reservationDueCents,0);
+ await a.create();await a.verify();v=f.c.readSharedRiderPayment('s',rider,now+m);assert.equal(v.paymentMethod,'mixed');assert.equal(v.reservationPaidCents,1000);
+ assert.equal(f.c.readSharedOwnerPayment('s',owner,now+m).receipts.length,2);
+});
+test('manual balance gateway requires an explicit received-funds acknowledgment',t=>{
+ const f=fixture(t);f.standard();f.command('s','standard_start',1,{},pickup);f.command('s','standard_finish',2,{},pickup+20*m);
+ const input={bookingId:'s',commandId:'received',expectedRevision:3,method:'cash',reference:'balance-ref',amountCents:3500,actor:owner};
+ assert.throws(()=>f.c.recordAcknowledgedSharedBalance(input,pickup+21*m),/Confirmed manual/);
+ assert.equal(f.c.recordAcknowledgedSharedBalance({...input,confirmedReceived:true},pickup+21*m).booking.paymentStatus,'paid');
+});
