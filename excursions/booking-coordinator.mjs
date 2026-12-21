@@ -1,3 +1,5 @@
+import {SharedSquareCheckout} from './shared-square-checkout.mjs';
+import {createSquareHostedCheckout} from './square-hosted-checkout.mjs';
 import {manualExcursionActorAuthorized} from './manual-excursion-gate.mjs';
 import {riderPreview} from './rider-request.mjs';
 import {POLICY} from './domain.mjs';
@@ -32,9 +34,11 @@ export class BookingCoordinator extends ReservationLock {
    if(this.sql.exec('SELECT reference FROM charge_intents WHERE reference=?',reference).toArray().length||this.sql.exec('SELECT payment_id FROM '+table+' WHERE payment_id=?',reference).toArray().length)throw Error('Payment reference belongs to another intent');
   };
   const guardHostedIdentity=(table,{linkId,orderId})=>{
-   if(this.sql.exec('SELECT booking_id FROM '+table+' WHERE link_id=? OR order_id=?',linkId,orderId).toArray().length)throw Error('Checkout identity belongs to another intent');
+   if(this.sql.exec('SELECT booking_id FROM '+table+' WHERE link_id=? OR order_id=?',linkId,orderId).toArray().length||this.sql.exec("SELECT booking_id FROM shared_square_checkouts WHERE json_extract(checkout,'$.linkId')=? OR json_extract(checkout,'$.orderId')=?",linkId,orderId).toArray().length)throw Error('Checkout identity belongs to another intent');
   };
-  const legacyOnly=id=>{if(this.sql.exec('SELECT booking_id FROM shared_payment_receipts WHERE booking_id=? LIMIT 1',id).toArray().length)throw Error('Shared payment requires reconciliation')};
+  this.sharedSquare=new SharedSquareCheckout(this.sql);
+  this.sql.exec('CREATE TABLE IF NOT EXISTS shared_payment_refunds (reference TEXT PRIMARY KEY, booking_id TEXT NOT NULL, payment_reference TEXT NOT NULL, payload TEXT NOT NULL)');
+  const legacyOnly=id=>{if(this.sql.exec('SELECT booking_id FROM shared_square_checkouts WHERE booking_id=? LIMIT 1',id).toArray().length)throw Error('Shared checkout requires reconciliation');if(this.sql.exec('SELECT booking_id FROM shared_payment_receipts WHERE booking_id=? LIMIT 1',id).toArray().length)throw Error('Shared payment requires reconciliation')};
   const checkoutEnvironment=env.EXCURSION_ENVIRONMENT==='production'?'production':'sandbox';
   this.hostedCheckout=new HostedCheckoutIntents(this.storage,{
    environment:checkoutEnvironment,prepareGuard:id=>{legacyOnly(id);if(this.paymentAttempts.get(id)||this.paymentIntents.get(id,'reservation'))throw Error('Saved-card attempt requires reconciliation')},
@@ -316,7 +320,7 @@ export class BookingCoordinator extends ReservationLock {
   if(!nonempty(bookingId)||!nonempty(reference)||!whole(amountCents)||amountCents===0||!whole(expectedRevision)||!whole(now))throw Error('Invalid settlement');
   return this.storage.transactionSync(()=>{
    const sql=this.sql,row=sql.exec('SELECT * FROM booking_state WHERE id=?',bookingId).toArray()[0],b=row?JSON.parse(row.record):null;
-   if(!b||b.sharedPaymentVersion||b.kind==='standard'||b.paymentMethod!==method)throw Error('Invalid excursion payment method');
+   if(!b||b.sharedPaymentVersion||this.sql.exec('SELECT attempt_id FROM shared_square_checkouts WHERE booking_id=? LIMIT 1',bookingId).toArray().length||b.kind==='standard'||b.paymentMethod!==method)throw Error('Invalid excursion payment method');
    const saved=this.paymentIntents.get(bookingId,'balance'),hosted=this.hostedBalance.get(bookingId);
    if(saved&&hosted)throw Error('Conflicting balance intents');
    const intent=hosted?{state:hosted.state,reference:hosted.paymentReference,intent:hosted.intent}:saved;
@@ -363,7 +367,7 @@ export class BookingCoordinator extends ReservationLock {
   const sql=this.sql;
   const row=sql.exec('SELECT * FROM booking_state WHERE id=?',bookingId).toArray()[0];
   const b=row?JSON.parse(row.record):null;
-  if(b?.kind!=='standard'||b.sharedPaymentVersion||b.status!=='completed'||b.paymentMethod!==method||b.fareCents!==amountCents||b.finalFare?.totalCents!==amountCents||b.finalFare?.surchargeCents!==0)throw Error('Settlement does not match completed ride fare');
+  if(b?.kind!=='standard'||b.sharedPaymentVersion||this.sql.exec('SELECT attempt_id FROM shared_square_checkouts WHERE booking_id=? LIMIT 1',bookingId).toArray().length||b.status!=='completed'||b.paymentMethod!==method||b.fareCents!==amountCents||b.finalFare?.totalCents!==amountCents||b.finalFare?.surchargeCents!==0)throw Error('Settlement does not match completed ride fare');
   const previous=sql.exec('SELECT * FROM standard_payment_settlements WHERE booking_id=?',bookingId).toArray()[0];
   if(previous){
    if(previous.reference!==reference||previous.method!==method||previous.amount_cents!==amountCents||b.paymentStatus!=='paid'||b.paidCents!==amountCents||b.finalPaymentReference!==reference)throw Error('Conflicting settlement');
@@ -500,6 +504,158 @@ export class BookingCoordinator extends ReservationLock {
    const r=this.sharedPayments.recordInTransaction({bookingId,commandId,expectedRevision:shared.revision,terms:h.terms,receipt:{method,reference,purpose:'tip',amountCents,verified:true},actorId:actor.id,nowMs:now},{legacyReceipts:h.legacyReceipts,refunds:h.refunds});
    if(r.replayed)throw Error('Inconsistent payment command history');
    return this.saveSharedCommand(bookingId,commandId,payload,h,{...b,sharedPaymentVersion:1,tipCents:r.summary.tipCents},now);
+  });
+ }
+ // Private staging-only checkout claim; caller supplies a unique stable attempt ID
+ // and server-generated provider identifiers after owner authentication.
+ beginSharedSquareCheckout({bookingId,attemptId,expectedRevision,purpose,amountCents,bookingReference,idempotencyKey,actor},now){
+  this.assertSharedManual(actor,bookingId,attemptId,expectedRevision,now);
+  return this.storage.transactionSync(()=>{
+   const input={bookingId,attemptId,purpose,amountCents,bookingReference,idempotencyKey};
+   const existing=this.sharedSquare.get(attemptId);
+   if(existing)return this.sharedSquare.prepare(input);
+   const h=readCoordinatorPaymentHistory(this.sql,bookingId,now);
+   if(!h?.tracked||h.revision!==expectedRevision||h.reviewRequired||h.terminal||!whole(amountCents)||amountCents===0||amountCents>h.collectibleCents||!(purpose==='reservation'?h.reservationOpen:purpose==='balance'&&h.balanceOpen))throw Error('Checkout unavailable or stale');
+   return this.sharedSquare.prepare(input);
+  });
+ }
+ // Only privately injected transport uses the existing sandbox hosted checkout
+ // API. Never expose the transport or verified-receipt method in a public route.
+ async createSharedSquareLink({attemptId,actor},now,square){
+  const r=this.sharedSquare.get(attemptId);
+  this.assertSharedManual(actor,r?.booking_id,attemptId,0,now);
+  const intent=this.storage.transactionSync(()=>{
+   if(r.state!=='prepared')throw Error('Checkout requires reconciliation');
+   const h=readCoordinatorPaymentHistory(this.sql,r.booking_id,now,attemptId);
+   if(!h?.tracked||h.reviewRequired||h.terminal||!(r.purpose==='reservation'?h.reservationOpen:h.balanceOpen)||r.intent.amountCents>h.collectibleCents)throw Error('Checkout unavailable or stale');
+   return this.sharedSquare.submit(attemptId);
+  });
+  const create=r.purpose==='reservation'?square.createReservationLink:square.createBalanceLink;
+  const checkout=await create(intent);
+  return this.storage.transactionSync(()=>this.sharedSquare.created(attemptId,checkout));
+ }
+ async verifySharedSquarePayment({attemptId,paymentId,actor},now,square,clock=Date.now){
+  const r=this.sharedSquare.get(attemptId);
+  this.assertSharedManual(actor,r?.booking_id,attemptId,0,now);
+  if(['applied','late','refunded_late'].includes(r.state)){
+   if(r.reference!==paymentId)throw Error('Conflicting checkout receipt');
+   return r.result;
+  }
+  if(r.state!=='created')throw Error('Checkout not created');
+  const read=r.purpose==='reservation'?square.readReservationPayment:square.readBalancePayment;
+  const payment=await read(paymentId,r.intent,r.checkout);
+  if(payment?.reference!==paymentId)throw Error('Conflicting checkout receipt');
+  // Check eligibility with the current clock at the point of committing, not
+  // the pre-network timestamp. The trusted gateway supplies now as a function.
+  return this.applyVerifiedSharedSquareReceipt({attemptId,payment,actor},clock());
+ }
+ applyVerifiedSharedSquareReceipt({attemptId,payment,actor},now){
+  const initial=this.sharedSquare.get(attemptId);
+  this.assertSharedManual(actor,initial?.booking_id,attemptId,0,now);
+  return this.storage.transactionSync(()=>{
+   const r=this.sharedSquare.validatePayment(attemptId,payment);
+   if(['applied','late','refunded_late'].includes(r.state))return r.result;
+   const bookingId=r.booking_id,commandId='square:'+attemptId;
+   assertCollectiblePaymentReference(this.sql,payment.reference);
+   const h=readCoordinatorPaymentHistory(this.sql,bookingId,now,attemptId);
+   const reservation=r.purpose==='reservation';
+   // A genuine late payment must remain recorded even if it can no longer be
+   // applied to a booking. Keep it fenced for refund/review, never book again.
+   if(!h?.tracked||h.reviewRequired||h.terminal||!(reservation?h.reservationOpen:h.balanceOpen)||payment.amountCents>h.collectibleCents){
+    const result={ok:true,applied:false,reviewRequired:true,receivedCents:payment.amountCents};
+    this.sql.exec("UPDATE shared_square_checkouts SET state='late',reference=?,result=? WHERE attempt_id=?",payment.reference,JSON.stringify(result),attemptId);
+    return result;
+   }
+   const b=JSON.parse(this.sql.exec('SELECT record FROM booking_state WHERE id=?',bookingId).toArray()[0].record);
+   if(this.sql.exec('SELECT command_id FROM booking_commands WHERE command_id=?',commandId).toArray().length)throw Error('Checkout command conflict');
+   const shared=this.sharedPayments.read(bookingId);
+   const receipt={method:'square',reference:payment.reference,purpose:reservation?'reservation':'fare',amountCents:payment.amountCents,verified:true};
+   const applied=this.sharedPayments.recordInTransaction({bookingId,commandId,expectedRevision:shared.revision,terms:h.terms,receipt,actorId:actor.id,nowMs:now},{legacyReceipts:h.legacyReceipts,refunds:h.refunds});
+   const summary=applied.summary,paidCents=summary.farePaidCents,balanceCents=summary.balanceCents;
+   let next={...b,sharedPaymentVersion:1,paidCents};
+   if(reservation){
+    next.reservationPaidCents=summary.reservationPaidCents;
+    if(b.kind!=='standard'&&summary.reservationOutstandingCents===0){
+     const locked=super.apply({action:'confirm',id:bookingId},now);
+     if(locked.ok)next={...next,status:'confirmed',reservationChannel:'shared_receipts'};
+     else {
+      if(this.sql.exec("SELECT id FROM reservations WHERE id=? AND state='hold'",bookingId).toArray().length)super.apply({action:'cancel',id:bookingId},now);
+      next={...next,status:'cancelled',cancelReason:'driver',refundDueCents:paidCents,refundStatus:'pending'};
+     }
+    }
+   }else next={...next,...(b.kind==='standard'?{paymentStatus:balanceCents?'awaiting_payment':'paid'}:{status:balanceCents?'awaiting_balance':'completed',finalFare:{...b.finalFare,paidCents,balanceCents}}),...(!balanceCents?{settledMs:now}:{})};
+   this.sql.exec("UPDATE shared_square_checkouts SET state='applied',reference=? WHERE attempt_id=?",payment.reference,attemptId);
+   const result={...this.saveSharedCommand(bookingId,commandId,JSON.stringify({type:'shared-square-receipt',attemptId,reference:payment.reference}),h,next,now),applied:true};
+   this.sql.exec('UPDATE shared_square_checkouts SET result=? WHERE attempt_id=?',JSON.stringify(result),attemptId);
+   return result;
+  });
+ }
+ // Sandbox transport factory, no production credentials or live option.
+ sharedSquareTransport(attemptId,{accessToken,locationId,apiVersion,fetcher=fetch}={}){
+  const r=this.sharedSquare.get(attemptId);
+  if(this.env.EXCURSION_ENVIRONMENT==='production'||this.env.EXCURSION_SHARED_LEDGER_ENABLED!=='true'||!r)throw Error('Shared checkout disabled');
+  const b=JSON.parse(this.sql.exec('SELECT record FROM booking_state WHERE id=?',r.booking_id).toArray()[0]?.record??'null');
+  if(!b)throw Error('Checkout booking missing');
+  return createSquareHostedCheckout({accessToken,locationId,apiVersion,fetcher,purpose:r.purpose,rideKind:b.kind==='standard'?'standard':'excursion',environment:'sandbox',shared:true});
+ }
+ // Record actual refunds only against a pending cancellation obligation and
+ // an identifiable shared reservation receipt; no money is sent by this method.
+ recordSharedManualRefund({bookingId,commandId,expectedRevision,paymentReference,reference,amountCents,confirmedReturned,actor},now){
+  if(confirmedReturned!==true)throw Error('Confirmed refund required');
+  return this.applySharedReservationRefund({bookingId,commandId,expectedRevision,paymentReference,reference,amountCents,actor,providerVerified:false},now);
+ }
+ applySharedReservationRefund({bookingId,commandId,expectedRevision,paymentReference,reference,amountCents,actor,providerVerified},now){
+  this.assertSharedManual(actor,bookingId,commandId,expectedRevision,now);
+  if(!nonempty(paymentReference)||!nonempty(reference)||reference===paymentReference||!whole(amountCents)||amountCents===0)throw Error('Invalid refund receipt');
+  const payload=JSON.stringify({type:'shared-reservation-refund',bookingId,commandId,expectedRevision,paymentReference,reference,amountCents,actorId:actor.id,providerVerified});
+  return this.storage.transactionSync(()=>{
+   const previous=this.sharedCommandReplay(commandId,payload);if(previous)return previous;
+   const h=readCoordinatorPaymentHistory(this.sql,bookingId,now);
+   const b=JSON.parse(this.sql.exec('SELECT record FROM booking_state WHERE id=?',bookingId).toArray()[0]?.record??'null');
+   const receipt=h?.receipts.find(r=>r.reference===paymentReference&&r.purpose==='reservation');
+   if(!h?.tracked||h.revision!==expectedRevision||!h.terminal||!b||b.refundStatus!=='pending'||!whole(b.refundDueCents)||amountCents>b.refundDueCents||!receipt||(receipt.method==='square')!==(providerVerified===true))throw Error('Refund obligation unavailable or stale');
+   if(h.refunds.filter(r=>r.paymentReference===paymentReference).reduce((n,r)=>n+r.amountCents,0)+amountCents>receipt.amountCents)throw Error('Refund exceeds receipt');
+   assertCollectiblePaymentReference(this.sql,reference);
+   if(this.sql.exec('SELECT reference FROM shared_payment_refunds WHERE reference=?',reference).toArray().length)throw Error('Refund already recorded');
+   const refund={reference,paymentReference,method:receipt.method,amountCents,verified:true};
+   this.sql.exec('INSERT INTO shared_payment_refunds VALUES (?,?,?,?)',reference,bookingId,paymentReference,JSON.stringify({refund,actorId:actor.id,nowMs:now}));
+   const refundDueCents=b.refundDueCents-amountCents;
+   return this.saveSharedCommand(bookingId,commandId,payload,h,{...b,refundDueCents,refundStatus:refundDueCents?'pending':'completed',refundedCents:(b.refundedCents??0)+amountCents},now);
+  });
+ }
+ // Read-only sandbox refund verification. No POST/automatic refund capability.
+ async verifySharedSquareRefund({bookingId,commandId,expectedRevision,paymentReference,reference,amountCents,actor},now,{accessToken,locationId,apiVersion,fetcher=fetch,clock=Date.now}={}){
+  this.assertSharedManual(actor,bookingId,commandId,expectedRevision,now);
+  if(![accessToken,locationId,apiVersion,reference,paymentReference].every(nonempty)||!whole(amountCents)||amountCents===0)throw Error('Invalid refund verification');
+  const checkout=this.sql.exec("SELECT * FROM shared_square_checkouts WHERE booking_id=? AND reference=? AND state IN ('applied','late','refunded_late')",bookingId,paymentReference).toArray()[0];
+  if(!checkout||JSON.parse(checkout.checkout).locationId!==locationId)throw Error('Refund payment identity mismatch');
+  const response=await fetcher('https://connect.squareupsandbox.com/v2/refunds/'+encodeURIComponent(reference),{method:'GET',redirect:'error',headers:{Authorization:'Bearer '+accessToken,'Square-Version':apiVersion}});
+  if(!response.ok)throw Error('Refund not verified');
+  const data=await response.json(),r=data.refund;
+  if(data.errors?.length||r?.id!==reference||r.payment_id!==paymentReference||r.location_id!==locationId||r.amount_money?.amount!==amountCents||r.amount_money?.currency!=='USD'||r.status!=='COMPLETED'||r.unlinked===true)throw Error('Refund not verified');
+  if(checkout.state!=='applied')return this.applyVerifiedLateSquareRefund({bookingId,commandId,expectedRevision,paymentReference,reference,amountCents,actor},clock());
+  return this.applySharedReservationRefund({bookingId,commandId,expectedRevision,paymentReference,reference,amountCents,actor,providerVerified:true},clock());
+ }
+ // A late verified receipt is not applied as fare and is separately
+ // refunded in place. It never modifies the booking's paid/refunded totals.
+ applyVerifiedLateSquareRefund({bookingId,commandId,expectedRevision,paymentReference,reference,amountCents,actor},now){
+  this.assertSharedManual(actor,bookingId,commandId,expectedRevision,now);
+  if(!nonempty(reference)||!nonempty(paymentReference)||!whole(amountCents)||!amountCents)throw Error('Invalid late refund');
+  const payload=JSON.stringify({type:'late-square-refund',bookingId,commandId,expectedRevision,paymentReference,reference,amountCents,actorId:actor.id});
+  return this.storage.transactionSync(()=>{
+   const previous=this.sharedCommandReplay(commandId,payload);if(previous)return previous;
+   const h=readCoordinatorPaymentHistory(this.sql,bookingId,now),p=this.sql.exec("SELECT * FROM shared_square_checkouts WHERE booking_id=? AND reference=? AND state='late'",bookingId,paymentReference).toArray()[0];
+   if(!h?.tracked||h.revision!==expectedRevision||!p)throw Error('Late refund unavailable or stale');
+   const before=h.lateRefunds.filter(r=>r.paymentReference===paymentReference).reduce((n,r)=>n+r.amountCents,0),total=JSON.parse(p.intent).amountCents;
+   if(amountCents>total-before)throw Error('Refund exceeds receipt');
+   assertCollectiblePaymentReference(this.sql,reference);
+   const refund={reference,paymentReference,method:'square',amountCents,verified:true};
+   this.sql.exec('INSERT INTO shared_payment_refunds VALUES (?,?,?,?)',reference,bookingId,paymentReference,JSON.stringify({refund,late:true,actorId:actor.id,nowMs:now}));
+   const remaining=total-before-amountCents;
+   if(!remaining)this.sql.exec("UPDATE shared_square_checkouts SET state='refunded_late' WHERE attempt_id=?",p.attempt_id);
+   const b=JSON.parse(this.sql.exec('SELECT record FROM booking_state WHERE id=?',bookingId).toArray()[0].record);
+   const result={...this.saveSharedCommand(bookingId,commandId,payload,h,b,now),lateRefundRemainingCents:remaining};
+   this.sql.exec('UPDATE booking_commands SET result=? WHERE command_id=?',JSON.stringify(result),commandId);return result;
   });
  }
  // Internal refund eligibility resolver. Square refunds only; alternate payment
@@ -717,7 +873,7 @@ export class BookingCoordinator extends ReservationLock {
     if(c.action==='standard_reschedule'){
      const {startMs,endMs,bufferMs}=input;
      if(old.status!=='confirmed'||![startMs,endMs,bufferMs].every(whole))return fail('invalid standard reschedule');
-     if(old.reservationRequiredCents>0||old.sharedPaymentVersion)return fail('reservation change requires review');
+     if(old.reservationRequiredCents>0||old.sharedPaymentVersion||this.sql.exec('SELECT attempt_id FROM shared_square_checkouts WHERE booking_id=? LIMIT 1',c.id).toArray().length)return fail('reservation change requires review');
      if(input.fareCents!==undefined&&(!whole(input.fareCents)||!whole(old.fareCents)||this.paymentIntents.get(c.id,'balance')||this.paymentIntents.get(c.id,'reservation')||this.hostedBalance.get(c.id)||this.hostedCheckout.get(c.id)))return fail('fare change requires review');
      next={...old,window:{startMs,endMs},bufferMs,...(input.fareCents!==undefined?{fareCents:input.fareCents}:{})};
      lock={action:'reschedule',id:c.id,startMs,endMs,bufferMs};
@@ -744,7 +900,7 @@ export class BookingCoordinator extends ReservationLock {
      next=lifecycle.approve(old,{...input,nowMs:now,dispatchClear:true});
      lock={action:'hold',id:c.id,startMs:next.window.startMs,endMs:next.window.endMs,expiresMs:next.holdExpiresMs,bufferMs:input.bufferMinutes*60000};
     }else if(c.action==='confirm'){
-     if(old.sharedPaymentVersion)return fail('shared reservation requires reconciliation');
+     if(old.sharedPaymentVersion||this.sql.exec('SELECT attempt_id FROM shared_square_checkouts WHERE booking_id=? LIMIT 1',c.id).toArray().length)return fail('shared reservation requires reconciliation');
      next=lifecycle.confirm(old,{nowMs:now,dispatchClear:true,payment:input.payment});
      lock={action:'confirm',id:c.id};
     }else if(c.action==='operational_arrive'){
@@ -778,7 +934,7 @@ export class BookingCoordinator extends ReservationLock {
      if(old.timingMode==='operational')return fail('operational timing required');
      next=lifecycle.finish(old,now);lock={action:'finish',id:c.id};
     }else if(c.action==='settle'){
-     if(old.sharedPaymentVersion)return fail('shared payment requires reconciliation');
+     if(old.sharedPaymentVersion||this.sql.exec('SELECT attempt_id FROM shared_square_checkouts WHERE booking_id=? LIMIT 1',c.id).toArray().length)return fail('shared payment requires reconciliation');
      next=lifecycle.settle(old,input);
     }else if(c.action==='cancel'){
      if(old.timingMode==='operational'&&input.reason==='no_show')return fail('operational timing required');

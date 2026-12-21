@@ -7,12 +7,12 @@ const none=m=>m===undefined||money(m,0);
 export const safeHostedCheckoutLink=(url,environment='sandbox')=>{
  try{const u=new URL(url);return u.origin===(environment==='production'?'https://square.link':environment==='sandbox'?'https://sandbox.square.link':'')&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/u\/[a-zA-Z0-9_-]+$/.test(u.pathname)&&url.length<=255}catch{return false}
 };
-export function validateHostedCheckout(intent,purpose='reservation'){
- if(!['reservation','balance'].includes(purpose)||!valid(intent?.bookingId)||!valid(intent.bookingReference,40)||!valid(intent.idempotencyKey,192)||intent.purpose!==purpose||!Number.isSafeInteger(intent.amountCents)||intent.amountCents<=0||(purpose==='reservation'&&intent.amountCents!==6000)||intent.authorized!==true)throw Error('Invalid authorized checkout');
+export function validateHostedCheckout(intent,purpose='reservation',shared=false){
+ if(!['reservation','balance'].includes(purpose)||!valid(intent?.bookingId)||!valid(intent.bookingReference,40)||!valid(intent.idempotencyKey,192)||intent.purpose!==purpose||!Number.isSafeInteger(intent.amountCents)||intent.amountCents<=0||(purpose==='reservation'&&!shared&&intent.amountCents!==6000)||intent.authorized!==true)throw Error('Invalid authorized checkout');
 }
 export const validateReservationCheckout=intent=>validateHostedCheckout(intent,'reservation');
-export function createSquareHostedCheckout({accessToken,locationId,apiVersion,fetcher=fetch,purpose='reservation',environment='sandbox',liveEnabled=false,rideKind='excursion'}={}){
- if(!['standard','excursion'].includes(rideKind)||(rideKind==='standard'&&purpose!=='balance')||!Object.hasOwn(BASES,environment)||(environment==='production'&&liveEnabled!==true)||!['reservation','balance'].includes(purpose)||![accessToken,locationId,apiVersion].every(x=>valid(x,500)))throw Error('Checkout configuration unavailable');
+export function createSquareHostedCheckout({accessToken,locationId,apiVersion,fetcher=fetch,purpose='reservation',environment='sandbox',liveEnabled=false,rideKind='excursion',shared=false}={}){
+ if((shared&&environment!=='sandbox')||!['standard','excursion'].includes(rideKind)||(rideKind==='standard'&&purpose!=='balance'&&!shared)||!Object.hasOwn(BASES,environment)||(environment==='production'&&liveEnabled!==true)||!['reservation','balance'].includes(purpose)||![accessToken,locationId,apiVersion].every(x=>valid(x,500)))throw Error('Checkout configuration unavailable');
  const BASE=BASES[environment],safeLink=url=>safeHostedCheckoutLink(url,environment);
  async function call(path,method='GET',body){
   try{
@@ -22,7 +22,7 @@ export function createSquareHostedCheckout({accessToken,locationId,apiVersion,fe
   }catch{throw Error('Square checkout unavailable; reconcile before retry')}
  }
  async function createLink(intent){
-  validateHostedCheckout(intent,purpose);
+  validateHostedCheckout(intent,purpose,shared);
   const data=await call('/online-checkout/payment-links','POST',{
    idempotency_key:intent.idempotencyKey,
    order:{location_id:locationId,reference_id:intent.bookingReference,line_items:[{name:rideKind==='standard'?'Big Red Connect ride fare':'Big Red Connect excursion '+purpose,quantity:'1',base_price_money:{amount:intent.amountCents,currency:'USD'}}]},
@@ -35,7 +35,7 @@ export function createSquareHostedCheckout({accessToken,locationId,apiVersion,fe
   return {linkId:link.id,orderId:link.order_id,url:link.url,locationId};
  }
  async function readPayment(paymentId,intent,checkout){
-  validateHostedCheckout(intent,purpose);
+  validateHostedCheckout(intent,purpose,shared);
   if(!valid(paymentId)||!valid(checkout?.orderId,192)||!valid(checkout.linkId)||checkout.locationId!==locationId||!safeLink(checkout.url))throw Error('Invalid checkout identity');
   const p=(await call('/payments/'+encodeURIComponent(paymentId))).payment;
   if(p?.id!==paymentId||p.order_id!==checkout.orderId||p.location_id!==locationId||p.status!=='COMPLETED'||!money(p.amount_money,intent.amountCents)||!money(p.total_money,intent.amountCents)||!none(p.tip_money)||!none(p.refunded_money))throw Error('Checkout payment not verified');
@@ -46,7 +46,7 @@ export function createSquareHostedCheckout({accessToken,locationId,apiVersion,fe
  // Bounded read-only recovery after the creation response was lost.
  // Never treats a missing or truncated result as authority to create again.
  async function recoverLink(intent){
-  validateHostedCheckout(intent,purpose);
+  validateHostedCheckout(intent,purpose,shared);
   const matches=[],seen=new Set();let cursor='',checked=0;
   for(let page=0;page<3;page++){
    const params=new URLSearchParams({limit:'10'});if(cursor)params.set('cursor',cursor);
@@ -73,7 +73,7 @@ export function createSquareHostedCheckout({accessToken,locationId,apiVersion,fe
   throw Error('Checkout recovery incomplete; review required');
  }
  async function inspect(intent,checkout){
-  validateHostedCheckout(intent,purpose);
+  validateHostedCheckout(intent,purpose,shared);
   if(!valid(checkout?.orderId,192)||!valid(checkout.linkId)||checkout.locationId!==locationId||!safeLink(checkout.url))throw Error('Invalid checkout identity');
   const o=(await call('/orders/'+encodeURIComponent(checkout.orderId))).order;
   if(o?.id!==checkout.orderId||o.location_id!==locationId||o.reference_id!==intent.bookingReference||!money(o.total_money,intent.amountCents)||!['DRAFT','OPEN','COMPLETED','CANCELED'].includes(o.state))throw Error('Checkout order not verified');

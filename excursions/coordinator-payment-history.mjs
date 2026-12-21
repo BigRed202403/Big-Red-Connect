@@ -9,7 +9,7 @@ const requireThat=(v,msg)=>{if(!v)throw Error(msg)};
 const methods=['square','cash','cash_app','venmo'];
 // This adapter is internal. Read in the same SQLite coordinator transaction as
 // writes, not from public KV, browser values or a caller-supplied fare.
-export function readCoordinatorPaymentHistory(sql,bookingId,now){
+export function readCoordinatorPaymentHistory(sql,bookingId,now,consumingAttempt=null){
  requireThat(ref(bookingId)&&cents(now),'Invalid payment context');
  const row=first(sql,'SELECT * FROM booking_state WHERE id=?',bookingId);
  if(!row)return null;
@@ -29,6 +29,8 @@ export function readCoordinatorPaymentHistory(sql,bookingId,now){
   if(p)intents[purpose]={state:p.state,reference:saved?p.reference:p.payment_id,amountCents:JSON.parse(p.intent).amountCents};
  }
  const legacyReceipts=[],refunds=[],issues=new Set();
+ const sharedCheckouts=rows(sql,'SELECT * FROM shared_square_checkouts WHERE booking_id=?',bookingId);
+ for(const p of sharedCheckouts)if(!['applied','refunded_late'].includes(p.state)&&p.attempt_id!==consumingAttempt)issues.add(p.state==='late'?'late_square_receipt_requires_review':'shared_square_checkout_requires_reconciliation');
  const disposition=first(sql,'SELECT * FROM reservation_payment_dispositions WHERE booking_id=?',bookingId);
  const settlement=first(sql,'SELECT * FROM '+(standard?'standard_payment_settlements':'excursion_balance_settlements')+' WHERE booking_id=?',bookingId);
  const queue=first(sql,'SELECT * FROM refund_queue WHERE booking_id=?',bookingId);
@@ -68,15 +70,23 @@ export function readCoordinatorPaymentHistory(sql,bookingId,now){
    refunds.push({method:'square',reference:p.refund_ref,paymentReference:queue.payment_id,amountCents:6000,verified:true});
   }else issues.add('refund_requires_reconciliation');
  }
+ const lateRefunds=[];
+ for(const row of rows(sql,'SELECT * FROM shared_payment_refunds WHERE booking_id=?',bookingId)){
+  const entry=JSON.parse(row.payload),r=entry.refund;requireThat(r.reference===row.reference&&r.paymentReference===row.payment_reference,'Refund record mismatch');
+  if(entry.late===true){requireThat(r.verified===true&&r.method==='square'&&cents(r.amountCents)&&r.amountCents>0&&sharedCheckouts.some(p=>['late','refunded_late'].includes(p.state)&&p.reference===r.paymentReference),'Late refund evidence mismatch');lateRefunds.push(r)}else refunds.push(r);
+ }
  if(b.refundStatus==='pending'||(b.refundDueCents??0)>0)issues.add('refund_requires_reconciliation');
  requireThat((b.refundedCents??0)===refunds.reduce((n,r)=>n+r.amountCents,0),'Refund total mismatch');
  const receipts=rows(sql,'SELECT payload FROM shared_payment_receipts WHERE booking_id=? ORDER BY rowid',bookingId).map(r=>JSON.parse(r.payload).receipt);
  // Store guards reject live cross-ledger overlap. Reconciliation also checks
  // raw identity and method instead of trusting method-qualified reference keys.
+ for(const r of receipts.filter(r=>r.method==='square'))requireThat(sharedCheckouts.some(p=>p.state==='applied'&&p.reference===r.reference&&JSON.parse(p.intent).amountCents===r.amountCents&&(p.purpose==='reservation'?'reservation':'fare')===r.purpose),'Missing shared Square evidence');
+ let unappliedSquareCents=0;
+ for(const p of sharedCheckouts.filter(p=>['late','refunded_late'].includes(p.state))){const amount=JSON.parse(p.intent).amountCents,returned=lateRefunds.filter(r=>r.paymentReference===p.reference).reduce((n,r)=>n+r.amountCents,0);requireThat(cents(amount)&&cents(returned)&&returned<=amount&&(p.state==='refunded_late')===(returned===amount),'Late refund total mismatch');unappliedSquareCents+=amount-returned;requireThat(cents(unappliedSquareCents),'Late receipt overflow')}
  const result=reconcilePaymentHistory({terms,legacyReceipts,receipts,refunds});
  const applied=result.grossCollectedCents-result.tipCents-(failed?6000:0);
  requireThat((b.tipCents??0)===result.tipCents,'Booking tip total mismatch');
- if(b.reservationPaidCents!==undefined)requireThat(b.reservationPaidCents===result.reservationPaidCents,'Booking reservation total mismatch');
+ if(b.reservationPaidCents!==undefined)requireThat(b.reservationPaidCents===result.reservationPaidCents+refunds.filter(r=>receipts.some(p=>p.reference===r.paymentReference&&p.purpose==='reservation')).reduce((n,r)=>n+r.amountCents,0),'Booking reservation total mismatch');
  requireThat(cents(b.paidCents)&&applied===b.paidCents,'Booking receipt total mismatch');
  const terminal=['cancelled','expired'].includes(b.status)||b.refundStatus==='completed'||failed;
  if(!terminal&&['awaiting_balance','completed'].includes(b.status)){
@@ -89,5 +99,5 @@ export function readCoordinatorPaymentHistory(sql,bookingId,now){
  if(!standard&&b.status==='awaiting_payment'&&b.sharedPaymentVersion&&result.reservationPaidCents>0&&!reservationOpen)issues.add('reservation_hold_requires_refund_review');
  const balanceOpen=standard?b.status==='completed'&&b.paymentStatus==='awaiting_payment':b.status==='awaiting_balance';
  const collectibleCents=terminal||issues.size?0:reservationOpen?Math.min(result.balanceCents,result.reservationOutstandingCents):balanceOpen?result.balanceCents:0;
- return {bookingId,revision:row.revision,tracked:true,terms,legacyReceipts,receipts,refunds,summary:result,issues:[...issues],reviewRequired:issues.size>0,collectibleCents,terminal,reservationOpen,balanceOpen,tipOpen:!terminal&&!issues.size&&(['awaiting_balance','completed'].includes(b.status))};
+ return {bookingId,revision:row.revision,tracked:true,terms,legacyReceipts,receipts,refunds,summary:result,issues:[...issues],reviewRequired:issues.size>0,collectibleCents,terminal,reservationOpen,balanceOpen,unappliedSquareCents,lateRefunds,tipOpen:!terminal&&!issues.size&&(['awaiting_balance','completed'].includes(b.status))};
 }

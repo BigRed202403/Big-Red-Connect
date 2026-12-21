@@ -12,6 +12,7 @@ export function assertUnusedLegacyPaymentReference(sql,reference){
  'SELECT booking_id FROM hosted_checkout_intents WHERE payment_id=?',
  'SELECT booking_id FROM hosted_balance_intents WHERE payment_id=?'
  ];
+ for(const table of ['shared_square_checkouts','shared_payment_refunds'])if(rowsOf(sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name=?",table)).length)queries.push('SELECT booking_id FROM '+table+' WHERE reference=?');
  for(const query of queries)if(rowsOf(sql.exec(query,reference)).length)throw Error('Existing payment reference requires reconciliation');
 }
 
@@ -38,5 +39,6 @@ export function assertCollectiblePaymentReference(sql,reference,provider=null){
  }
  // Shared ledger keys historically encode the tender method. Compare the raw
  // reference independently of that method to prevent cross-channel reuse.
+ for(const table of ['shared_square_checkouts','shared_payment_refunds'])if(rowsOf(sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name=?",table)).length&&rowsOf(sql.exec('SELECT booking_id FROM '+table+' WHERE reference=?',reference)).length)throw Error('Existing shared financial reference requires reconciliation');
  if(rowsOf(sql.exec("SELECT booking_id FROM shared_payment_receipts WHERE json_extract(payload,'$.receipt.reference')=?",reference)).length)throw Error('Existing shared payment reference requires reconciliation');
 }
