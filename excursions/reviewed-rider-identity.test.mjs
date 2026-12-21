@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {ReviewedRiderIdentityRegistry,createReviewedRiderIdentityService,createReviewedRiderSessionGuard} from './reviewed-rider-identity.mjs';
+import {ReviewedRiderIdentityRegistry,createReviewedRiderIdentityService,createReviewedRiderSessionGuard,createLegacyIdentityReview} from './reviewed-rider-identity.mjs';
+import {profileSnapshotDigest} from './private-profile-migration.mjs';
 import {createVerifiedPhoneLogin} from './verified-phone-login.mjs';
 import {PhoneVerificationChallenges} from './phone-verification-challenges.mjs';
 import {PhoneVerificationRateLimiter} from './phone-verification-rate-limiter.mjs';
@@ -86,4 +87,42 @@ test('synthetic verified phone login -> existing rider session -> existing OneSi
  f.profiles.set(a,{riderId:a,phone:other});
  result=await host(req,env);assert.equal(result.status,401);
  assert.equal(await guard.authenticate(req),null);
+});
+
+test('precutover roster is masked and attestation grants no login until exact migrated profile matches',async t=>{
+ const f=await fixture(t),source=[...f.profiles.values()].map(p=>({...p})),migrated=new Map();
+ const readSnapshot=async()=>({complete:true,digest:await profileSnapshotDigest(source),records:source});
+ const review=await createLegacyIdentityReview({registry:f.registry,phoneKeySecret:secret,readSnapshot,loadMigratedProfile:async id=>migrated.get(id)??null});
+ const {rows}=await review.list();assert.equal(rows.length,2);assert.equal(rows[0].phoneLast4,'0123');assert.doesNotMatch(JSON.stringify(rows),/4055550123|synthetic|homeAddress/);
+ const input={riderId:a,profileDigest:rows[0].profileDigest,verifiedContactPhone:phone,contactVerified:true};
+ assert.equal((await review.stage({...input,verifiedContactPhone:other})).status,'review_required');
+ assert.equal((await review.stage({...input,contactVerified:false})).status,'review_required');
+ assert.equal((await review.stage({...input,profileDigest:'a'.repeat(64)})).status,'review_required');
+ assert.equal((await review.stage(input)).status,'staged');
+ assert.equal((await review.list()).rows[0].staged,true);
+ assert.equal(await f.identities.resolveExistingRider(phone),null);
+ const digest=(await readSnapshot()).digest;
+ assert.deepEqual(await review.apply(digest),{approved:0,pending:2});
+ migrated.set(a,{...source[0],homeAddress:'changed'});
+ assert.deepEqual(await review.apply(digest),{approved:0,pending:2});
+ migrated.set(a,{...source[0]});
+ assert.deepEqual(await review.apply(digest),{approved:1,pending:1});
+ assert.deepEqual(await f.identities.resolveExistingRider(phone),{riderId:a,phone});
+ assert.deepEqual(await review.apply(digest),{approved:1,pending:1});
+ assert.equal(await f.identities.resolveExistingRider(other),null);
+});
+test('precutover review is invalidated by changed source and incomplete snapshots',async t=>{
+ const f=await fixture(t),source=[...f.profiles.values()].map(p=>({...p})),migrated=new Map();
+ const readSnapshot=async()=>({complete:true,digest:await profileSnapshotDigest(source),records:source});
+ const review=await createLegacyIdentityReview({registry:f.registry,phoneKeySecret:secret,readSnapshot,loadMigratedProfile:async id=>migrated.get(id)??null});
+ const {rows}=await review.list(),old=(await readSnapshot()).digest;
+ const input={riderId:a,profileDigest:rows[0].profileDigest,verifiedContactPhone:phone,contactVerified:true};
+ assert.equal((await review.stage(input)).status,'staged');
+ source[0].homeAddress='new';migrated.set(a,{...source[0]});
+ assert.equal((await review.list()).rows[0].staged,false);
+ assert.equal((await review.stage(input)).status,'review_required');
+ await assert.rejects(review.apply(old));
+ assert.deepEqual(await review.apply((await readSnapshot()).digest),{approved:0,pending:2});
+ const broken=await createLegacyIdentityReview({registry:f.registry,phoneKeySecret:secret,readSnapshot:async()=>({complete:false}),loadMigratedProfile:async()=>null});
+ await assert.rejects(broken.list());
 });

@@ -3,6 +3,7 @@
 // No public route or automatic reassignment. Fresh verified enrollment is
 // separately gated and excluded from every fenced legacy phone and rider ID.
 import {normalizeRiderPhone} from './verified-phone-login.mjs';
+import {profileSnapshotDigest} from './private-profile-migration.mjs';
 const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const validRider=x=>typeof x==='string'&&/^rider-[A-Za-z0-9_-]{1,122}$/.test(x);
 const hex=b=>Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join('');
@@ -13,6 +14,7 @@ export class ReviewedRiderIdentityRegistry {
   this.sql.exec("CREATE TABLE IF NOT EXISTS reviewed_rider_identities (phone_key TEXT PRIMARY KEY, rider_id TEXT NOT NULL UNIQUE, state TEXT NOT NULL)");
   this.sql.exec("CREATE TABLE IF NOT EXISTS reviewed_rider_conflicts (kind TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(kind,value))");
   this.sql.exec("CREATE TABLE IF NOT EXISTS fresh_rider_claims (phone_key TEXT PRIMARY KEY, rider_id TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL)");
+  this.sql.exec("CREATE TABLE IF NOT EXISTS precutover_rider_reviews (rider_id TEXT PRIMARY KEY, phone_key TEXT NOT NULL UNIQUE, profile_digest TEXT NOT NULL)");
  }
  async fetch(){return new Response('Not found',{status:404})}
  // Private RPC only; caller must authenticate the operator, independently
@@ -63,6 +65,22 @@ export class ReviewedRiderIdentityRegistry {
    return true;
   });
  }
+ // Pre-cutover attestations never grant sessions. Promote only after exact
+ // source and destination records match the independently reviewed digest.
+ async stageLegacy(riderId,phoneKey,profileDigest){
+  if(!validRider(riderId)||!hash(phoneKey)||!hash(profileDigest))throw Error('Identity unavailable');
+  return this.storage.transactionSync(()=>{
+   const duplicate=this.sql.exec("SELECT rider_id FROM precutover_rider_reviews WHERE phone_key=?",phoneKey).toArray()[0];
+   if(duplicate&&duplicate.rider_id!==riderId)return {status:'review_required'};
+   this.sql.exec("INSERT INTO precutover_rider_reviews VALUES(?,?,?) ON CONFLICT(rider_id) DO UPDATE SET phone_key=excluded.phone_key,profile_digest=excluded.profile_digest",riderId,phoneKey,profileDigest);
+   return {status:'staged'};
+  });
+ }
+ async stagedLegacy(riderId,phoneKey,profileDigest){
+  if(!validRider(riderId)||!hash(phoneKey)||!hash(profileDigest))return false;
+  const row=this.sql.exec("SELECT phone_key,profile_digest FROM precutover_rider_reviews WHERE rider_id=?",riderId).toArray()[0];
+  return row?.phone_key===phoneKey&&row.profile_digest===profileDigest;
+ }
  async resolve(phoneKey){
   if(!hash(phoneKey))return null;
   const row=this.sql.exec("SELECT rider_id,state FROM reviewed_rider_identities WHERE phone_key=?",phoneKey).toArray()[0];
@@ -75,6 +93,54 @@ export class ReviewedRiderIdentityRegistry {
   if(row?.state!=='approved'||!hash(row.phone_key)||this.sql.exec("SELECT value FROM reviewed_rider_conflicts WHERE (kind='phone' AND value=?) OR (kind='rider' AND value=?)",row.phone_key,riderId).toArray().length)return null;
   return {phoneKey:row.phone_key};
  }
+}
+// Private pre-cutover review. Caller must independently authenticate the owner;
+// only masked roster data leaves this service, never notes, addresses or codes.
+export async function createLegacyIdentityReview({registry,phoneKeySecret,readSnapshot,loadMigratedProfile}={}){
+ if(!['stageLegacy','stagedLegacy','approve'].every(k=>typeof registry?.[k]==='function')||!(phoneKeySecret instanceof Uint8Array)||phoneKeySecret.length!==32||typeof readSnapshot!=='function'||typeof loadMigratedProfile!=='function')throw Error('Trusted review dependencies required');
+ const key=await crypto.subtle.importKey('raw',phoneKeySecret,{name:'HMAC',hash:'SHA-256'},false,['sign']);
+ const phoneKey=async p=>hex(await crypto.subtle.sign('HMAC',key,encode('brc-reviewed-rider-identity-v1:'+p)));
+ async function verifiedSnapshot(){
+  const s=await readSnapshot();
+  if(s?.complete!==true||!Array.isArray(s.records)||!hash(s.digest)||await profileSnapshotDigest(s.records)!==s.digest||s.records.some(p=>!validRider(p.riderId)||!normalizeRiderPhone(p.phone)))throw Error('Verified snapshot required');
+  return s;
+ }
+ async function details(p){
+  const phone=normalizeRiderPhone(p.phone),digest=await profileSnapshotDigest([p]),key=await phoneKey(phone);
+  return {phone,digest,key,staged:await registry.stagedLegacy(p.riderId,key,digest)};
+ }
+ return Object.freeze({
+  async list(){
+   const s=await verifiedSnapshot(),rows=[];
+   for(const p of s.records){
+    const d=await details(p);
+    rows.push({riderId:p.riderId,name:typeof p.name==='string'?p.name.slice(0,120):'',phoneLast4:d.phone.slice(-4),profileDigest:d.digest,staged:d.staged});
+   }
+   return {status:'identity_list',rows};
+  },
+  async stage({riderId,profileDigest,verifiedContactPhone,contactVerified}={}){
+   if(!validRider(riderId)||!hash(profileDigest)||contactVerified!==true)return {status:'review_required'};
+   const phone=normalizeRiderPhone(verifiedContactPhone);if(!phone)return {status:'review_required'};
+   const s=await verifiedSnapshot(),p=s.records.find(x=>x.riderId===riderId);if(!p)return {status:'review_required'};
+   const d=await details(p);
+   if(d.digest!==profileDigest||d.phone!==phone)return {status:'review_required'};
+   return registry.stageLegacy(riderId,d.key,d.digest);
+  },
+  async apply(expectedDigest){
+   if(!hash(expectedDigest))throw Error('Verified migration required');
+   const s=await verifiedSnapshot();if(s.digest!==expectedDigest)throw Error('Snapshot changed');
+   let approved=0,pending=0;
+   for(const p of s.records){
+    const d=await details(p);
+    if(!d.staged){pending++;continue}
+    const migrated=await loadMigratedProfile(p.riderId);
+    if(migrated?.riderId!==p.riderId||await profileSnapshotDigest([migrated])!==d.digest){pending++;continue}
+    const result=await registry.approve(d.key,p.riderId);
+    if(result.status==='approved')approved++;else pending++;
+   }
+   return {approved,pending};
+  }
+ });
 }
 export async function createReviewedRiderIdentityService({environment,productionReady=false,registry,loadExistingProfile,authenticateOwner,origin,phoneKeySecret,freshEnrollment}={}){
  if((environment!=='staging'&&!(environment==='production'&&productionReady===true))||!['approve','resolve','resolveRider'].every(k=>typeof registry?.[k]==='function')||typeof loadExistingProfile!=='function'||typeof authenticateOwner!=='function'||typeof origin!=='string'||!origin.startsWith('https://')||new URL(origin).origin!==origin||!(phoneKeySecret instanceof Uint8Array)||phoneKeySecret.length!==32)throw Error('Trusted identity services required');

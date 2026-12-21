@@ -65,3 +65,27 @@ test('unfenced rehearsal validates actual conversion but cannot seed or commit',
  const req=new Request(origin+'/secure-admin/migration',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({action:'rehearse'})});
  assert.equal((await host(req,f.env)).status,200);assert.equal(f.stored.size,0);
 });
+
+test('identity review is owner-only, same-origin, bounded and not usable during execution',async()=>{
+ const f=await fixture(),env={...f.env,EXCURSION_MIGRATION_EXECUTE_ENABLED:'false'},path=origin+'/secure-admin/migration';let calls=0;
+ const make=actor=>createProductionMigrationHost({origin,authenticate:async()=>actor,execute:async()=>assert.fail('unexpected transfer'),identityReview:async(a,b)=>{calls++;return {status:b.action==='identity_list'?'identity_list':'staged',rows:[]}}});
+ const req=(b,site=origin)=>new Request(path,{method:'POST',headers:{Origin:site,'Content-Type':'application/json'},body:JSON.stringify(b)});
+ const list={action:'identity_list'},review={action:'identity_attest',riderId:'rider-a',profileDigest:'a'.repeat(64),verifiedContactPhone:'4055550100',contactVerified:true};
+ assert.equal((await make(null)(req(list),env)).status,401);
+ assert.equal((await make(owner)(req(list,'https://evil.test'),env)).status,403);
+ assert.equal((await make(owner)(req({...review,contactVerified:false}),env)).status,400);
+ assert.equal((await make(owner)(req({...review,extra:true}),env)).status,400);
+ assert.equal((await make(owner)(req(list),f.env)).status,404);
+ assert.equal((await make(owner)(req({action:'identity_apply',profileDigest:'a'.repeat(64)}),env)).status,400);
+ assert.equal(calls,0);
+ assert.equal((await make(owner)(req(list),env)).status,200);
+ assert.equal((await make(owner)(req(review),env)).status,200);
+ assert.equal(calls,2);
+ const page=await make(owner)(new Request(path),env),html=await page.text();assert.match(html,/Review existing riders/);assert.match(html,/Independently verified phone/);
+ assert.doesNotThrow(()=>new Function(html.match(/<script nonce="[^"]+">([\s\S]*)<\/script>/)[1]));
+});
+test('promotion follows verified profile seeds and booking import; returns reviewed and pending counts',async()=>{
+ const f=await fixture();let applied=0;
+ const res=await f.run('execute',{}, {applyIdentityReviews:async(a,digest)=>{assert.equal(a.id,owner.id);assert.equal(digest,f.env.EXCURSION_MIGRATION_PROFILE_DIGEST);assert.equal(f.stored.size,1);assert.equal(f.calls(),1);applied++;return {status:'identity_applied',approved:1,pending:0}}});
+ assert.equal(applied,1);assert.equal(res.status,'migrated');assert.equal(res.reviewedIdentities,1);assert.equal(res.pendingIdentities,0);
+});

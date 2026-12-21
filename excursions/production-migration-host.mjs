@@ -15,7 +15,7 @@ function evidence(env,now){
  if(env.EXCURSION_LEGACY_BOOKINGS_FENCED!=='true'||env.EXCURSION_LEGACY_PROFILE_FENCED!=='true'||!Number.isSafeInteger(t)||t<1||now-t<120000||now-t>86400000||!digest(env.EXCURSION_MIGRATION_BOOKING_DIGEST)||!digest(env.EXCURSION_MIGRATION_PROFILE_DIGEST)||!env.EXCURSION_MIGRATION_FENCE_REFERENCE)throw Error('Verified fence and drain required');
  return {legacyIngressBlocked:true,directIngressBlocked:true,allLegacyWritersStopped:true,outstandingWritesDrained:true,sourceSnapshotVerified:true,sourceDigest:env.EXCURSION_MIGRATION_BOOKING_DIGEST};
 }
-export async function runProductionMigration({env,actor,action,expected,now=Date.now,readProfiles=()=>readPrivateProfileSnapshot(env.LEGACY_PROFILE_SOURCE,{bulk:true}),readBookings=()=>readPrivateStandardBookingSnapshot(env.LEGACY_BOOKINGS_SOURCE,{bulk:true}),commitBookings}={}){
+export async function runProductionMigration({env,actor,action,expected,now=Date.now,readProfiles=()=>readPrivateProfileSnapshot(env.LEGACY_PROFILE_SOURCE,{bulk:true}),readBookings=()=>readPrivateStandardBookingSnapshot(env.LEGACY_BOOKINGS_SOURCE,{bulk:true}),commitBookings,applyIdentityReviews}={}){
  if(!migrationEnabled(env)||!owner(actor,env)||!['preview','rehearse','execute'].includes(action)||(action==='execute'&&env.EXCURSION_MIGRATION_EXECUTE_ENABLED!=='true'))return {status:'unavailable'};
  try{
   const profiles=await readProfiles(),bookings=await readBookings();
@@ -37,10 +37,16 @@ export async function runProductionMigration({env,actor,action,expected,now=Date
   evidence(env,now());
   const imported=await commitBookings(actor,plan);
   if(!['imported','already-imported'].includes(imported?.status)||imported.records!==summary.bookings||imported.accepted!==0)throw Error();
-  return {status:'migrated',profiles:seeds.total,bookings:imported.records,driverOnlyHistory:plan.counts.unassignedClosed};
+  const result={status:'migrated',profiles:seeds.total,bookings:imported.records,driverOnlyHistory:plan.counts.unassignedClosed};
+  if(typeof applyIdentityReviews==='function'){
+   const reviews=await applyIdentityReviews(actor,profiles.digest);
+   if(reviews?.status!=='identity_applied'||![reviews.approved,reviews.pending].every(v=>Number.isSafeInteger(v)&&v>=0)||reviews.approved+reviews.pending!==seeds.total)throw Error('Identity review promotion unverified');
+   result.reviewedIdentities=reviews.approved;result.pendingIdentities=reviews.pending;
+  }
+  return result;
  }catch{return {status:'review_required'}}
 }
-export function createProductionMigrationHost({origin,authenticate,execute,checkConnections=checkProductionConnections,runMapsSmoke}){
+export function createProductionMigrationHost({origin,authenticate,execute,checkConnections=checkProductionConnections,runMapsSmoke,identityReview}){
  const json=(v,status)=>Response.json(v,{status,headers:{'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff'}});
  return async(req,env)=>{
   // An authenticated, read-only top-level navigation may originate in another app.
@@ -49,13 +55,20 @@ export function createProductionMigrationHost({origin,authenticate,execute,check
   if(!['GET','POST'].includes(req.method))return json({error:'method not allowed'},405);
   if(req.method==='POST'&&req.headers.get('Origin')!==origin)return json({error:'forbidden'},403);
   const actor=await authenticate(req,env);if(!owner(actor,env))return json({error:'unauthorized'},401);
-  if(req.method==='GET')return migrationPreviewPage({mapsSmokeEnabled:mapsSmokeEnabled(env)});
+  if(req.method==='GET')return migrationPreviewPage({mapsSmokeEnabled:mapsSmokeEnabled(env),identityReviewEnabled:typeof identityReview==='function'&&env.EXCURSION_MIGRATION_EXECUTE_ENABLED!=='true'});
   let b;try{
    if(req.headers.get('Content-Type')?.split(';')[0].trim()!=='application/json'||!req.body)throw Error();
    const reader=req.body.getReader(),d=new TextDecoder('utf-8',{fatal:true});let n=0,s='';
    try{while(true){const {done,value}=await reader.read();if(done)break;n+=value.byteLength;if(n>1024){await reader.cancel();throw Error()}s+=d.decode(value,{stream:true})}s+=d.decode()}finally{reader.releaseLock()}
-   b=JSON.parse(s);if(['preview','rehearse','connections','maps_smoke'].includes(b?.action)?Object.keys(b).length!==1:b?.action!=='execute'||Object.keys(b).length!==3||!digest(b.profileDigest)||!digest(b.bookingDigest))throw Error();
+   b=JSON.parse(s);
+   if(b?.action==='identity_attest'){
+    if(Object.keys(b).length!==5||typeof b.riderId!=='string'||!/^rider-[A-Za-z0-9_-]{1,122}$/.test(b.riderId)||!digest(b.profileDigest)||typeof b.verifiedContactPhone!=='string'||b.verifiedContactPhone.length>40||b.contactVerified!==true)throw Error();
+   }else if(['preview','rehearse','connections','maps_smoke','identity_list'].includes(b?.action)?Object.keys(b).length!==1:b?.action!=='execute'||Object.keys(b).length!==3||!digest(b.profileDigest)||!digest(b.bookingDigest))throw Error();
   }catch{return json({error:'invalid request'},400)}
+  if(['identity_list','identity_attest'].includes(b.action)){
+   if(typeof identityReview!=='function'||env.EXCURSION_MIGRATION_EXECUTE_ENABLED==='true')return json({error:'not found'},404);
+   try{const result=await identityReview(actor,b);return json(result,result.status==='unavailable'?404:result.status==='review_required'?409:200)}catch{return json({status:'review_required'},409)}
+  }
   if(b.action==='maps_smoke'){if(!mapsSmokeEnabled(env)||typeof runMapsSmoke!=='function')return json({error:'not found'},404);return json(await runMapsSmoke(actor),200);}
   if(b.action==='connections'){const result=await checkConnections(env);return json(result,result.status==='unavailable'?404:200);}
   if(b.action==='execute'&&env.EXCURSION_MIGRATION_EXECUTE_ENABLED!=='true')return json({error:'not found'},404);

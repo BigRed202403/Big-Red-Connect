@@ -2,6 +2,8 @@ import {runProductionMapsSmoke,PRODUCTION_MAPS_SMOKE_OBJECT} from './production-
 import {verifyProductionAccessAssertion} from './production-access-assertion.mjs';
 import {createProductionStaticPageLoader} from './production-static-page-loader.mjs';
 import {migrationEnabled,runProductionMigration,createProductionMigrationHost} from './production-migration-host.mjs';
+import {ReviewedRiderIdentityRegistry,createLegacyIdentityReview} from './reviewed-rider-identity.mjs';
+import {readPrivateProfileSnapshot} from './private-profile-migration.mjs';
 import {standardHostedEnabled,runStandardHostedPayment,createStandardHostedPaymentHost} from './production-standard-hosted-payment.mjs';
 import {standardSettlementEnabled,readStandardSettlement,settleStandardReceived,createProductionStandardSettlementHost} from './production-standard-settlement.mjs';
 // Production composition only. This file is not deployed by the test workflow.
@@ -129,6 +131,20 @@ export class ProductionBookingCoordinator extends DurableObject{
 }
 export class ProductionRiderAuth extends DurableObject{
  constructor(ctx,env){super(ctx,env);this.ctxRef=ctx;this.bindings=env}
+ async precutoverIdentityReview(actor,input){
+  const env=this.bindings;
+  if(!ownerMatches(actor,env)||env.EXCURSION_ADMIN_ENABLED!=='true'||!migrationEnabled(env)||productionRiderAuthReady(env))return {status:'unavailable'};
+  const operation=input?.action;
+  if(operation==='identity_apply'){
+   if(env.EXCURSION_MIGRATION_EXECUTE_ENABLED!=='true'||env.EXCURSION_LEGACY_PROFILE_FENCED!=='true'||env.EXCURSION_LEGACY_BOOKINGS_FENCED!=='true'||input.profileDigest!==env.EXCURSION_MIGRATION_PROFILE_DIGEST)return {status:'unavailable'};
+  }else if(env.EXCURSION_MIGRATION_EXECUTE_ENABLED==='true'||!['identity_list','identity_attest'].includes(operation))return {status:'unavailable'};
+  const service=await createLegacyIdentityReview({registry:new ReviewedRiderIdentityRegistry(this.ctxRef),phoneKeySecret:parseSecret(env.EXCURSION_PHONE_KEY_HEX),
+   readSnapshot:()=>readPrivateProfileSnapshot(env.LEGACY_PROFILE_SOURCE,{bulk:true}),
+   loadMigratedProfile:async id=>JSON.parse(await createProductionProfileStorage(env.RIDER_PROFILE_PRIVATE).get('profile:'+id))});
+  if(operation==='identity_list')return service.list();
+  if(operation==='identity_attest')return service.stage(input);
+  return {status:'identity_applied',...await service.apply(input.profileDigest)};
+ }
  async runMapsSmoke(actor){if(!ownerMatches(actor,this.bindings))return {status:'unavailable'};return runProductionMapsSmoke(this.bindings,this.ctxRef.storage)}
  async #compose(owner=null){
   const env=this.bindings;
@@ -194,7 +210,7 @@ export default {
     let input;try{input=await readReview(req)}catch{return Response.json({error:'invalid review'},{status:400,headers:{'Cache-Control':'no-store'}})}
     return Response.json(await env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).approveExisting(actor,input),{headers:{'Cache-Control':'no-store, private'}});
    }
-   if(u.pathname==='/secure-admin/migration'||(req.method==='GET'&&u.pathname==='/secure-admin/migration/'))return createProductionMigrationHost({origin,authenticate,runMapsSmoke:actor=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_MAPS_SMOKE_OBJECT).runMapsSmoke(actor),execute:(actor,b)=>runProductionMigration({env,actor,action:b.action,expected:b,commitBookings:(a,plan)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).importLegacyStandardSnapshot(a,plan)})})(req,env);
+   if(u.pathname==='/secure-admin/migration'||(req.method==='GET'&&u.pathname==='/secure-admin/migration/'))return createProductionMigrationHost({origin,authenticate,identityReview:(actor,b)=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).precutoverIdentityReview(actor,b),runMapsSmoke:actor=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_MAPS_SMOKE_OBJECT).runMapsSmoke(actor),execute:(actor,b)=>runProductionMigration({env,actor,action:b.action,expected:b,commitBookings:(a,plan)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).importLegacyStandardSnapshot(a,plan),applyIdentityReviews:(a,profileDigest)=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).precutoverIdentityReview(a,{action:'identity_apply',profileDigest})})})(req,env);
    const loadPage=createProductionStaticPageLoader(env);
    if(['/secure-admin/command-center','/secure-admin/driver'].includes(u.pathname))return createDriverPageRelease({origin,loadPage,authenticate})(req,env);
    if(u.pathname==='/secure-admin/driver/checkout')return createStandardHostedPaymentHost({origin,role:'owner',authenticate,dispatch:(actor,command)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).runStandardHostedPayment(actor,command)})(req,env);
