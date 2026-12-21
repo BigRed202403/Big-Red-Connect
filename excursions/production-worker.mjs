@@ -23,8 +23,8 @@ import {createPrivateRouteTransport} from './private-routing-service.mjs';
 import {createGoogleStandardRouteResolver} from './google-standard-route.mjs';
 import {createStandardDriverBookingHost,createVerifiedStandardWindowResolver} from './secure-standard-driver-host.mjs';
 import {createOwnedExcursionHost,createOperationalAdminHost} from './operational-app-host.mjs';
-import {createGeneralRiderRequestHost,dispatchGeneralRiderRequest} from './general-rider-request-host.mjs';
-import {createProductionExcursionPricing,reviewedExcursionVenues} from './production-excursion-pricing.mjs';
+import {createGeneralRiderRequestHost,createExcursionDurationHost,dispatchGeneralRiderRequest} from './general-rider-request-host.mjs';
+import {createProductionExcursionPricing,createProductionExcursionDuration,reviewedExcursionVenues} from './production-excursion-pricing.mjs';
 import {createOwnerExcursionReviewHost} from './owner-excursion-review-host.mjs';
 import {runOwnedHostedPayment,createOwnedHostedPaymentHost} from './production-hosted-payment.mjs';
 import {createExcursionCancellationHost} from './excursion-cancellation-host.mjs';
@@ -168,6 +168,12 @@ export class ProductionRiderAuth extends DurableObject{
   const general=generalReady(env);
   const venues=general?reviewedExcursionVenues(env.EXCURSION_REVIEWED_VENUES):undefined;
   if(u.pathname==='/secure-rider/excursions')return createOwnedExcursionHost({origin,sessions,requestAvailable:general,paymentAvailable:paymentReady(env),cancellationAvailable:paymentReady(env),venues})(req,env);
+  if(u.pathname==='/secure-rider/excursions/duration'){
+   if(!general)return hidden();
+   const coordinator=standardBookingCoordinatorBinding(env);
+   const resolveDuration=createProductionExcursionDuration({routeTransport:createPrivateRouteTransport(env.PRIVATE_ROUTING),reserveBudget:({owner,calls})=>coordinator.reserveStandardRouteBudget(owner,calls)});
+   return createExcursionDurationHost({origin,sessions,resolveDuration})(req,env);
+  }
   if(['/secure-rider/excursions/quote','/secure-rider/excursions/request'].includes(u.pathname)){
    if(!general)return hidden();
    const coordinator=standardBookingCoordinatorBinding(env);

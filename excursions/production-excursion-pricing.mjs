@@ -30,3 +30,22 @@ export function createProductionExcursionPricing({venues,apiKey,routeTransport,h
  }});
  return async input=>{const pricing=await quote(input);const selected=input.draft.itinerary.venueId;return {...pricing,venueLabel:selected==='custom'?'Custom itinerary':lookup.get(selected).label}};
 }
+
+// Advisory full itinerary drive time. The existing passenger-route RPC has a
+// fixed Google endpoint and fields, and charges the shared routing budget once.
+export function createProductionExcursionDuration({routeTransport,reserveBudget}={}){
+ if(typeof routeTransport!=='function'||typeof reserveBudget!=='function')throw Error('Trusted route service required');
+ const geocoded=g=>g&&g.partialMatch!==true&&(g.geocoderStatus?.code??0)===0&&str(g.placeId,300)&&Array.isArray(g.type)&&g.type.length>0;
+ return async({pickup,dropoff,stops,actor})=>{
+  if(!str(pickup,300)||!str(dropoff,300)||!Array.isArray(stops)||stops.length>3||stops.some(s=>!str(s,300))||!str(actor?.id,200))throw Error('Invalid itinerary');
+  if(await reserveBudget({owner:actor.id,calls:1})!==true)throw Error('Routing budget unavailable');
+  const body={origin:{address:pickup},destination:{address:dropoff},intermediates:stops.map(address=>({address}))};
+  const res=await routeTransport('passenger',body);
+  if(!res.ok){await res.body?.cancel();throw Error('Route unavailable')}
+  const data=await res.json(),route=data?.routes?.[0],geo=data?.geocodingResults,mid=geo?.intermediates??[];
+  if(!route||!Array.isArray(route.legs)||route.legs.length!==stops.length+1||!geocoded(geo?.origin)||!geocoded(geo?.destination)||!Array.isArray(mid)||mid.length!==stops.length||stops.some((_,i)=>!geocoded(mid.find(g=>(g.intermediateWaypointRequestIndex??0)===i)))||typeof route.duration!=='string'||!/^\d+(?:\.\d+)?s$/.test(route.duration))throw Error('Unverified itinerary');
+  const drivingMinutes=Math.ceil(Number(route.duration.slice(0,-1))/60);
+  if(!Number.isSafeInteger(drivingMinutes)||drivingMinutes<0||drivingMinutes>1440)throw Error('Route outside planning range');
+  return {drivingMinutes};
+ };
+}

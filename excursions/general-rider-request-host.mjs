@@ -52,3 +52,17 @@ export async function dispatchGeneralRiderRequest(env,command,actor){
  // The real coordinator wrapper must read its own clock. No timestamp is sent.
  return env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).executeGeneralRiderRequest(command,actor);
 }
+
+export function createExcursionDurationHost({origin,sessions,resolveDuration}={}){
+ if(!origin?.startsWith('https://')||new URL(origin).origin!==origin||typeof sessions?.authenticate!=='function'||typeof resolveDuration!=='function')throw Error('Guarded routing required');
+ return async(request,env)=>{
+  const u=new URL(request.url);
+  if((env?.EXCURSION_ENVIRONMENT==='production'&&env.EXCURSION_SHARED_DISPATCH_READY!=='true')||env?.EXCURSION_RIDER_ENABLED!=='true'||env.EXCURSION_GENERAL_REQUEST_ENABLED!=='true'||u.origin!==origin||u.search||u.pathname!=='/secure-rider/excursions/duration')return json({error:'not found'},404);
+  if(request.method!=='POST')return json({error:'method not allowed'},405);
+  if(request.headers.get('Origin')!==origin||request.headers.get('Sec-Fetch-Site')==='cross-site')return json({error:'forbidden'},403);
+  let actor;try{actor=await sessions.authenticate(request)}catch{return json({error:'unauthorized'},401)}
+  if(actor?.role!=='rider'||!str(actor.id,200))return json({error:'unauthorized'},401);
+  let b;try{b=await body(request);if(!keys(b,['pickup','dropoff','stops'])||!str(b.pickup,300)||!str(b.dropoff,300)||!Array.isArray(b.stops)||b.stops.length>3||b.stops.some(s=>!str(s,300)))throw Error()}catch{return json({error:'invalid request'},400)}
+  try{const result=await resolveDuration({...b,actor:{id:actor.id,role:'rider'}});if(!int(result?.drivingMinutes,0,1440))throw Error();return json({drivingMinutes:result.drivingMinutes},200)}catch{return json({error:'route unavailable'},503)}
+ };
+}

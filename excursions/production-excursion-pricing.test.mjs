@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {reviewedExcursionVenues,createProductionExcursionPricing} from './production-excursion-pricing.mjs';
+import {reviewedExcursionVenues,createProductionExcursionPricing,createProductionExcursionDuration} from './production-excursion-pricing.mjs';
 const now=1000,pickupMs=2000,hq={lat:35.318,lng:-97.494};
 const venues=reviewedExcursionVenues(JSON.stringify([{id:'yukon',label:'Yukon Christmas in the Park',highDemandWindows:[{fromMs:1500,toMs:3000}]}]));
 const draft={pickupMs,itinerary:{pickup:'Example pickup',venueId:'yukon'}};
@@ -23,4 +23,13 @@ test('seasonal availability is validated and expires before any paid lookup; cus
  const query=(pickupMs,venueId='holiday')=>price({draft:{pickupMs,itinerary:{pickup:'Example',venueId}},actor:{id:'rider-test'},now:1000});
  await assert.rejects(query(1499));await assert.rejects(query(3000));assert.equal(calls,0);
  assert.equal((await query(2999)).highDemand,true);assert.equal((await query(3000,'custom')).highDemand,false);assert.equal(calls,2);
+});
+
+test('full itinerary uses one budgeted private passenger route, verifies every stop and rounds up',async()=>{
+ const place={placeId:'verified',type:['street_address']},calls=[];
+ const duration=createProductionExcursionDuration({reserveBudget:async v=>{calls.push(v);return true},routeTransport:async(kind,body)=>{calls.push({kind,body});return Response.json({routes:[{duration:'3661s',legs:[{}, {}, {}]}],geocodingResults:{origin:place,destination:place,intermediates:[{...place,intermediateWaypointRequestIndex:1},place]}})}});
+ assert.deepEqual(await duration({pickup:'A',dropoff:'D',stops:['B','C'],actor:{id:'rider'}}),{drivingMinutes:62});
+ assert.deepEqual(calls,[{owner:'rider',calls:1},{kind:'passenger',body:{origin:{address:'A'},destination:{address:'D'},intermediates:[{address:'B'},{address:'C'}]}}]);
+ const deny=createProductionExcursionDuration({reserveBudget:async()=>false,routeTransport:()=>assert.fail('paid lookup on denied budget')});await assert.rejects(deny({pickup:'A',dropoff:'D',stops:[],actor:{id:'rider'}}));
+ const partial=createProductionExcursionDuration({reserveBudget:async()=>true,routeTransport:async()=>Response.json({routes:[{duration:'60s',legs:[{}]}],geocodingResults:{origin:{...place,partialMatch:true},destination:place}})});await assert.rejects(partial({pickup:'A',dropoff:'D',stops:[],actor:{id:'rider'}}));
 });

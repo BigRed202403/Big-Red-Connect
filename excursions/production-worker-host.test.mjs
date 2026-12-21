@@ -26,3 +26,5 @@ test('production router forwards only approved routes and never private namespac
 });
 
 
+
+test('duration path reaches only rider-auth handler and remains gated',async()=>{const {run,calls}=fixture();assert.equal((await run('/secure-rider/excursions/duration')).status,200);assert.deepEqual(calls,[['auth','/secure-rider/excursions/duration']]);assert.equal((await run('/secure-rider/excursions/duration',{...ready,EXCURSION_QUO_INBOUND_ENABLED:'false'})).status,404)});

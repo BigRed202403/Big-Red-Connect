@@ -49,3 +49,15 @@ test('seasonal choices expire at the selected pickup date and custom remains usa
  desc.value='Custom outing';pickup.value=new Date(end+1000).toISOString();await pickup.fire('change');assert.equal(desc.value,'Custom outing');
  pickup.value=new Date(end-1000).toISOString();await pickup.fire('change');assert.deepEqual(venue.options.map(v=>v.value),['custom','lights']);assert.equal(venue.value,'custom');
 });
+
+test('route helper uses typed itinerary stops, fills driving estimate and invalidates changed route',async()=>{
+ const container=new El('div',doc),calls=[];
+ const fetcher=async(path,opts)=>{calls.push([path,opts?.body]);return Response.json(path.endsWith('/duration')?{drivingMinutes:47}:{serverNowMs:Date.now(),bookings:[],requestsEnabled:true,venues:[]})};
+ mountRiderExcursions(container,{allowRequest:true,fetcher});await tick();await all(container).find(e=>e.className==='brc-excursion-entry').fire('click');
+ const form=all(container).find(e=>e.tag==='form'),stops=all(form).find(e=>e.tag==='textarea'),inputs=all(form).filter(e=>e.type==='number');
+ named(form,'pickup').value='A';named(form,'dropoff').value='D';stops.value='B\nC';await button(form,'Estimate driving time').fire('click');
+ assert.deepEqual(JSON.parse(calls.at(-1)[1]),{pickup:'A',dropoff:'D',stops:['B','C']});assert.equal(inputs[0].value,'47');
+ inputs[1].value='30';await button(form,'Use suggested duration').fire('click');assert.equal(named(form,'durationMinutes').value,'90');
+ stops.value='Different';await stops.fire('input');assert.equal(inputs[0].value,'');
+ assert.equal(calls.filter(c=>c[0].endsWith('/request')).length,0);
+});

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createGeneralRiderRequestHost} from './general-rider-request-host.mjs';
+import {createGeneralRiderRequestHost,createExcursionDurationHost} from './general-rider-request-host.mjs';
 const origin='https://app.example',now=1700000000000,actor={id:'rider-a',role:'rider'},env={EXCURSION_RIDER_ENABLED:'true',EXCURSION_GENERAL_REQUEST_ENABLED:'true'};
 const draft={pickupMs:now+3600000,durationMinutes:120,passengers:4,itinerary:{type:'private',pickup:'A',dropoff:'B',description:'Tour'}};
 const req=(action,b,from=origin)=>new Request(origin+'/secure-rider/excursions/'+action,{method:'POST',headers:{Origin:from,'Content-Type':'application/json'},body:JSON.stringify(b)});
@@ -23,4 +23,18 @@ test('general request fails closed for absent authentication, disabled route or 
  assert.equal((await mk(actor,{})(req('quote',{draft}),env)).status,503);
  assert.equal((await mk(actor,{})(req('quote',{draft}),{})).status,404);
  assert.equal((await mk(actor,{highDemand:true,pickupFeeCents:0})(req('quote',{draft:{...draft,durationMinutes:60}}),env)).status,503);
+});
+
+test('duration route is authenticated, bounded, origin checked and non-mutating',async()=>{
+ let calls=[];let identity=actor;
+ const h=createExcursionDurationHost({origin,sessions:{authenticate:async()=>identity},resolveDuration:async input=>{calls.push(input);return {drivingMinutes:45,private:'not returned'}}});
+ const payload={pickup:'A',dropoff:'B',stops:['C']};
+ const run=(b=payload,o=origin,otherEnv=env)=>h(new Request(origin+'/secure-rider/excursions/duration',{method:'POST',headers:{Origin:o,'Content-Type':'application/json'},body:JSON.stringify(b)}),otherEnv);
+ assert.equal((await run(payload,'https://bad.example')).status,403);
+ identity=null;assert.equal((await run()).status,401);identity=actor;
+ assert.equal((await run({...payload,actor:{id:'fake'}})).status,400);
+ assert.equal((await run({...payload,stops:['a','b','c','d']})).status,400);
+ assert.equal((await run(payload,origin,{...env,EXCURSION_GENERAL_REQUEST_ENABLED:'false'})).status,404);
+ assert.equal(calls.length,0);
+ assert.deepEqual(await (await run()).json(),{drivingMinutes:45});assert.deepEqual(calls,[{...payload,actor}]);
 });
