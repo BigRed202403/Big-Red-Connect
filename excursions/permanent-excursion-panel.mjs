@@ -124,9 +124,39 @@ function renderRequest(container,{fetcher,refresh,venues,serverNowMs,placesLoade
 
 const currency=c=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(c/100);
 const get=async(path,fetcher)=>{const r=await fetcher(path,{credentials:'same-origin',cache:'no-store',redirect:'error'});if(!r.ok)return null;const v=await r.json();return Array.isArray(v?.bookings)&&Number.isSafeInteger(v.serverNowMs)?v:null};
+
+const driverStyles=`
+.brc-driver-excursions{min-width:0;display:grid;gap:12px;color:#fff;padding:0!important;border:0!important;background:transparent!important}
+.brc-driver-excursions[hidden],.brc-driver-excursions [hidden]{display:none!important}
+.brc-driver-excursions h2,.brc-driver-excursions h3,.brc-driver-excursions p,.brc-driver-excursions dl,.brc-driver-excursions dd{margin:0}
+.brc-driver-excursions h2{font-size:1rem}
+.brc-driver-excursions .brc-driver-card{border:1px solid #393939;border-radius:12px;background:#141414;padding:14px;display:grid;gap:12px;min-width:0;overflow-wrap:anywhere}
+.brc-driver-excursions .brc-excursion-card{display:grid;gap:9px}
+.brc-driver-excursions .brc-excursion-card h3{font-size:1.08rem;line-height:1.4}
+.brc-driver-excursions .brc-excursion-state{justify-self:start;border:1px solid #665022;border-radius:6px;padding:4px 8px;font-size:.8rem;color:#f4cf79;background:#2c2316;font-weight:700}
+.brc-driver-excursions dl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:12px 0;border-block:1px solid #333}
+.brc-driver-excursions dl div{display:grid;gap:4px;min-width:0}
+.brc-driver-excursions dt{color:#bbb;font-size:.75rem;line-height:1.25}
+.brc-driver-excursions dd{font-size:1.02rem;font-weight:750;font-variant-numeric:tabular-nums}
+.brc-driver-excursions .brc-excursion-meta{font-size:.86rem;color:#ccc;line-height:1.5}
+.brc-driver-excursions details{padding:9px 0;border-top:1px solid #333;font-size:.87rem}
+.brc-driver-excursions summary{cursor:pointer;font-weight:650}
+.brc-driver-excursions details p{margin-top:8px;line-height:1.5;color:#ddd}
+.brc-driver-excursions form{display:grid;gap:10px;min-width:0}
+.brc-driver-excursions label{display:grid;gap:5px;font-size:.88rem}
+.brc-driver-excursions label input[type=number]{box-sizing:border-box;width:100%;max-width:180px;min-height:44px;font-size:16px;background:#0d0d0d;color:#fff;border:1px solid #666;border-radius:8px;padding:8px}
+.brc-driver-excursions .brc-review-check{display:flex;align-items:flex-start;gap:8px;line-height:1.4}
+.brc-driver-excursions input[type=checkbox]{width:20px;height:20px;flex:none;accent-color:#c00}
+.brc-driver-excursions button{box-sizing:border-box;min-height:46px;width:100%;border:1px solid #555;border-radius:9px;background:#202020;color:#fff;font:inherit;font-size:.9rem;font-weight:700;padding:9px 12px;cursor:pointer}
+.brc-driver-excursions button.brc-primary{background:#b90000;border-color:#c33}
+.brc-driver-excursions button:disabled{opacity:.5;cursor:default}
+.brc-driver-excursions .brc-excursion-diagnostics{color:#aaa;font-size:.8rem}
+@media(max-width:560px){body .topbar{flex-wrap:wrap;gap:6px}body .topbar .brand{flex:1 1 100%;min-width:0}body .topbar .brand-title{white-space:normal}body .topbar .top-actions{margin-left:0;justify-content:flex-end;flex-wrap:wrap;width:100%}}
+`;
+
 export function mountDriverExcursions(container,{fetcher=fetch}={}){
  let running=false,disposed=false,enabled=false,interval=null;
- const doc=container.ownerDocument;
+ const doc=container.ownerDocument;container.classList.add('brc-driver-excursions');
  async function refresh(){
   if(running||disposed)return;running=true;
   try{
@@ -134,12 +164,12 @@ export function mountDriverExcursions(container,{fetcher=fetch}={}){
    if(!board||disposed){container.hidden=true;return}
    container.hidden=false;enabled=true;
    const heading=doc.createElement('h2');heading.textContent='Private excursions';
-   const nodes=[heading];
+   const style=doc.createElement('style');style.textContent=driverStyles;const nodes=[style,heading];
    const n=board.notificationSummary;
-   if(n&&[n.pending,n.accepted,n.review,n.expired,n.suppressed].every(v=>Number.isSafeInteger(v)&&v>=0)){const p=doc.createElement("p");p.textContent="Booking push alerts (last 24h): "+n.pending+" pending · "+n.accepted+" accepted by provider · "+(n.review+n.expired)+" need review · "+n.suppressed+" opted out";p.setAttribute("role","status");nodes.push(p)}
+   if(n&&[n.pending,n.accepted,n.review,n.expired,n.suppressed].every(v=>Number.isSafeInteger(v)&&v>=0)){const p=doc.createElement("p");p.className='brc-excursion-diagnostics';p.textContent="Booking push alerts (last 24h): "+n.pending+" pending · "+n.accepted+" accepted by provider · "+(n.review+n.expired)+" need review · "+n.suppressed+" opted out";p.setAttribute("role","status");const diagnostic=doc.createElement('details'),summary=doc.createElement('summary');summary.textContent='Notification diagnostics';diagnostic.append(summary,p);nodes.push(diagnostic)}
    if(!board.bookings.length){const p=doc.createElement('p');p.textContent='No active excursion bookings.';nodes.push(p)}
    for(const view of board.bookings){
-    const card=doc.createElement('div');renderExcursionCard(card,view,{nowMs:board.serverNowMs,operationalTiming:true,hideDisabledActions:board.ownerReviewEnabled===true&&view.status==='requested',enabledActions:['arrive','start','finish','no_show',...(board.cancellationEnabled===true&&view.status!=='requested'?['cancel']:[])],onCommand:async command=>{
+    const card=doc.createElement('div');card.className='brc-driver-card';renderExcursionCard(card,view,{compact:true,nowMs:board.serverNowMs,operationalTiming:true,hideDisabledActions:board.ownerReviewEnabled===true&&view.status==='requested',enabledActions:['arrive','start','finish','no_show',...(board.cancellationEnabled===true&&view.status!=='requested'?['cancel']:[])],onCommand:async command=>{
      if(disposed)return;
      if(command.action==='cancel'&&!globalThis.confirm('Cancel this reservation? Any qualifying reservation payment will be refunded to the rider.'))return;
      const buttons=Array.from(card.querySelectorAll('button'));for(const b of buttons)b.disabled=true;
@@ -148,11 +178,14 @@ export function mountDriverExcursions(container,{fetcher=fetch}={}){
       if(!r.ok)throw Error();await refresh();
      }catch{const p=doc.createElement('p');p.textContent='Action could not be confirmed. Refresh status before retrying.';card.append(p)}
     }});
+    const meta=doc.createElement('p');meta.className='brc-excursion-meta';meta.textContent=new Date(view.pickupMs).toLocaleString('en-US',{timeZone:'America/Chicago',weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})+' CT · '+view.durationMinutes+' min · '+view.passengers+' passengers';card.append(meta);
+    const itinerary=doc.createElement('details'),itinerarySummary=doc.createElement('summary');itinerarySummary.textContent='View itinerary';itinerary.append(itinerarySummary);
+    for(const [label,value] of [['Pickup',view.itinerary.pickup],['Event / stops',view.itinerary.description],['Final destination',view.itinerary.dropoff],['Minimum duration',view.minimum+' min']]){const p=doc.createElement('p');p.textContent=label+': '+value;itinerary.append(p)}card.append(itinerary);
     if(board.ownerReviewEnabled===true&&view.status==='requested'){
-     const review=doc.createElement('form'),details=doc.createElement('p');details.textContent='Pickup: '+view.itinerary.pickup+' · Drop-off: '+view.itinerary.dropoff+' · '+new Date(view.pickupMs).toLocaleString()+' · '+view.durationMinutes+' min · '+view.passengers+' passengers · Minimum '+view.minimum+' min';review.append(details);
-     const label=doc.createElement('label'),minutes=doc.createElement('input');minutes.type='number';minutes.required=true;minutes.min='0';minutes.max='180';minutes.step='1';label.textContent='Positioning time (minutes)';label.append(minutes);review.append(label);
-     const confirm=doc.createElement('label'),checked=doc.createElement('input');checked.type='checkbox';checked.required=true;confirm.append(checked,doc.createTextNode(' I reviewed the itinerary, minimum duration and fare.'));review.append(confirm);
-     const approve=doc.createElement('button'),decline=doc.createElement('button'),status=doc.createElement('p');approve.type='submit';approve.textContent='Approve and hold';decline.type='button';decline.textContent='Decline request';status.setAttribute('role','status');review.append(approve,decline,status);
+     const review=doc.createElement('form');
+     const label=doc.createElement('label'),minutes=doc.createElement('input');minutes.type='number';minutes.required=true;minutes.min='0';minutes.max='180';minutes.step='1';label.textContent='Travel to pickup (minutes)';label.append(minutes);review.append(label);
+     const confirm=doc.createElement('label'),checked=doc.createElement('input');checked.type='checkbox';checked.required=true;confirm.className='brc-review-check';confirm.append(checked,doc.createTextNode(' I reviewed the itinerary, minimum duration and fare.'));review.append(confirm);
+     const approve=doc.createElement('button'),decline=doc.createElement('button'),status=doc.createElement('p');approve.type='submit';approve.textContent='Approve & request deposit';approve.className='brc-primary';decline.type='button';decline.textContent='Decline request';status.setAttribute('role','status');review.append(approve,decline,status);
      let busy=false,commandId=null,lastAction=null;
      async function send(action){
       if(busy)return;busy=true;approve.disabled=decline.disabled=true;
@@ -169,7 +202,7 @@ export function mountDriverExcursions(container,{fetcher=fetch}={}){
      if(!globalThis.confirm('Reconcile closed reservations and submit eligible refunds to the original payment method?'))return;
      refunds.disabled=true;
      try{const r=await fetcher('/secure-admin/excursions/refunds',{method:'POST',credentials:'same-origin',redirect:'error',cache:'no-store'});if(!r.ok)throw Error();const result=await r.json();status.textContent='Refunds completed: '+result.completed+' · Pending: '+result.pending+' · Review required: '+result.review;}catch{status.textContent='Refund status requires review. Check Square before retrying.'}finally{refunds.disabled=false}
-    });nodes.push(refunds,status);
+    });const maintenance=doc.createElement('details'),summary=doc.createElement('summary');summary.textContent='Reservation maintenance';maintenance.append(summary,refunds,status);nodes.push(maintenance);
    }
    const refreshButton=doc.createElement('button');refreshButton.type='button';refreshButton.textContent='Refresh excursions';refreshButton.addEventListener('click',()=>refresh());nodes.push(refreshButton);
    container.replaceChildren(...nodes);
