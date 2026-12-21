@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mountRiderExcursions} from './permanent-excursion-panel.mjs';
+import {mountRiderExcursions,attachExcursionAddressAutocomplete} from './permanent-excursion-panel.mjs';
 class El{
  constructor(tag,doc){this.tag=tag;this.ownerDocument=doc;this.children=[];this.events={};this.attrs={};this.value='';this.textContent='';this.classList={add:()=>{}}}
  append(...children){this.children.push(...children)}
@@ -54,10 +54,28 @@ test('route helper uses typed itinerary stops, fills driving estimate and invali
  const container=new El('div',doc),calls=[];
  const fetcher=async(path,opts)=>{calls.push([path,opts?.body]);return Response.json(path.endsWith('/duration')?{drivingMinutes:47}:{serverNowMs:Date.now(),bookings:[],requestsEnabled:true,venues:[]})};
  mountRiderExcursions(container,{allowRequest:true,fetcher});await tick();await all(container).find(e=>e.className==='brc-excursion-entry').fire('click');
- const form=all(container).find(e=>e.tag==='form'),stops=all(form).find(e=>e.tag==='textarea'),inputs=all(form).filter(e=>e.type==='number');
- named(form,'pickup').value='A';named(form,'dropoff').value='D';stops.value='B\nC';await button(form,'Estimate driving time').fire('click');
+ const form=all(container).find(e=>e.tag==='form'),stops=named(form,'routeStop1'),stop2=named(form,'routeStop2'),inputs=all(form).filter(e=>e.type==='number');
+ named(form,'pickup').value='A';named(form,'dropoff').value='D';stops.value='B';await button(form,'Add another stop').fire('click');stop2.value='C';await button(form,'Estimate driving time').fire('click');
  assert.deepEqual(JSON.parse(calls.at(-1)[1]),{pickup:'A',dropoff:'D',stops:['B','C']});assert.equal(inputs[0].value,'47');
  inputs[1].value='30';await button(form,'Use suggested duration').fire('click');assert.equal(named(form,'durationMinutes').value,'90');
  stops.value='Different';await stops.fire('input');assert.equal(inputs[0].value,'');
  assert.equal(calls.filter(c=>c[0].endsWith('/request')).length,0);
 });
+
+test('autocomplete lazily attaches once, requests minimal Google fields and invalidates selected route',async()=>{
+ const container=new El('div',doc),widgets=[],calls=[];
+ class Autocomplete{constructor(input,options){this.input=input;this.options=options;widgets.push(this)}addListener(n,f){this.select=f}getPlace(){return this.place}}
+ class Bounds{constructor(a,b){this.a=a;this.b=b}}
+ let loads=0;const placesLoader=async()=>{loads++;return {places:{Autocomplete},LatLngBounds:Bounds}};
+ const board={serverNowMs:Date.now(),bookings:[],requestsEnabled:true,venues:[]};
+ mountRiderExcursions(container,{allowRequest:true,placesLoader,fetcher:async(path,opts)=>{calls.push([path,opts?.body]);return Response.json(path.endsWith('/duration')?{drivingMinutes:40}:board)}});await tick();
+ assert.equal(loads,0);await all(container).find(e=>e.className==='brc-excursion-entry').fire('click');assert.equal(loads,0);
+ const form=all(container).find(e=>e.tag==='form'),pickup=named(form,'pickup'),dropoff=named(form,'dropoff'),stop=named(form,'routeStop1'),drive=all(form).find(e=>e.type==='number');
+ await pickup.fire('focus');await pickup.fire('focus');assert.equal(loads,1);assert.equal(widgets.length,1);assert.deepEqual(widgets[0].options.fields,['formatted_address','place_id']);assert.equal(widgets[0].options.componentRestrictions.country,'us');
+ widgets[0].place={formatted_address:'123 Example Street',place_id:'test'};widgets[0].select();assert.equal(pickup.value,'123 Example Street');dropoff.value='Example dropoff';
+ await stop.fire('focus');widgets[1].place={formatted_address:'456 Example Street',place_id:'stop'};widgets[1].select();await button(form,'Estimate driving time').fire('click');
+ assert.equal(drive.value,'40');assert.deepEqual(JSON.parse(calls.at(-1)[1]),{pickup:'123 Example Street',dropoff:'Example dropoff',stops:['456 Example Street']});
+ widgets[1].place={formatted_address:'789 Example Street',place_id:'next'};widgets[1].select();assert.equal(drive.value,'');
+ widgets[0].place={name:'unresolved'};widgets[0].select();assert.equal(pickup.value,'123 Example Street');
+});
+test('unavailable Maps does not prevent manual address entry',async()=>{const input=new El('input',doc);input.value='Manual address';attachExcursionAddressAutocomplete(input,{loadPlaces:async()=>{throw Error('offline')}});await input.fire('focus');assert.equal(input.value,'Manual address')});

@@ -2,6 +2,37 @@
 // a disabled/unavailable server route leaves the existing screen unchanged.
 import {renderExcursionCard} from './command-center-card.mjs';
 import {riderTerms} from './rider-request.mjs';
+
+// Reuse the public browser key already used by the
+// standard ride-request page. This is NOT the private server routing key.
+const mapsBrowserKey="AIzaSyCMM0dxLNM7XQI5G3OBSnINeO5hcS3Ks5I";
+const placesLoads=new WeakMap();
+function loadExcursionPlaces(doc){
+ const win=doc?.defaultView;if(!win||!doc.head)return Promise.reject(Error('Maps unavailable'));
+ if(win.google?.maps?.places?.Autocomplete)return Promise.resolve(win.google.maps);
+ if(placesLoads.has(doc))return placesLoads.get(doc);
+ const promise=new Promise((resolve,reject)=>{
+  const callback='__brcExcursionPlacesReady',script=doc.createElement('script');let timer;
+  const finish=(ok)=>{win.clearTimeout(timer);script.onerror=null;if(ok&&win.google?.maps?.places?.Autocomplete)resolve(win.google.maps);else reject(Error('Maps unavailable'))};
+  if(typeof win.google?.maps?.importLibrary==='function'){win.google.maps.importLibrary('places').then(()=>finish(true),()=>finish(false));return}
+  win[callback]=()=>{finish(true);delete win[callback]};
+  script.async=true;script.src='https://maps.googleapis.com/maps/api/js?key='+encodeURIComponent(mapsBrowserKey)+'&libraries=places&loading=async&callback='+callback;
+  script.onerror=()=>{finish(false);delete win[callback]};timer=win.setTimeout(()=>finish(false),15000);doc.head.append(script);
+ });
+ placesLoads.set(doc,promise);return promise;
+}
+export function attachExcursionAddressAutocomplete(input,{loadPlaces=loadExcursionPlaces,onSelection=()=>{}}={}){
+ let attached=false,loading=false;
+ input.addEventListener('keydown',e=>{if(e.key==='Enter')e.preventDefault()});
+ input.addEventListener('focus',async()=>{if(attached||loading||input.disabled)return;loading=true;
+  try{const maps=await loadPlaces(input.ownerDocument);
+   const autocomplete=new maps.places.Autocomplete(input,{bounds:new maps.LatLngBounds({lat:34.9,lng:-98.2},{lat:36,lng:-96}),strictBounds:false,componentRestrictions:{country:'us'},fields:['formatted_address','place_id']});
+   autocomplete.addListener('place_changed',()=>{const place=autocomplete.getPlace();const address=place?.formatted_address?.trim();if(input.disabled||!place?.place_id||!address||address.length>300)return;input.value=address;onSelection(address)});
+   attached=true;
+  }catch{/* Manual address input remains available. */}finally{loading=false}
+ });
+}
+
 const riderStyles=`
 .brc-rider-excursions{color:inherit;min-width:0;margin:14px 0}
 .brc-rider-excursions [hidden]{display:none!important}
@@ -28,7 +59,7 @@ const riderStyles=`
 .brc-rider-excursions .brc-excursion-refresh{background:none;border:0;color:inherit;text-decoration:underline;padding:10px;font:inherit;cursor:pointer}
 `;
 const formatDuration=m=>Math.floor(m/60)+' hr'+(m%60?' '+m%60+' min':'');
-function renderRequest(container,{fetcher,refresh,venues,serverNowMs}){
+function renderRequest(container,{fetcher,refresh,venues,serverNowMs,placesLoader}){
  const doc=container.ownerDocument,form=doc.createElement('form'),heading=doc.createElement('h3');heading.textContent='Request a private excursion';form.append(heading);
  const intro=doc.createElement('p');intro.className='brc-excursion-note';intro.textContent='$60 per hour per vehicle · Up to 4 passengers · 1-hour minimum (2 hours for designated excursions).';form.append(intro);
  const fields={};
@@ -50,16 +81,17 @@ function renderRequest(container,{fetcher,refresh,venues,serverNowMs}){
  const durationNote=doc.createElement('p');durationNote.className='brc-excursion-note';durationNote.textContent='Include driving, stops, waiting and the final drop-off. Your driver reviews the requested time.';form.append(durationNote);
  const helper=doc.createElement('details'),helperTitle=doc.createElement('summary');helperTitle.textContent='Help me choose a duration';helper.append(helperTitle);
  const helperNote=doc.createElement('p');helperNote.className='brc-excursion-note';helperNote.textContent='Estimate driving from pickup through your stops to final drop-off, then add activity and waiting time. Google Maps estimates do not include live traffic or queues. You can enter driving time yourself.';helper.append(helperNote);
- const routeLabel=doc.createElement('label'),routeStops=doc.createElement('textarea');routeLabel.textContent='Route stops (optional; one address or place per line, up to 3)';routeStops.rows=3;routeStops.maxLength=905;routeStops.placeholder='Include all stops in your itinerary above';routeLabel.append(routeStops);helper.append(routeLabel);
+ const routeStops=[],stopLabels=[];for(let n=1;n<=3;n++){const label=doc.createElement('label'),input=doc.createElement('input');input.type='text';input.name='routeStop'+n;input.maxLength=300;input.autocomplete='off';input.placeholder='Address or place name';label.textContent='Route stop '+n+' (optional)';label.hidden=n>1;label.append(input);helper.append(label);routeStops.push(input);stopLabels.push(label)}
+ const addStop=doc.createElement('button');addStop.type='button';addStop.textContent='Add another stop';let visibleStops=1;addStop.addEventListener('click',()=>{if(visibleStops<3){stopLabels[visibleStops++].hidden=false;addStop.hidden=visibleStops===3}});helper.append(addStop);
  const routeButton=doc.createElement('button');routeButton.type='button';routeButton.textContent='Estimate driving time';helper.append(routeButton);
  function helperField(labelText){const l=doc.createElement('label'),i=doc.createElement('input');l.textContent=labelText;i.type='number';i.min='0';i.max='1440';i.step='1';i.placeholder='Minutes';l.append(i);helper.append(l);return i}
  const drive=helperField('Total driving time (minutes)'),activity=helperField('Activity and waiting time (minutes)');
  const apply=doc.createElement('button');apply.type='button';apply.textContent='Use suggested duration';helper.append(apply);form.append(helper);
  const helperStatus=doc.createElement('p');helperStatus.setAttribute('role','status');helperStatus.className='brc-excursion-note';helper.append(helperStatus);
  let routeBusy=false,routeDerived=false,routeSequence=0;
- const routeInput=()=>({pickup:pickup.value.trim(),dropoff:dropoff.value.trim(),stops:routeStops.value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean)});
+ const routeInput=()=>({pickup:pickup.value.trim(),dropoff:dropoff.value.trim(),stops:routeStops.map(s=>s.value.trim()).filter(Boolean)});
  function invalidateDrive(){routeSequence++;if(routeDerived){drive.value='';routeDerived=false;helperStatus.textContent='Route changed. Estimate driving time again or enter it yourself.'}}
- for(const field of [pickup,dropoff,routeStops])field.addEventListener('input',invalidateDrive);
+ for(const field of [pickup,dropoff,...routeStops]){field.addEventListener('input',invalidateDrive);attachExcursionAddressAutocomplete(field,{loadPlaces:placesLoader,onSelection:()=>{invalidateDrive();if(field===pickup||field===dropoff)reset()}})}
  drive.addEventListener('input',()=>{routeSequence++;routeDerived=false});
  routeButton.addEventListener('click',async()=>{if(busy||routeBusy)return;const input=routeInput();if(!input.pickup||!input.dropoff||input.stops.length>3||input.stops.some(s=>s.length>300)){helperStatus.textContent='Enter pickup and drop-off and no more than three valid stop addresses.';return}const seq=++routeSequence,key=JSON.stringify(input);routeBusy=true;routeButton.disabled=true;helperStatus.textContent='Estimating driving time…';try{const r=await post('/secure-rider/excursions/duration',input);if(seq!==routeSequence||key!==JSON.stringify(routeInput()))return;if(!Number.isSafeInteger(r.drivingMinutes)||r.drivingMinutes<0||r.drivingMinutes>1440)throw Error();drive.value=String(r.drivingMinutes);routeDerived=true;helperStatus.textContent='Estimated driving: '+formatDuration(r.drivingMinutes)+'. Add activity and waiting time, then use the suggested duration.'}catch{if(seq===routeSequence)helperStatus.textContent='Driving estimate unavailable. Check your addresses or enter driving time manually.'}finally{routeBusy=false;routeButton.disabled=busy}});
  function selectedMinimum(){const v=venueList.find(v=>v.id===select.value),time=new Date(fields.pickupMs.value).getTime();return Array.isArray(v?.highDemandWindows)&&v.highDemandWindows.some(w=>time>=w.fromMs&&time<w.toMs)?120:60}
@@ -76,10 +108,10 @@ function renderRequest(container,{fetcher,refresh,venues,serverNowMs}){
  const result=doc.createElement('p');result.setAttribute('role','status');form.append(quoteButton,estimate,terms,consent,submit,result);
  let quote=null,requestId=null,busy=false;
  function reset(){if(busy)return;quote=null;requestId=null;check.checked=false;check.disabled=true;submit.disabled=true;estimate.replaceChildren();estimate.hidden=true;result.textContent=''}
- form.addEventListener('input',ev=>{if(ev.target===drive||ev.target===activity||ev.target===routeStops)return;if(ev.target===check){submit.disabled=!quote||!check.checked||busy;return}reset()});
+ form.addEventListener('input',ev=>{if(ev.target===drive||ev.target===activity||routeStops.includes(ev.target))return;if(ev.target===check){submit.disabled=!quote||!check.checked||busy;return}reset()});
  function draft(){return {pickupMs:new Date(fields.pickupMs.value).getTime(),durationMinutes:Number(duration.value),passengers:Number(passengers.value),itinerary:{type:'private',pickup:fields.pickup.value.trim(),dropoff:fields.dropoff.value.trim(),description:fields.description.value.trim(),...(fields.venueId?{venueId:fields.venueId.value}:{})}}}
  async function post(path,body){const r=await fetcher(path,{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',redirect:'error',cache:'no-store',body:JSON.stringify(body)});if(!r.ok)throw Error();return r.json()}
- function lock(v){busy=v;for(const f of Object.values(fields))f.disabled=v;quoteButton.disabled=v;apply.disabled=v;drive.disabled=v;activity.disabled=v;routeStops.disabled=v;routeButton.disabled=v||routeBusy;check.disabled=v||!quote;submit.disabled=v||!quote||!check.checked}
+ function lock(v){busy=v;for(const f of Object.values(fields))f.disabled=v;quoteButton.disabled=v;apply.disabled=v;drive.disabled=v;activity.disabled=v;for(const stop of routeStops)stop.disabled=v;addStop.disabled=v;routeButton.disabled=v||routeBusy;check.disabled=v||!quote;submit.disabled=v||!quote||!check.checked}
  quoteButton.addEventListener('click',async()=>{if(busy||!form.reportValidity())return;reset();lock(true);try{const d=draft();const q=await post('/secure-rider/excursions/quote',{draft:d});quote={...q,draft:d};requestId=crypto.randomUUID();for(const [label,amount] of [['Estimated total',q.estimatedTotalCents],['Included pickup fee',q.pickupFeeCents],['Reservation credit',q.reservationCents],['Estimated balance',q.estimatedAfterReservationCents]]){const row=doc.createElement('div'),name=doc.createElement('span'),value=doc.createElement('strong');name.textContent=label;value.textContent=currency(amount);row.append(name,value);estimate.append(row)}const note=doc.createElement('p');note.className='brc-excursion-note';note.textContent='The $60 reservation payment is requested after driver review and credited toward your fare.';estimate.append(note);estimate.hidden=false;result.textContent='Review terms before submitting.'}catch{result.textContent='Unable to verify estimate. Check the itinerary and minimum duration.'}finally{lock(false)}});
  form.addEventListener('submit',async e=>{e.preventDefault();if(busy||!quote||!check.checked)return;lock(true);try{await post('/secure-rider/excursions/request',{draft:quote.draft,requestId,acknowledged:true,policyVersion:quote.policyVersion,estimatedTotalCents:quote.estimatedTotalCents,pickupFeeCents:quote.pickupFeeCents,minimumMinutes:quote.minimumMinutes});result.textContent='Request submitted for driver review. No payment has been taken.';quote=null;await refresh()}catch{result.textContent='Request could not be confirmed. Retry this request or calculate a new estimate.'}finally{lock(false)}});
  container.append(form);
@@ -141,7 +173,7 @@ export function mountDriverExcursions(container,{fetcher=fetch}={}){
  refresh().finally(()=>{if(enabled&&!disposed)interval=setInterval(refresh,15000)});
  return ()=>{disposed=true;if(interval!==null)clearInterval(interval);container.hidden=true};
 }
-export function mountRiderExcursions(container,{fetcher=fetch,allowRequest=false}={}){
+export function mountRiderExcursions(container,{fetcher=fetch,allowRequest=false,placesLoader=loadExcursionPlaces}={}){
  let disposed=false;
  async function refresh(){
   try{
@@ -187,7 +219,7 @@ export function mountRiderExcursions(container,{fetcher=fetch,allowRequest=false
    container.replaceChildren(...nodes);
    if(allowRequest&&board.requestsEnabled===true){
     const entry=doc.createElement('button'),name=doc.createElement('strong'),caption=doc.createElement('span'),panel=doc.createElement('div');entry.type='button';entry.className='brc-excursion-entry';name.textContent='Private Excursions';caption.textContent='Private hourly transportation · $60/hr';entry.append(name,caption);panel.hidden=true;entry.setAttribute('aria-expanded','false');
-    entry.addEventListener('click',()=>{panel.hidden=!panel.hidden;entry.setAttribute('aria-expanded',String(!panel.hidden));if(!panel.hidden&&!panel.childElementCount)renderRequest(panel,{fetcher,refresh,venues:board.venues,serverNowMs:board.serverNowMs})});
+    entry.addEventListener('click',()=>{panel.hidden=!panel.hidden;entry.setAttribute('aria-expanded',String(!panel.hidden));if(!panel.hidden&&!panel.childElementCount)renderRequest(panel,{fetcher,refresh,venues:board.venues,serverNowMs:board.serverNowMs,placesLoader})});
     container.append(entry,panel);
    }
    container.hidden=false;
