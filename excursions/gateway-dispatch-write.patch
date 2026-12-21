@@ -1,0 +1,185 @@
+--- a/dispatch-automation.js
++++ b/dispatch-automation.js
+@@ -1189,66 +1189,32 @@
+   return null;
+ }
+ 
+-function validBookingBody(body, method) {
+-  if (!object(body)) return false;
+-
+-  const allowed = method === 'POST'
+-    ? [
+-        'source',
+-        'rider_name',
+-        'rider_phone',
+-        'riderId',
+-        'rider_id',
+-        'pickup',
+-        'dropoff',
+-        'time',
+-        'notes',
+-        'stops',
+-        'partySize',
+-        'luggageCount',
+-        'scheduledFor',
+-        'metadata'
+-      ]
+-    : [
+-        'status',
+-        'vehicle',
+-        'pickup',
+-        'dropoff',
+-        'stops',
+-        'rider',
+-        'scheduledFor',
+-        'metadata'
+-      ];
+-
+-  if (Object.keys(body).some(k => !allowed.includes(k))) return false;
+-
+-  if (method === 'POST' && 'scheduledFor' in body) {
+-    if (typeof body.scheduledFor !== 'string' || !Number.isFinite(Date.parse(body.scheduledFor))) {
+-      return false;
+-    }
+-  }
+-
+-  if (method === 'PUT') {
+-    if (!Object.keys(body).length) return false;
+-
+-    if ('status' in body && !RIDE_STATUSES.has(body.status)) {
+-      return false;
+-    }
+-
+-    if (
+-      'metadata' in body &&
+-      (
+-        !object(body.metadata) ||
+-        Object.keys(body.metadata).some(
+-          k => !['notes', 'manualTimeText', 'luggageCount'].includes(k)
+-        )
+-      )
+-    ) {
+-      return false;
+-    }
+-  }
+-
+-  return true;
++// Explicit write contract: no unreviewed identity, silent fallback, or
++// generated idempotency identifiers. The candidate's secure hosts validate
++// complete draft fields and recompute price/dispatch windows server-side.
++const dispatchKeys=(v,keys)=>object(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
++const dispatchCommandId=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(v);
++const dispatchWhole=v=>Number.isSafeInteger(v)&&v>=0;
++function validBookingBody(body,method){
++ if(!object(body))return false;
++ if(method==='POST'){
++  if(body.action==='quote')return dispatchKeys(body,['action','draft'])&&object(body.draft);
++  return body.action==='create'&&dispatchKeys(body,['action','draft','requestId','estimateCents'])&&object(body.draft)&&dispatchCommandId(body.requestId)&&dispatchWhole(body.estimateCents);
++ }
++ if(method!=='PUT'||!dispatchCommandId(body.commandId)||!dispatchWhole(body.expectedRevision)||body.expectedRevision<1)return false;
++ if(body.action==='edit')return dispatchKeys(body,['action','draft','commandId','expectedRevision','estimateCents'])&&object(body.draft)&&(body.estimateCents===null||dispatchWhole(body.estimateCents));
++ if(body.action!=='transition'||!RIDE_STATUSES.has(body.status)||body.status==='REQUESTED')return false;
++ const keys=['action','commandId','expectedRevision','status',...(Object.hasOwn(body,'paymentMethod')?['paymentMethod']:[])];
++ return dispatchKeys(body,keys)&&(!Object.hasOwn(body,'paymentMethod')||(body.status==='ACCEPTED'&&['square','cash','cash_app','venmo'].includes(body.paymentMethod)));
++}
++async function dispatchWriteAuthorized(request,env){
++ // Access still authenticates the existing service token at the edge. Recheck
++ // the same credentials here for defense in depth on the write-only binding.
++ const pairs=[[request.headers.get('CF-Access-Client-Id'),env.DISPATCH_CLIENT_ID],[request.headers.get('CF-Access-Client-Secret'),env.DISPATCH_CLIENT_SECRET]];
++ if(pairs.some(([a,b])=>typeof a!=='string'||typeof b!=='string'||!a||!b||a.length>1024||b.length>1024))return false;
++ const enc=new TextEncoder();let diff=0;
++ for(const [a,b] of pairs){const [x,y]=await Promise.all([crypto.subtle.digest('SHA-256',enc.encode(a)),crypto.subtle.digest('SHA-256',enc.encode(b))]);diff|=crypto.subtle.timingSafeEqual(x,y)?0:1}
++ return diff===0;
+ }
+ 
+ function normalizeStatusBody(body) {
+@@ -1442,7 +1408,10 @@
+ 
+     // Keep the existing bookings service binding in use for dispatch so
+     // the already-verified production dispatch behavior remains unchanged.
+-    if (route.service === 'bookings' && env.DISPATCH_BOOKINGS) {
++    if (route.service === 'bookings' && method !== 'GET') {
++      if (!env.DISPATCH_WRITES || env.BRC_PRIVATE_DISPATCH_WRITE_ENABLED !== 'true') return reply({error:'Secure dispatch writes unavailable'},503);
++      response = await env.DISPATCH_WRITES.fetch(SERVICES.bookings+route.path,{method,redirect:'manual',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
++    } else if (route.service === 'bookings' && env.DISPATCH_BOOKINGS) {
+       response = await env.DISPATCH_BOOKINGS.fetch(
+         SERVICES.bookings + route.path,
+         {
+@@ -1584,6 +1553,7 @@
+     body = parsed.body;
+ 
+     if (route.service === 'bookings') {
++      if (!await dispatchWriteAuthorized(request,env)) return reply({error:'Unauthorized'},403);
+       if (!validBookingBody(body, request.method)) {
+         return reply({ error: 'Dispatch fields not allowed' }, 400);
+       }
+@@ -1659,36 +1629,39 @@
+   return (Array.isArray(value) ? value : []).map(s => String(s?.address || s || '').trim()).filter(Boolean);
+ }
+ 
+-async function writeConflictInput(env, p) {
+-  if (!object(p)) return null;
+-  if (p.operation === 'create') {
+-    const data = p.data;
+-    if (!object(data)) return null;
+-    const scheduledFor = String(data.scheduledFor || '').trim();
+-    const pickup = String(data.pickup || '').trim();
+-    const dropoff = String(data.dropoff || '').trim();
+-    if (!scheduledFor || !Number.isFinite(Date.parse(scheduledFor))) return { error: 'Chat-created rides require a valid scheduledFor time so Conflict Guard can run' };
+-    const candidate = normalizeConflictBody({ scheduledFor, pickup, dropoff, stops: stopAddresses(data.stops), bufferMinutes: 15 });
+-    if (!candidate) return { error: 'Ride details are incomplete for Conflict Guard' };
+-    return candidate;
+-  }
+-  if (p.operation === 'update' && ID.test(String(p.bookingId || '')) && object(p.data)) {
+-    const data = p.data;
+-    const status = String(data.status || '').toUpperCase();
+-    const changesTripShape = ('scheduledFor' in data) || ('pickup' in data) || ('dropoff' in data) || ('stops' in data);
+-    const acceptingRide = status === 'ACCEPTED';
+-    if (!changesTripShape && !acceptingRide) return null;
+-    const existing = await readBookingForWriteGuard(env, p.bookingId);
+-    const scheduledFor = 'scheduledFor' in data ? String(data.scheduledFor || '').trim() : String(existing.scheduledFor || '').trim();
+-    if (!scheduledFor || !Number.isFinite(Date.parse(scheduledFor))) return { error: 'Scheduled ride time is required for Conflict Guard' };
+-    const pickup = 'pickup' in data ? String(data.pickup?.address || '').trim() : String(existing?.pickup?.address || '').trim();
+-    const dropoff = 'dropoff' in data ? String(data.dropoff?.address || '').trim() : String(existing?.dropoff?.address || '').trim();
+-    const stops = 'stops' in data ? stopAddresses(data.stops) : stopAddresses(existing.stops);
+-    const candidate = normalizeConflictBody({ scheduledFor, pickup, dropoff, stops, bookingId: String(p.bookingId), bufferMinutes: 15 });
+-    if (!candidate) return { error: 'Ride details are incomplete for Conflict Guard' };
+-    return candidate;
+-  }
+-  return null;
++async function writeConflictInput(env,p){
++ if(!object(p))return null;
++ if(p.operation==='create'){
++  if(!validBookingBody(p.data,'POST'))return {error:'Secure quote/create command required'};
++  if(p.data.action==='quote')return null;
++  const d=p.data.draft;
++  if(typeof d.scheduledFor!=='string'||!Number.isFinite(Date.parse(d.scheduledFor)))return {error:'Chat-created rides require a scheduled pickup; use secure Command Center for immediate rides'};
++  return normalizeConflictBody({scheduledFor:d.scheduledFor,pickup:d.pickup,dropoff:d.dropoff,stops:stopAddresses(d.stops),bufferMinutes:15})||{error:'Ride details incomplete for Conflict Guard'};
++ }
++ if(p.operation==='update'){
++  if(!ID.test(String(p.bookingId||''))||!validBookingBody(p.data,'PUT'))return {error:'Secure revision-bound command required'};
++  const data=p.data;
++  if(data.action==='transition'&&data.status!=='ACCEPTED')return null;
++  const existing=await readBookingForWriteGuard(env,p.bookingId);
++  if(existing.revision!==data.expectedRevision)return {error:'Booking revision changed; reload before retrying'};
++  if(data.action==='edit'){
++   const d=data.draft;
++   const change=JSON.stringify([d.pickup,d.dropoff,stopAddresses(d.stops),d.scheduledFor])!==JSON.stringify([existing.pickup?.address,existing.dropoff?.address,stopAddresses(existing.stops),existing.scheduledFor]);
++   if(!change)return null;
++   if(existing.metadata?.planBy==='dropoff')return {error:'Drop-off timed itinerary changes require secure Command Center review'};
++   if(typeof d.scheduledFor!=='string'||!Number.isFinite(Date.parse(d.scheduledFor)))return {error:'Unscheduled itinerary changes require secure Command Center review'};
++   return normalizeConflictBody({scheduledFor:d.scheduledFor,pickup:d.pickup,dropoff:d.dropoff,stops:stopAddresses(d.stops),bookingId:p.bookingId,bufferMinutes:15})||{error:'Ride details incomplete for Conflict Guard'};
++  }
++  let scheduledFor=existing.scheduledFor;
++  if(existing.metadata?.planBy==='dropoff'){
++   const mins=existing.metrics?.minutes;
++   if(!Number.isFinite(mins)||mins<=0||!Number.isFinite(Date.parse(scheduledFor)))return {error:'Unverified pickup time; use secure Command Center'};
++   scheduledFor=new Date(Date.parse(scheduledFor)-mins*60000).toISOString();
++  }
++  if(!Number.isFinite(Date.parse(scheduledFor)))return {error:'Scheduled pickup required for Conflict Guard'};
++  return normalizeConflictBody({scheduledFor,pickup:existing.pickup?.address,dropoff:existing.dropoff?.address,stops:stopAddresses(existing.stops),bookingId:p.bookingId,bufferMinutes:15})||{error:'Ride details incomplete for Conflict Guard'};
++ }
++ return null;
+ }
+ 
+ export function operationRequest(p) {
