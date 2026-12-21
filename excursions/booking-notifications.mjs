@@ -40,7 +40,11 @@ export class BookingNotifications{
 }
 export function oneSignalSender(env,fetcher=fetch){
  return async(row,message)=>{
-  if(!notificationsEnabled(env)||!env.EXCURSION_ONESIGNAL_APP_ID||!env.EXCURSION_ONESIGNAL_API_KEY)return 'review';
+  if(!notificationsEnabled(env))return 'review';
+  if(typeof env.PRIVATE_BOOKING_PUSH?.send==='function'){
+   try{const result=await env.PRIVATE_BOOKING_PUSH.send({kind:row.kind,recipient:row.recipient,uuid:row.uuid});return ['accepted','pending','review'].includes(result)?result:'review'}catch{return 'pending'}
+  }
+  if(!env.EXCURSION_ONESIGNAL_APP_ID||!env.EXCURSION_ONESIGNAL_API_KEY)return 'review';
   const response=await fetcher('https://api.onesignal.com/notifications?c=push',{
    method:'POST',headers:{Authorization:'Key '+env.EXCURSION_ONESIGNAL_API_KEY,'Content-Type':'application/json'},
    body:JSON.stringify({app_id:env.EXCURSION_ONESIGNAL_APP_ID,include_aliases:{external_id:[row.recipient]},target_channel:'push',idempotency_key:row.uuid,headings:{en:'Big Red Connect'},contents:{en:message},ttl:600}),

@@ -53,3 +53,11 @@ test('owner board reports only aggregate notification states; rider board exclud
  assert.equal(lock.readOperationalBoard({role:'rider',id:'rider-a'},now),null);
  assert.equal(lock.readOwnedExcursions({role:'rider',id:'rider-a'},now).notificationSummary,undefined);
 });
+
+test('private notification binding receives only the fixed kind, recipient and retry UUID',async()=>{
+ const calls=[],row={kind:'driver_request',recipient:'admin_driver_live',uuid:'12345678-1234-4234-8234-123456789abc',event_key:'private-booking',phone:'private'};
+ const e={...env,PRIVATE_BOOKING_PUSH:{send:async input=>{calls.push(input);return 'accepted'}}};
+ assert.equal(await oneSignalSender(e,()=>assert.fail('duplicate provider call'))(row,'ignored'),'accepted');
+ assert.deepEqual(calls,[{kind:row.kind,recipient:row.recipient,uuid:row.uuid}]);
+ assert.equal(await oneSignalSender({...e,EXCURSION_NOTIFICATIONS_ENABLED:'false'},()=>assert.fail())(row,'ignored'),'review');assert.equal(calls.length,1);
+});

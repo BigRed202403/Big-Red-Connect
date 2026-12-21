@@ -31,3 +31,8 @@ test('Maps smoke action is gated and owner-only with no untrusted parameters',as
  const req=(body={action:'maps_smoke'},headers={})=>new Request(origin+'/secure-admin/migration',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
  assert.equal((await h(owner)(req(),env)).status,404);assert.equal((await h(null)(req(),e)).status,401);assert.equal((await h(owner)(req({action:'maps_smoke',destination:'arbitrary'}),e)).status,400);assert.equal((await h(owner)(req({action:'maps_smoke'},{'Sec-Fetch-Site':'cross-site'}),e)).status,404);assert.equal((await h(owner)(req(),e)).status,200);assert.equal(calls,1);
 });
+
+test('private push readiness exposes only a fixed aggregate owner subscription count',async()=>{
+ const x=await checkProductionConnections({...env,PRIVATE_BOOKING_PUSH:{checkOwner:async()=>({status:'verified',enabledPushSubscriptions:2,private:'do-not-disclose'})}},{fetcher:async()=>Response.json({locations:[]})});
+ assert.equal(x.push,'verified');assert.equal(x.pushSubscriptions,2);assert.doesNotMatch(JSON.stringify(x),/do-not-disclose/);
+});
