@@ -1,3 +1,4 @@
+import {sharedPaymentView} from './shared-payment-view.mjs';
 // Read-only internal financial view. The authenticated Admin gateway must authorize
 // callers before invoking it. Never publish this data via a public KV projection.
 // These are operational booking records, not bank/Square payout or accounting totals.
@@ -92,12 +93,25 @@ function summarize(row){
  const knownFeeCents=feeValues.filter(Number.isSafeInteger).reduce((a,b)=>{const n=a+b;if(!Number.isSafeInteger(n))throw Error('Fee overflow');return n},0);
  return {knownFeeCents,missingFeeCount,verifiedSquarePaymentCount:feeValues.length,bookingId:row.id,revision:row.revision,rideKind:kind,rideStatus:b.status,paymentMethod:b.paymentMethod??null,status:reviewRequired?'review_required':status,underlyingStatus:status,reviewRequired,issues:[...flags],finalFareCents:finalFare,recordedReceiptsCents:received,recordedRefundsCents:refunded,refundDueCents:refundDue,recordedOutstandingCents:outstanding,reservationDueCents:reservationDue,unappliedVerifiedCents:unapplied,settledMs:b.settledMs??null};
 }
-export function readFinancialPage(sql,{after='',limit=25}={}){
+// Preserve legacy reconciliation unless this exact booking has shared evidence.
+function summarizeIntegrated(sql,row,now){
+ const legacy=summarize(row),shared=sharedPaymentView(sql,row.id,now,{owner:true});
+ if(!shared)return legacy;
+ const state=shared.rideStatus;
+ const underlyingStatus=shared.refundDueCents>0?'refund_pending':shared.status==='cancelled'||shared.status==='expired'?(shared.receivedCents>0?'retained_payment':'not_due'):shared.status;
+ const sharedSquare=sql.exec("SELECT reference FROM shared_square_checkouts WHERE booking_id=? AND state IN ('applied','late','refunded_late')",row.id).toArray();
+ // Fee snapshots are not fabricated; retain verified legacy fees and explicitly count shared receipts awaiting fee data.
+ return {...legacy,underlyingStatus,status:shared.reviewRequired?'review_required':underlyingStatus,reviewRequired:shared.reviewRequired,issues:shared.issues,paymentMethod:shared.paymentMethod,finalFareCents:shared.finalFareCents,recordedReceiptsCents:shared.recordedReceiptsCents,recordedRefundsCents:shared.recordedRefundsCents,refundDueCents:shared.refundDueCents,recordedOutstandingCents:shared.recordedOutstandingCents,reservationDueCents:shared.reservationDueCents,unappliedVerifiedCents:shared.unappliedSquareCents,tipCents:shared.tipCents,verifiedSquarePaymentCount:legacy.verifiedSquarePaymentCount+sharedSquare.length,missingFeeCount:legacy.missingFeeCount+sharedSquare.length};
+}
+const summarizeFor=(sql,row,shared,now)=>shared?summarizeIntegrated(sql,row,now):summarize(row);
+export function readFinancialPage(sql,{after='',limit=25,shared=false,now=Date.now()}={}){
  if(typeof after!=='string'||after.length>200||!Number.isSafeInteger(limit)||limit<1||limit>100)throw Error('Invalid financial page');
  const rows=sql.exec(FINANCIAL_SELECT+' WHERE b.id>? ORDER BY b.id LIMIT ?',after,limit+1).toArray();
- const items=rows.slice(0,limit).map(summarize);
+ const items=rows.slice(0,limit).map(row=>summarizeFor(sql,row,shared,now));
  const pageTotals={recordedReceiptsCents:0,recordedRefundsCents:0,refundDueCents:0,recordedOutstandingCents:0,reservationDueCents:0,unappliedVerifiedCents:0,reviewCount:0,knownFeeCents:0,missingFeeCount:0,verifiedSquarePaymentCount:0};
+ if(shared)pageTotals.tipCents=0;
  for(const item of items){
+  if(shared)pageTotals.tipCents=safeAdd(pageTotals.tipCents,item.tipCents??0);
   for(const key of ['recordedReceiptsCents','recordedRefundsCents','refundDueCents','recordedOutstandingCents','reservationDueCents','unappliedVerifiedCents'])pageTotals[key]=safeAdd(pageTotals[key],item[key]);
   if(item.reviewRequired)pageTotals.reviewCount++;
   pageTotals.knownFeeCents+=item.knownFeeCents;
@@ -127,18 +141,19 @@ const FINANCIAL_SELECT=`SELECT b.id,b.revision,b.record,
  LEFT JOIN square_fee_snapshots pf ON pf.payment_id=COALESCE(p.reference,hb.payment_id) AND pf.booking_id=b.id AND pf.purpose='balance'
 `;
 // Single booking only; caller must authorize access before reading.
-export function readDriverPayment(sql,id){
+export function readDriverPayment(sql,id,{shared=false,now=Date.now()}={}){
  if(!valid(id)||id.length>200)throw Error('Invalid booking');
  const row=sql.exec(FINANCIAL_SELECT+' WHERE b.id=?',id).toArray()[0];
  if(!row)return null;
- const v=summarize(row);
+ const v=summarizeFor(sql,row,shared,now);
  return Object.fromEntries(['bookingId','revision','rideKind','rideStatus','paymentMethod','status','reviewRequired','finalFareCents','recordedReceiptsCents','recordedRefundsCents','refundDueCents','recordedOutstandingCents','reservationDueCents'].map(k=>[k,v[k]]));
 }
 
 // Rider-facing receipt/status. Never expose operator identity, provider references,
 // internal review reasons, or another booking. Ownership is checked by the gateway.
-export function readRiderPayment(sql,id){
- const v=readDriverPayment(sql,id);
+export function readRiderPayment(sql,id,options={}){
+ if(options.shared){const view=sharedPaymentView(sql,id,options.now??Date.now());if(view)return view}
+ const v=readDriverPayment(sql,id,options);
  if(!v)return null;
  const review=v.reviewRequired||v.status==='untracked';
  return {bookingId:v.bookingId,revision:v.revision,rideKind:v.rideKind,status:v.status,

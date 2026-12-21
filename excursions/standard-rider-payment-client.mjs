@@ -16,8 +16,8 @@ export async function showStandardRiderPayment(container,bookingId,{client=creat
  const doc=container.ownerDocument,status=doc.createElement('p');status.setAttribute('role','status');status.textContent='Checking payment…';container.replaceChildren(status);
  try{
   const v=await client.receipt(bookingId);
-  if(v.receiptAvailable&&v.status==='paid'){status.textContent='Paid in full · '+money(v.receivedCents)+' · '+(v.paymentMethod==='square'?'Card':v.paymentMethod==='cash_app'?'Cash App':v.paymentMethod==='venmo'?'Venmo':'Cash');return}
-  if(v.paymentMethod!=='square'){status.textContent=v.status==='balance_due'?'Amount due: '+money(v.balanceDueCents)+' · Pay your driver.':'Payment status requires driver review.';return}
+  if(v.receiptAvailable&&v.status==='paid'){status.textContent='Paid in full · '+money(v.receivedCents)+' · '+(v.paymentMethod==='square'?'Card':v.paymentMethod==='cash_app'?'Cash App':v.paymentMethod==='venmo'?'Venmo':v.paymentMethod==='mixed'?'Mixed methods':'Cash');return}
+  if(v.paymentMethod!=='square'){status.textContent=v.status==='balance_due'?'Amount due: '+money(v.balanceDueCents)+' · Pay your driver.':v.status==='reservation_due'?'Reservation remaining: '+money(v.reservationDueCents)+' · Contact your driver.':v.status==='deposit_received'?'Reservation received · '+money(v.reservationPaidCents??v.receivedCents):'Payment status requires driver review.';return}
   if(!['balance_due','review_required'].includes(v.status)){status.textContent='Payment not available yet.';return}
   status.textContent=v.status==='balance_due'?'Amount due: '+money(v.balanceDueCents):'Check or resume your existing card payment.';
   const pay=doc.createElement('button'),verify=doc.createElement('button');pay.type=verify.type='button';pay.className=verify.className='btn btn-secondary';pay.textContent='Open secure Square checkout';verify.textContent='Verify payment';
@@ -35,3 +35,4 @@ export async function showStandardRiderPayment(container,bookingId,{client=creat
   pay.addEventListener('click',()=>act('open'));verify.addEventListener('click',()=>act('verify'));container.append(pay,verify);
  }catch{status.textContent='Payment status unavailable. Please try again or text RED.'}
 }
+

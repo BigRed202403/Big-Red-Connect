@@ -3,11 +3,12 @@
 const money=n=>Number.isSafeInteger(n)&&n>=0?new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(n/100):'Unavailable';
 const feeMoney=n=>Number.isSafeInteger(n)?new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(n/100):'Unavailable';
 const labels={not_due:'Not due',untracked:'Not tracked',refund_pending:'Refund pending',refunded:'Refunded',balance_due:'Balance due',reservation_due:'Reservation due',paid:'Paid',retained_payment:'Payment retained',deposit_received:'Deposit received',review_required:'Review required'};
-const methods={square:'Square',cash:'Cash',cash_app:'Cash App',venmo:'Venmo'};
+const methods={square:'Square',cash:'Cash',cash_app:'Cash App',venmo:'Venmo',mixed:'Mixed methods'};
 const metrics=[['Recorded receipts','recordedReceiptsCents'],['Recorded refunds','recordedRefundsCents'],['Refunds due','refundDueCents'],['Recorded outstanding balances','recordedOutstandingCents'],['Reservations due','reservationDueCents'],['Verified payments not yet applied','unappliedVerifiedCents']];
 export function financePanelModel(page){
  if(!Array.isArray(page?.items)||page.items.length>100||!page.pageTotals||!(page.nextCursor===null||typeof page.nextCursor==='string'&&page.nextCursor.length>0&&page.nextCursor.length<=200))throw Error('Invalid financial page');
  const totals=metrics.map(([label,key])=>({label,value:money(page.pageTotals[key])}));
+ if(Number.isSafeInteger(page.pageTotals.tipCents))totals.push({label:'Recorded tips',value:money(page.pageTotals.tipCents)});
  const feeCount=page.pageTotals.verifiedSquarePaymentCount,missing=page.pageTotals.missingFeeCount;
  totals.push({label:'Known Square processing fees',value:feeCount>missing?feeMoney(page.pageTotals.knownFeeCents):feeCount===0?'$0.00':'Unavailable'});
  totals.push({label:'Verified payments awaiting fee data',value:Number.isSafeInteger(missing)&&missing>=0?String(missing):'Unavailable'});
@@ -19,6 +20,7 @@ export function financePanelModel(page){
   reviewRequired:b.reviewRequired===true||b.status==='review_required',
   method:methods[b.paymentMethod]??'Not recorded',
   fare:money(b.finalFareCents),received:money(b.recordedReceiptsCents),refunded:money(b.recordedRefundsCents),
+  ...(Number.isSafeInteger(b.tipCents)?{tip:money(b.tipCents)}:{}),
   refundDue:money(b.refundDueCents),outstanding:money(b.recordedOutstandingCents),reservationDue:money(b.reservationDueCents),
   unapplied:money(b.unappliedVerifiedCents),
   fees:b.verifiedSquarePaymentCount>b.missingFeeCount?feeMoney(b.knownFeeCents):b.verifiedSquarePaymentCount===0?'Not applicable':'Unavailable',
@@ -53,6 +55,7 @@ export function mountAdminFinancePanel(container,{loadPage}={}){
     card.append(element('h3',item.kind+' · '+item.id),element('p',item.status,item.reviewRequired?'brc-finance-review':''));
     const dl=element('dl');
     for(const [label,value] of [['Payment method',item.method],['Final fare',item.fare],['Recorded receipts',item.received],['Recorded refunds',item.refunded],['Refund due',item.refundDue],['Recorded outstanding',item.outstanding],['Reservation due',item.reservationDue],['Verified unapplied',item.unapplied],['Known Square fees',item.fees],['Payments awaiting fee data',item.missingFees]])pair(dl,label,value);
+    if(item.tip!==undefined)pair(dl,'Recorded tips',item.tip);
     card.append(dl);
     if(item.reviewRequired){card.append(element('p','Review before collecting or refunding.'));const ul=element('ul');for(const issue of item.issues)ul.append(element('li',issue));card.append(ul)}
     section.append(card);
@@ -67,3 +70,4 @@ export function mountAdminFinancePanel(container,{loadPage}={}){
  const ready=refresh();
  return {ready,refresh,dispose(){disposed=true;generation++;container.replaceChildren()}};
 }
+

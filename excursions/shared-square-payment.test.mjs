@@ -146,3 +146,13 @@ test('manual balance gateway requires an explicit received-funds acknowledgment'
  assert.throws(()=>f.c.recordAcknowledgedSharedBalance(input,pickup+21*m),/Confirmed manual/);
  assert.equal(f.c.recordAcknowledgedSharedBalance({...input,confirmedReceived:true},pickup+21*m).booking.paymentStatus,'paid');
 });
+
+test('integrated finance and rider views preserve actual partial and mixed receipts without a second collectible balance',async t=>{
+ const {readFinancialPage,readRiderPayment}=await import('./financial-reconciliation.mjs');
+ const f=fixture(t);f.standard();f.terms();f.receipt();
+ let page=readFinancialPage(f.c.sql,{shared:true,now:now+m});
+ const row=page.items.find(v=>v.bookingId==='s');assert.equal(row.recordedReceiptsCents,400);assert.equal(row.reservationDueCents,600);assert.equal(row.reviewRequired,false);
+ assert.equal(readRiderPayment(f.c.sql,'s',{shared:true,now:now+m}).reservationDueCents,600);
+ const a=adapter(f);a.begin();page=readFinancialPage(f.c.sql,{shared:true,now:now+m});assert.equal(page.items.find(v=>v.bookingId==='s').reviewRequired,true);assert.equal(page.pageTotals.reservationDueCents,0);
+ await a.create();await a.verify();page=readFinancialPage(f.c.sql,{shared:true,now:now+m});assert.equal(page.items.find(v=>v.bookingId==='s').paymentMethod,'mixed');assert.equal(page.pageTotals.recordedReceiptsCents,1000);assert.equal(page.pageTotals.missingFeeCount,1);
+});

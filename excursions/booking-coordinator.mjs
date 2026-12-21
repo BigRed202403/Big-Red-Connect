@@ -143,13 +143,13 @@ export class BookingCoordinator extends ReservationLock {
   }
   if(request.method==='GET'&&new URL(request.url).pathname==='/rider-payment'){
    try{
-    const view=readRiderPayment(this.sql,new URL(request.url).searchParams.get('id'));
+    const view=readRiderPayment(this.sql,new URL(request.url).searchParams.get('id'),{shared:sharedLedgerEnabled(this.env)});
     return Response.json(view??{error:'not found'},{status:view?200:404,headers:{'Cache-Control':'no-store'}});
    }catch{return Response.json({error:'payment view unavailable'},{status:503})}
   }
   if(request.method==='GET'&&new URL(request.url).pathname==='/driver-payment'){
    try{
-    const view=readDriverPayment(this.sql,new URL(request.url).searchParams.get('id'));
+    const view=readDriverPayment(this.sql,new URL(request.url).searchParams.get('id'),{shared:sharedLedgerEnabled(this.env)});
     return Response.json(view??{error:'not found'},{status:view?200:404,headers:{'Cache-Control':'no-store'}});
    }catch{return Response.json({error:'payment view unavailable'},{status:503})}
   }
@@ -157,7 +157,7 @@ export class BookingCoordinator extends ReservationLock {
   if(request.method==='GET'&&new URL(request.url).pathname==='/finance'){
    try{
     const p=new URL(request.url).searchParams;
-    return Response.json(readFinancialPage(this.sql,{after:p.get('after')??'',limit:Number(p.get('limit')??25)}),{headers:{'Cache-Control':'no-store'}});
+    return Response.json(readFinancialPage(this.sql,{after:p.get('after')??'',limit:Number(p.get('limit')??25),shared:sharedLedgerEnabled(this.env)}),{headers:{'Cache-Control':'no-store'}});
    }catch{return Response.json({error:'financial view unavailable'},{status:503})}
   }
   // Do not allow arbitrary paths to fall through to dispatch commands.
