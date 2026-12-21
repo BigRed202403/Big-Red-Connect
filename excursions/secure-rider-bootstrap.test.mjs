@@ -15,3 +15,15 @@ test('secure bootstrap rejects mismatched identity and unavailable profile',asyn
  await assert.rejects(()=>bootstrapSecureRider({target,request:async(url)=>Response.json({riderId:url.endsWith('/profile')?'rider-test':'rider-other'})}));
  await assert.rejects(()=>bootstrapSecureRider({target,request:async()=>new Response(null,{status:401})}));
 });
+
+test('signed-out secure deep link sends rider to phone verification, not legacy login',async()=>{
+ const nav=[],calls=[];
+ const target={location:{replace:path=>nav.push(path)},addEventListener(){assert.fail('unexpected mount')}};
+ await assert.rejects(()=>bootstrapSecureRider({target,request:async(url)=>{calls.push(url);return new Response(null,{status:401})}}));
+ assert.deepEqual(calls,['/secure-rider/profile']);assert.deepEqual(nav,['/secure-rider/login']);
+});
+test('provider outage or invalid response does not redirect or mount session',async()=>{
+ const nav=[];const target={location:{replace:path=>nav.push(path)},addEventListener(){assert.fail('unexpected mount')}};
+ for(const response of [new Response(null,{status:503}),Response.json({riderId:'legacy-id'})])await assert.rejects(()=>bootstrapSecureRider({target,request:async()=>response}));
+ assert.deepEqual(nav,[]);
+});
