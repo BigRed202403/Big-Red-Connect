@@ -1,6 +1,7 @@
 // Private reviewed identity registry. Store only a keyed phone digest and
 // canonical existing rider ID. Not an automatic migration of the legacy index.
-// No public route, arbitrary profile creation, or automatic phone reassignment.
+// No public route or automatic reassignment. Fresh verified enrollment is
+// separately gated and excluded from every fenced legacy phone and rider ID.
 import {normalizeRiderPhone} from './verified-phone-login.mjs';
 const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const validRider=x=>typeof x==='string'&&/^rider-[A-Za-z0-9_-]{1,122}$/.test(x);
@@ -11,6 +12,7 @@ export class ReviewedRiderIdentityRegistry {
   this.storage=ctx.storage;this.sql=ctx.storage.sql;
   this.sql.exec("CREATE TABLE IF NOT EXISTS reviewed_rider_identities (phone_key TEXT PRIMARY KEY, rider_id TEXT NOT NULL UNIQUE, state TEXT NOT NULL)");
   this.sql.exec("CREATE TABLE IF NOT EXISTS reviewed_rider_conflicts (kind TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(kind,value))");
+  this.sql.exec("CREATE TABLE IF NOT EXISTS fresh_rider_claims (phone_key TEXT PRIMARY KEY, rider_id TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL)");
  }
  async fetch(){return new Response('Not found',{status:404})}
  // Private RPC only; caller must authenticate the operator, independently
@@ -33,6 +35,34 @@ export class ReviewedRiderIdentityRegistry {
    return {status:'review_required'};
   });
  }
+
+ // Reserve one canonical fresh ID before any cross-object profile seed. A
+ // failed seed can be retried with the same ID, never a second profile.
+ async claimFresh(phoneKey,createdAt){
+  if(!hash(phoneKey)||typeof createdAt!=='string'||!Number.isFinite(Date.parse(createdAt)))throw Error('Identity unavailable');
+  return this.storage.transactionSync(()=>{
+   const row=this.sql.exec("SELECT * FROM reviewed_rider_identities WHERE phone_key=?",phoneKey).toArray()[0];
+   const conflict=this.sql.exec("SELECT value FROM reviewed_rider_conflicts WHERE (kind='phone' AND value=?) OR (kind='rider' AND value=?)",phoneKey,row?.rider_id??'').toArray().length;
+   if(conflict)return null;
+   if(row){
+    const claim=this.sql.exec("SELECT * FROM fresh_rider_claims WHERE phone_key=?",phoneKey).toArray()[0];
+    return row.state==='pending_new'&&claim?.rider_id===row.rider_id?{riderId:claim.rider_id,createdAt:claim.created_at}:null;
+   }
+   const riderId='rider-new-'+crypto.randomUUID();
+   this.sql.exec("INSERT INTO reviewed_rider_identities VALUES(?,?,'pending_new')",phoneKey,riderId);
+   this.sql.exec("INSERT INTO fresh_rider_claims VALUES(?,?,?)",phoneKey,riderId,createdAt);
+   return {riderId,createdAt};
+  });
+ }
+ async completeFresh(phoneKey,riderId){
+  if(!hash(phoneKey)||!validRider(riderId))return false;
+  return this.storage.transactionSync(()=>{
+   const row=this.sql.exec("SELECT * FROM reviewed_rider_identities WHERE phone_key=?",phoneKey).toArray()[0],claim=this.sql.exec("SELECT * FROM fresh_rider_claims WHERE phone_key=?",phoneKey).toArray()[0];
+   if(row?.rider_id!==riderId||claim?.rider_id!==riderId||!['pending_new','approved'].includes(row.state)||this.sql.exec("SELECT value FROM reviewed_rider_conflicts WHERE (kind='phone' AND value=?) OR (kind='rider' AND value=?)",phoneKey,riderId).toArray().length)return false;
+   this.sql.exec("UPDATE reviewed_rider_identities SET state='approved' WHERE phone_key=?",phoneKey);
+   return true;
+  });
+ }
  async resolve(phoneKey){
   if(!hash(phoneKey))return null;
   const row=this.sql.exec("SELECT rider_id,state FROM reviewed_rider_identities WHERE phone_key=?",phoneKey).toArray()[0];
@@ -46,7 +76,7 @@ export class ReviewedRiderIdentityRegistry {
   return {phoneKey:row.phone_key};
  }
 }
-export async function createReviewedRiderIdentityService({environment,productionReady=false,registry,loadExistingProfile,authenticateOwner,origin,phoneKeySecret}={}){
+export async function createReviewedRiderIdentityService({environment,productionReady=false,registry,loadExistingProfile,authenticateOwner,origin,phoneKeySecret,freshEnrollment}={}){
  if((environment!=='staging'&&!(environment==='production'&&productionReady===true))||!['approve','resolve','resolveRider'].every(k=>typeof registry?.[k]==='function')||typeof loadExistingProfile!=='function'||typeof authenticateOwner!=='function'||typeof origin!=='string'||!origin.startsWith('https://')||new URL(origin).origin!==origin||!(phoneKeySecret instanceof Uint8Array)||phoneKeySecret.length!==32)throw Error('Trusted identity services required');
  const key=await crypto.subtle.importKey('raw',phoneKeySecret,{name:'HMAC',hash:'SHA-256'},false,['sign']);
  // Separate domain from the temporary verification challenges and rate limits.
@@ -55,7 +85,25 @@ export async function createReviewedRiderIdentityService({environment,production
   const profile=await loadExistingProfile(id);
   return profile?.riderId===id&&normalizeRiderPhone(profile.phone)===phone;
  }
+ if(freshEnrollment!==undefined&&(!['claimFresh','completeFresh'].every(k=>typeof registry[k]==='function')||!['readLegacy','seedProfile','now'].every(k=>typeof freshEnrollment?.[k]==='function')))throw Error('Trusted enrollment services required');
  return Object.freeze({
+  // Only after a provider-signed, one-time browser proof has been consumed.
+  // Never called by owner phone lookup or unverified login start.
+  async enrollVerifiedRider(value){
+   const phone=normalizeRiderPhone(value);if(!phone||!freshEnrollment)return null;
+   const key=await phoneKey(phone);
+   const legacy=await freshEnrollment.readLegacy();
+   if(!Array.isArray(legacy)||legacy.some(p=>!validRider(p?.riderId)||!normalizeRiderPhone(p.phone)))return null;
+   if(legacy.some(p=>normalizeRiderPhone(p.phone)===phone))return null;
+   const claim=await registry.claimFresh(key,new Date(freshEnrollment.now()).toISOString());
+   if(!claim||legacy.some(p=>p.riderId===claim.riderId))return null;
+   const profile={riderId:claim.riderId,phone,name:'',homeAddress:'',gateCode:'',notes:'',notifyPref:'both',createdAt:claim.createdAt,updatedAt:claim.createdAt};
+   // The seed adapter never overwrites; exact readback is required before
+   // activating the mapping. A racing identical retry may safely finish.
+   if(await freshEnrollment.seedProfile(profile)!==true)return null;
+   if(!await registry.completeFresh(key,claim.riderId))return null;
+   return {riderId:claim.riderId,phone};
+  },
   // The contact attestation is an explicit verified owner's decision, never
   // an assertion accepted at a rider-facing endpoint. The legacy phone index
   // alone is not sufficient, even if an SMS code was verified.

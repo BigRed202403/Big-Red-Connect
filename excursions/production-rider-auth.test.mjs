@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
+import {profileSnapshotDigest} from './private-profile-migration.mjs';
 import {createProductionRiderAuth,productionRiderAuthReady,productionQuoPreflight,PRODUCTION_LOGIN_PATH as path,PRODUCTION_QUO_PATH as hook} from './production-rider-auth.mjs';
 
 const origin='https://example.test',phone='+12025550101',other='+12025550102',business='+12025550100',secretBytes=new Uint8Array(32).fill(7);
@@ -123,4 +124,44 @@ test('Quo preflight is explicitly gated, verifies signatures, never composes rid
  assert.equal(await productionQuoPreflight(await f.signed(message),{...env,EXCURSION_ENVIRONMENT:'staging'},f.config.now),null);
  assert.equal(await productionQuoPreflight(await f.signed(message),{...env,EXCURSION_PRODUCTION_RIDER_AUTH_ENABLED:'true'},f.config.now),null);
  assert.equal(f.db.prepare('SELECT count(*) AS n FROM sqlite_master').get().n,0);
+});
+
+async function freshFixture({enabled=true,wrongDigest=false,failFirstSeed=false}={}){
+ const f=fixture(),legacy=[...f.profiles.values()].map(p=>({...p})),rows=new Map(legacy.map(p=>['profile:'+p.riderId,JSON.stringify(p)]));
+ const seeds=[];let failure=failFirstSeed;
+ Object.assign(f.env,{EXCURSION_NEW_RIDER_ENROLLMENT_ENABLED:String(enabled),EXCURSION_TRANSACTIONAL_PROFILE_READY:'true',EXCURSION_MIGRATION_PROFILE_DIGEST:wrongDigest?'a'.repeat(64):await profileSnapshotDigest(legacy),
+  LEGACY_PROFILE_SOURCE:{list:async()=>({keys:[...rows.keys()].map(name=>({name})),list_complete:true}),get:async keys=>Array.isArray(keys)?new Map(keys.map(k=>[k,rows.get(k)])):rows.get(keys)},
+  RIDER_PROFILE_PRIVATE:{getByName:id=>({read:async()=>f.profiles.get(id)??null,seed:async(key,p)=>{assert.equal(key,id);seeds.push(id);if(failure){failure=false;throw Error('temporary failure')}if(f.profiles.has(id))throw Error('already seeded');f.profiles.set(id,p);return {ok:true}}})}
+ });
+ const auth=await createProductionRiderAuth(f.config);
+ const begin=async p=>(await (await auth.fetch(f.post(path+'/inbound/begin',{phone:p}))).json());
+ const finish=async(p,b)=>auth.fetch(f.post(path+'/inbound/finish',{phone:p,browserToken:b.browserToken}));
+ async function verified(p){const b=await begin(p);assert.equal((await auth.fetch(await f.signed(b.message,p))).status,204);const res=await finish(p,b);f.advance(16*60000);return {res,b}}
+ return {...f,auth,begin,finish,verified,seeds,rows};
+}
+const freshPhone='+12025550103';
+test('fresh enrollment requires signed browser proof and never claims an unreviewed legacy phone',async()=>{
+ const f=await freshFixture();f.owner();
+ assert.equal(await f.auth.resolveReviewedPhone(freshPhone),null);assert.equal(f.seeds.length,0);
+ const b=await f.begin(freshPhone);assert.equal((await f.finish(freshPhone,b)).status,401);assert.equal(f.seeds.length,0);
+ assert.equal((await f.auth.fetch(await f.signed(b.message,freshPhone,true))).status,401);
+ assert.equal((await f.auth.fetch(await f.signed(b.message,other))).status,204);
+ assert.equal((await f.finish(freshPhone,b)).status,401);assert.equal(f.seeds.length,0);
+ assert.equal((await f.auth.fetch(await f.signed(b.message,freshPhone))).status,204);
+ const res=await f.finish(freshPhone,b);assert.equal(res.status,200);
+ const cookie=res.headers.get('Set-Cookie').split(';')[0],actor=await f.auth.authenticate(new Request(origin+path,{headers:{Cookie:cookie}}));
+ assert.match(actor.id,/^rider-new-/);assert.deepEqual(f.seeds,[actor.id]);assert.equal(f.profiles.get(actor.id).phone,freshPhone);assert.equal(f.profiles.get(actor.id).name,'');
+ assert.equal((await f.finish(freshPhone,b)).status,401);f.advance(16*60000);
+ assert.equal((await f.verified(phone)).res.status,401);assert.equal(f.seeds.length,1);
+ assert.equal(f.profiles.get('rider-first').phone,phone);
+ const again=await f.verified(freshPhone);assert.equal(again.res.status,200);assert.equal(f.seeds.length,1);
+ assert.deepEqual(await f.auth.authenticate(new Request(origin+path,{headers:{Cookie:again.res.headers.get('Set-Cookie').split(';')[0]}})),actor);
+});
+test('fresh enrollment denies disabled configuration, incomplete or changed fenced inventory, and retries a failed seed without duplicate IDs',async()=>{
+ for(const opts of [{enabled:false},{wrongDigest:true}]){
+  const f=await freshFixture(opts);assert.equal((await f.verified(freshPhone)).res.status,401);assert.equal(f.seeds.length,0);
+ }
+ const stale=await freshFixture();stale.rows.delete('profile:rider-first');assert.equal((await stale.verified(freshPhone)).res.status,401);assert.equal(stale.seeds.length,0);
+ const retry=await freshFixture({failFirstSeed:true});assert.equal((await retry.verified(freshPhone)).res.status,401);assert.equal(retry.profiles.size,2);
+ assert.equal((await retry.verified(freshPhone)).res.status,200);assert.equal(retry.profiles.size,3);assert.equal(retry.seeds[0],retry.seeds[1]);
 });

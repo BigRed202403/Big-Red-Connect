@@ -11,6 +11,7 @@ import {createOwnedRiderIdentityHost} from './canonical-rider-profile.mjs';
 import {createProductionProfileHost} from './production-profile-host.mjs';
 import {createSecureStandardBookingHost} from './secure-standard-booking-host.mjs';
 import {createQuoInboundWebhook} from './quo-inbound-webhook.mjs';
+import {readPrivateProfileSnapshot} from './private-profile-migration.mjs';
 
 export const PRODUCTION_RIDER_AUTH_OBJECT='production-rider-auth-v1';
 export const PRODUCTION_LOGIN_PATH='/secure-rider/login';
@@ -26,12 +27,35 @@ export async function productionQuoPreflight(request,env,now=Date.now){
  const webhook=await createQuoInboundWebhook({environment:'production',productionReady:true,enabled:true,origin:env.EXCURSION_RIDER_ORIGIN,secret:env.QUO_WEBHOOK_SECRET,orgId:env.QUO_ORG_ID,inboxId:env.QUO_INBOX_ID,businessPhone:env.QUO_BUSINESS_PHONE,acceptVerifiedMessage:async()=>{},now});
  return webhook(request);
 }
+// Enrollment is a separate, default-off capability. The exact fenced migration
+// snapshot must still match the recorded digest. No historic phone is eligible.
+function freshEnrollmentServices(env,now){
+ if(env.EXCURSION_NEW_RIDER_ENROLLMENT_ENABLED!=='true'||env.EXCURSION_TRANSACTIONAL_PROFILE_READY!=='true'||env.EXCURSION_LEGACY_PROFILE_FENCED!=='true'||!/^[a-f0-9]{64}$/.test(env.EXCURSION_MIGRATION_PROFILE_DIGEST||''))return undefined;
+ if(typeof env.RIDER_PROFILE_PRIVATE?.getByName!=='function'||typeof env.LEGACY_PROFILE_SOURCE?.list!=='function'||typeof env.LEGACY_PROFILE_SOURCE?.get!=='function')return undefined;
+ const same=(a,b)=>a!==null&&typeof a==='object'&&Object.keys(a).length===Object.keys(b).length&&Object.keys(b).every(k=>a[k]===b[k]);
+ return {now,
+  async readLegacy(){
+   const snap=await readPrivateProfileSnapshot(env.LEGACY_PROFILE_SOURCE,{bulk:true});
+   if(!snap.complete||snap.digest!==env.EXCURSION_MIGRATION_PROFILE_DIGEST)throw Error('Verified legacy inventory required');
+   return snap.records;
+  },
+  async seedProfile(profile){
+   const id=profile.riderId,stub=env.RIDER_PROFILE_PRIVATE.getByName(id);
+   let current=await stub.read(id);
+   if(current===null){
+    try{await stub.seed(id,profile)}catch{/* Racing seed or unavailable storage: exact readback only. */}
+    current=await stub.read(id);
+   }
+   return same(current===null?null:JSON.parse(JSON.stringify(current)),profile);
+  }
+ };
+}
 export async function createProductionRiderAuth({ctx,env,phoneKeySecret,loadExistingProfile,profileStore,standardBookingAdapter,authenticateOwner,resolveClientKey,now=Date.now}={}){
  if(!productionRiderAuthReady(env)||!ctx?.storage?.sql||typeof loadExistingProfile!=='function'||typeof authenticateOwner!=='function'||typeof resolveClientKey!=='function')throw Error('Production rider authorization unavailable');
  const origin=env.EXCURSION_RIDER_ORIGIN;
  const options={environment:'production',productionReady:true,origin};
- const identities=await createReviewedRiderIdentityService({...options,origin:env.EXCURSION_IDENTITY_ADMIN_ORIGIN,registry:new ReviewedRiderIdentityRegistry(ctx),loadExistingProfile,authenticateOwner,phoneKeySecret});
- const verifier=await createInboundRiderVerification({...options,enabled:true,store:new InboundRiderChallenges(ctx),limiter:new PhoneVerificationRateLimiter(ctx),resolveExistingRider:identities.resolveExistingRider,phoneKeySecret,businessPhone:env.QUO_BUSINESS_PHONE,now});
+ const identities=await createReviewedRiderIdentityService({...options,origin:env.EXCURSION_IDENTITY_ADMIN_ORIGIN,registry:new ReviewedRiderIdentityRegistry(ctx),loadExistingProfile,authenticateOwner,phoneKeySecret,freshEnrollment:freshEnrollmentServices(env,now)});
+ const verifier=await createInboundRiderVerification({...options,enabled:true,store:new InboundRiderChallenges(ctx),limiter:new PhoneVerificationRateLimiter(ctx),resolveExistingRider:async phone=>await identities.resolveExistingRider(phone)??await identities.enrollVerifiedRider(phone),phoneKeySecret,businessPhone:env.QUO_BUSINESS_PHONE,now});
  const ttlMs=30*24*60*60*1000;
  const store=new RiderSessionStore(ctx,{maxTtlMs:ttlMs});
  const sessions=createRiderSessions({origin,store,consumeVerifiedProof:verifier.consumeVerifiedProof,now,ttlMs,rolling:true});

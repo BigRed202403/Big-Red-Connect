@@ -17,6 +17,11 @@
     },
     {
       "type": "plain_text",
+      "name": "EXCURSION_NEW_RIDER_ENROLLMENT_ENABLED",
+      "text": "false"
+    },
+    {
+      "type": "plain_text",
       "name": "EXCURSION_REVIEWED_IDENTITY_READY",
       "text": "false"
     },
