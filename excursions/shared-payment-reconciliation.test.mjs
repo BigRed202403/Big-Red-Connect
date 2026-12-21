@@ -1,0 +1,10 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {reconcilePaymentHistory as reconcile} from './shared-payment-reconciliation.mjs';
+const receipt={method:'square',reference:'payment-a',purpose:'reservation',amountCents:6000,verified:true};
+const base={terms:{fareCents:12000,reservationRequiredCents:6000},legacyReceipts:[receipt]};
+const refund={method:'square',reference:'refund-a',paymentReference:'payment-a',amountCents:2000,verified:true};
+test('legacy and new receipt counted once',()=>{const s=reconcile({...base,receipts:[receipt]});assert.equal(s.balanceCents,6000);assert.equal(s.grossCollectedCents,6000)});
+test('verified partial and full refunds reduce net receipt',()=>{const s=reconcile({...base,refunds:[refund]});assert.equal(s.refundedCents,2000);assert.equal(s.balanceCents,8000);assert.equal(s.reservationOutstandingCents,2000);assert.equal(reconcile({...base,refunds:[{...refund,amountCents:6000}]}).farePaidCents,0)});
+test('conflicting history and unresolved charges block reconciliation',()=>{assert.throws(()=>reconcile({...base,receipts:[{...receipt,amountCents:5000}]}));assert.throws(()=>reconcile({...base,unresolved:true}))});
+test('duplicate, excessive, unmatched and unverified refunds rejected',()=>{for(const refunds of [[refund,refund],[{...refund,amountCents:6001}],[{...refund,paymentReference:'missing'}],[{...refund,verified:false}]])assert.throws(()=>reconcile({...base,refunds}))});
