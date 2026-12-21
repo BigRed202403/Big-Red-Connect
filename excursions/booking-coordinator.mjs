@@ -1,3 +1,5 @@
+import {riderPreview} from './rider-request.mjs';
+import {POLICY} from './domain.mjs';
 import {readCoordinatorPaymentHistory} from './coordinator-payment-history.mjs';
 import {assertCollectiblePaymentReference,assertUnusedLegacyPaymentReference} from './legacy-payment-reference-guard.mjs';
 import {SharedPaymentStore} from './shared-payment-store.mjs';
@@ -50,6 +52,7 @@ export class BookingCoordinator extends ReservationLock {
   this.sql.exec('CREATE TABLE IF NOT EXISTS hosted_verification_limit (booking_id TEXT NOT NULL, purpose TEXT NOT NULL, last_ms INTEGER NOT NULL, PRIMARY KEY(booking_id,purpose))');
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_state (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, record TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_rider_owners (booking_id TEXT PRIMARY KEY, rider_id TEXT NOT NULL)');
+  this.sql.exec('CREATE TABLE IF NOT EXISTS owner_excursion_requests (booking_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, rider_id TEXT NOT NULL, request_hash TEXT NOT NULL, consent TEXT NOT NULL, created_ms INTEGER NOT NULL, result TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_commands (command_id TEXT PRIMARY KEY, payload TEXT NOT NULL, result TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_projection (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, record TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS payment_references (reference TEXT PRIMARY KEY, booking_id TEXT NOT NULL)');
@@ -520,6 +523,38 @@ export class BookingCoordinator extends ReservationLock {
   if(owner?.rider_id!==actor.id)return null;
   const row=this.sql.exec('SELECT record FROM booking_state WHERE id=?',id).toArray()[0];
   return row?{booking:JSON.parse(row.record),riderId:owner.rider_id}:null;
+ }
+ // Owner-assisted requests are distinct from rider-authenticated submissions.
+ // Staging only until the new owner route, consent and financial gates pass.
+ assertManualExcursionActor(actor,id,hash){
+  if(this.env.EXCURSION_ENVIRONMENT==='production'||this.env.EXCURSION_MANUAL_OWNER_ENABLED!=='true'||actor?.role!=='owner'||!nonempty(actor.id)||actor.id.trim()!==actor.id||!/^excursion-manual-[a-f0-9]{64}$/.test(id)||!(/^[a-f0-9]{64}$/.test(hash)))throw Error('Manual excursion unavailable');
+ }
+ findManualExcursion(actor,id,hash){
+  this.assertManualExcursionActor(actor,id,hash);
+  const record=this.sql.exec('SELECT * FROM owner_excursion_requests WHERE booking_id=?',id).toArray()[0];
+  const booking=this.sql.exec('SELECT id FROM booking_state WHERE id=?',id).toArray()[0];
+  const link=this.sql.exec('SELECT rider_id FROM booking_rider_owners WHERE booking_id=?',id).toArray()[0];
+  if(!record)return booking||link||this.standardRiders.isManaged(id)?{status:'conflict'}:null;
+  if(record.owner_id!==actor.id||record.request_hash!==hash||link?.rider_id!==record.rider_id||!booking||this.standardRiders.isManaged(id))return {status:'conflict'};
+  return JSON.parse(record.result);
+ }
+ createManualExcursion(actor,riderId,hash,c,consent,now=Date.now()){
+  this.assertManualExcursionActor(actor,c?.id,hash);
+  if(typeof riderId!=='string'||!/^rider-[A-Za-z0-9_-]{1,122}$/.test(riderId)||c.action!=='request'||c.commandId!==c.id+'-request'||c.expectedRevision!==0||!whole(now))throw Error('Invalid owner excursion');
+  return this.storage.transactionSync(()=>{
+   const prior=this.findManualExcursion(actor,c.id,hash);if(prior)return prior;
+   const d=c.input,e=consent?.estimate;
+   if(d?.acknowledged!==true||typeof d.highDemand!=='boolean'||![0,1000,2000].includes(d.pickupFeeCents)||!whole(d.pickupMs)||d.pickupMs<=now||!whole(d.durationMinutes)||d.durationMinutes>1440||d.durationMinutes%15!==0||!['verbal','written','in_person'].includes(consent?.method)||e?.policyVersion!==POLICY.version)throw Error('Reviewed consent and verified quote required');
+   const q=riderPreview(d,{highDemand:d.highDemand,pickupFeeCents:d.pickupFeeCents,nowMs:now});
+   if(e.estimatedTotalCents!==q.estimatedTotalCents||e.minimumMinutes!==q.minimumMinutes||e.pickupFeeCents!==q.pickupFeeCents)throw Error('Consent quote changed');
+   const result=this.commit(c,now);
+   if(!result.ok)return {status:'conflict'};
+   this.sql.exec('INSERT INTO booking_rider_owners VALUES (?,?)',c.id,riderId);
+   const response={status:'requested',bookingId:c.id,revision:result.revision,estimate:{...e,reservationCents:q.reservationCents,estimatedAfterReservationCents:q.estimatedAfterReservationCents,hourlyCents:q.hourlyCents}};
+   this.sql.exec('INSERT INTO owner_excursion_requests VALUES (?,?,?,?,?,?,?)',c.id,actor.id,riderId,hash,JSON.stringify({method:consent.method,estimate:e}),now,JSON.stringify(response));
+   // Owner already knows about this request; no extra driver-request notification.
+   return response;
+  });
  }
  // Read-only private projections. Upstream authenticates the owner or guarded rider.
  executeGeneralRiderRequest(c,actor,now=Date.now()){
