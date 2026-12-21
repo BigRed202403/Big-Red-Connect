@@ -75,6 +75,8 @@ export function readCoordinatorPaymentHistory(sql,bookingId,now){
  // raw identity and method instead of trusting method-qualified reference keys.
  const result=reconcilePaymentHistory({terms,legacyReceipts,receipts,refunds});
  const applied=result.grossCollectedCents-result.tipCents-(failed?6000:0);
+ requireThat((b.tipCents??0)===result.tipCents,'Booking tip total mismatch');
+ if(b.reservationPaidCents!==undefined)requireThat(b.reservationPaidCents===result.reservationPaidCents,'Booking reservation total mismatch');
  requireThat(cents(b.paidCents)&&applied===b.paidCents,'Booking receipt total mismatch');
  const terminal=['cancelled','expired'].includes(b.status)||b.refundStatus==='completed'||failed;
  if(!terminal&&['awaiting_balance','completed'].includes(b.status)){
@@ -82,9 +84,10 @@ export function readCoordinatorPaymentHistory(sql,bookingId,now){
   if(!standard)requireThat(b.finalFare.balanceCents===result.balanceCents,'Final balance mismatch');
   else requireThat(b.paymentStatus===(result.balanceCents?'awaiting_payment':'paid'),'Standard payment status mismatch');
  }
- const hold=!standard&&b.status==='awaiting_payment'?first(sql,'SELECT * FROM reservations WHERE id=?',bookingId):null;
- const reservationOpen=!standard&&b.status==='awaiting_payment'&&b.driverApproved===true&&cents(b.holdExpiresMs)&&b.holdExpiresMs>now&&hold?.state==='hold'&&hold.expires_ms===b.holdExpiresMs;
+ const hold=(standard&&b.status==='confirmed'||!standard&&b.status==='awaiting_payment')?first(sql,'SELECT * FROM reservations WHERE id=?',bookingId):null;
+ const reservationOpen=standard?b.status==='confirmed'&&terms.reservationRequiredCents>0&&hold?.state==='confirmed'&&cents(hold.start_ms)&&now<hold.start_ms: b.status==='awaiting_payment'&&b.driverApproved===true&&cents(b.holdExpiresMs)&&b.holdExpiresMs>now&&hold?.state==='hold'&&hold.expires_ms===b.holdExpiresMs;
+ if(!standard&&b.status==='awaiting_payment'&&b.sharedPaymentVersion&&result.reservationPaidCents>0&&!reservationOpen)issues.add('reservation_hold_requires_refund_review');
  const balanceOpen=standard?b.status==='completed'&&b.paymentStatus==='awaiting_payment':b.status==='awaiting_balance';
  const collectibleCents=terminal||issues.size?0:reservationOpen?Math.min(result.balanceCents,result.reservationOutstandingCents):balanceOpen?result.balanceCents:0;
- return {bookingId,revision:row.revision,tracked:true,terms,legacyReceipts,receipts,refunds,summary:result,issues:[...issues],reviewRequired:issues.size>0,collectibleCents,terminal,reservationOpen,balanceOpen};
+ return {bookingId,revision:row.revision,tracked:true,terms,legacyReceipts,receipts,refunds,summary:result,issues:[...issues],reviewRequired:issues.size>0,collectibleCents,terminal,reservationOpen,balanceOpen,tipOpen:!terminal&&!issues.size&&(['awaiting_balance','completed'].includes(b.status))};
 }

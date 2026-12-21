@@ -422,6 +422,86 @@ export class BookingCoordinator extends ReservationLock {
    return result;
   });
  }
+ // Staging-only reservation and tip commands. The owner must attest that the
+ // manual tender has actually been received; provider receipts use a separate verified adapter.
+ assertSharedManual(actor,bookingId,commandId,expectedRevision,now){
+  if(this.env.EXCURSION_ENVIRONMENT==='production'||this.env.EXCURSION_SHARED_LEDGER_ENABLED!=='true')throw Error('Shared payment writer disabled');
+  if(actor?.role!=='owner'||!nonempty(actor.id)||!nonempty(bookingId)||!nonempty(commandId)||!whole(expectedRevision)||!whole(now))throw Error('Authenticated owner command required');
+ }
+ sharedCommandReplay(commandId,payload){
+  const previous=this.sql.exec('SELECT * FROM booking_commands WHERE command_id=?',commandId).toArray()[0];
+  if(!previous)return null;
+  if(previous.payload!==payload)throw Error('Command conflict');
+  return JSON.parse(previous.result);
+ }
+ saveSharedCommand(bookingId,commandId,payload,h,next,now){
+  const revision=h.revision+1;if(!whole(revision))throw Error('Revision overflow');
+  const record=JSON.stringify(next);
+  this.sql.exec('UPDATE booking_state SET revision=?,record=? WHERE id=?',revision,record,bookingId);
+  this.sql.exec('INSERT INTO booking_projection VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record',bookingId,revision,record);
+  const verified=readCoordinatorPaymentHistory(this.sql,bookingId,now);
+  const result={ok:true,revision,booking:next,balanceCents:verified.summary.balanceCents,reservationOutstandingCents:verified.summary.reservationOutstandingCents,tipCents:verified.summary.tipCents};
+  this.sql.exec('INSERT INTO booking_commands VALUES (?,?,?)',commandId,payload,JSON.stringify(result));
+  return result;
+ }
+ configureStandardReservation({bookingId,commandId,expectedRevision,reservationRequiredCents,actor},now){
+  this.assertSharedManual(actor,bookingId,commandId,expectedRevision,now);
+  if(!whole(reservationRequiredCents))throw Error('Invalid reservation amount');
+  const payload=JSON.stringify({type:'standard-reservation-terms',bookingId,commandId,expectedRevision,reservationRequiredCents,actorId:actor.id});
+  return this.storage.transactionSync(()=>{
+   const previous=this.sharedCommandReplay(commandId,payload);if(previous)return previous;
+   const h=readCoordinatorPaymentHistory(this.sql,bookingId,now);
+   if(!h?.tracked||h.revision!==expectedRevision||h.reviewRequired||h.terminal||reservationRequiredCents>h.terms.fareCents||h.summary.farePaidCents>0)throw Error('Reservation terms unavailable or stale');
+   const b=JSON.parse(this.sql.exec('SELECT record FROM booking_state WHERE id=?',bookingId).toArray()[0].record);
+   const lock=this.sql.exec('SELECT * FROM reservations WHERE id=?',bookingId).toArray()[0];
+   if(b.kind!=='standard'||b.status!=='confirmed'||lock?.state!=='confirmed'||(reservationRequiredCents>0&&now>=lock.start_ms))throw Error('Reservation terms unavailable');
+   return this.saveSharedCommand(bookingId,commandId,payload,h,{...b,reservationRequiredCents},now);
+  });
+ }
+ recordSharedReservation({bookingId,commandId,expectedRevision,method,reference,amountCents,confirmedReceived,alternateApproved=false,establishedCustomer=false,goodPaymentStanding=false,actor},now){
+  this.assertSharedManual(actor,bookingId,commandId,expectedRevision,now);
+  if(confirmedReceived!==true||!whole(amountCents)||!amountCents||!['cash','venmo','cash_app'].includes(method)||!nonempty(reference)||[alternateApproved,establishedCustomer,goodPaymentStanding].some(v=>typeof v!=='boolean'))throw Error('Confirmed manual reservation receipt required');
+  const payload=JSON.stringify({type:'shared-reservation',bookingId,commandId,expectedRevision,method,reference,amountCents,actorId:actor.id,alternateApproved,establishedCustomer,goodPaymentStanding});
+  return this.storage.transactionSync(()=>{
+   const previous=this.sharedCommandReplay(commandId,payload);if(previous)return previous;
+   const h=readCoordinatorPaymentHistory(this.sql,bookingId,now);
+   if(!h?.tracked||h.revision!==expectedRevision||h.reviewRequired||h.terminal||!h.reservationOpen||amountCents>h.collectibleCents)throw Error('Reservation unavailable or stale');
+   const b=JSON.parse(this.sql.exec('SELECT record FROM booking_state WHERE id=?',bookingId).toArray()[0].record),standard=b.kind==='standard';
+   if(!standard&&method!=='cash'&&!(alternateApproved&&establishedCustomer&&goodPaymentStanding))throw Error('Reviewed alternate reservation tender required');
+   const shared=this.sharedPayments.read(bookingId);
+   const receipt={method,reference,purpose:'reservation',amountCents,verified:true};
+   const r=this.sharedPayments.recordInTransaction({bookingId,commandId,expectedRevision:shared.revision,terms:h.terms,receipt,actorId:actor.id,nowMs:now},{legacyReceipts:h.legacyReceipts,refunds:h.refunds});
+   if(r.replayed)throw Error('Inconsistent payment command history');
+   const paidCents=r.summary.farePaidCents,complete=r.summary.reservationOutstandingCents===0;
+   let next={...b,sharedPaymentVersion:1,paidCents,reservationPaidCents:r.summary.reservationPaidCents};
+   if(!standard&&complete){
+    // A single lock transition confirms the full cumulative reservation, never a partial amount.
+    const locked=super.apply({action:'confirm',id:bookingId},now);
+    if(!locked.ok){
+     // Actual tender is retained for reconciliation even if the dispatch slot was lost.
+     const hold=this.sql.exec('SELECT * FROM reservations WHERE id=?',bookingId).toArray()[0];
+     if(hold?.state==='hold')super.apply({action:'cancel',id:bookingId},now);
+     next={...next,status:'cancelled',cancelReason:'driver',refundDueCents:paidCents,refundStatus:'pending'};
+    }else next={...next,status:'confirmed',reservationChannel:'shared_receipts'};
+   }
+   return this.saveSharedCommand(bookingId,commandId,payload,h,next,now);
+  });
+ }
+ recordSharedTip({bookingId,commandId,expectedRevision,method,reference,amountCents,confirmedReceived,actor},now){
+  this.assertSharedManual(actor,bookingId,commandId,expectedRevision,now);
+  if(confirmedReceived!==true||!whole(amountCents)||!amountCents||!['cash','venmo','cash_app'].includes(method)||!nonempty(reference))throw Error('Confirmed manual tip required');
+  const payload=JSON.stringify({type:'shared-tip',bookingId,commandId,expectedRevision,method,reference,amountCents,actorId:actor.id});
+  return this.storage.transactionSync(()=>{
+   const previous=this.sharedCommandReplay(commandId,payload);if(previous)return previous;
+   const h=readCoordinatorPaymentHistory(this.sql,bookingId,now);
+   if(!h?.tracked||h.revision!==expectedRevision||!h.tipOpen)throw Error('Tip unavailable or stale');
+   const b=JSON.parse(this.sql.exec('SELECT record FROM booking_state WHERE id=?',bookingId).toArray()[0].record);
+   const shared=this.sharedPayments.read(bookingId);
+   const r=this.sharedPayments.recordInTransaction({bookingId,commandId,expectedRevision:shared.revision,terms:h.terms,receipt:{method,reference,purpose:'tip',amountCents,verified:true},actorId:actor.id,nowMs:now},{legacyReceipts:h.legacyReceipts,refunds:h.refunds});
+   if(r.replayed)throw Error('Inconsistent payment command history');
+   return this.saveSharedCommand(bookingId,commandId,payload,h,{...b,sharedPaymentVersion:1,tipCents:r.summary.tipCents},now);
+  });
+ }
  // Internal refund eligibility resolver. Square refunds only; alternate payment
  // methods require administrative review outside this adapter.
  refundObligation(bookingId){
@@ -637,6 +717,7 @@ export class BookingCoordinator extends ReservationLock {
     if(c.action==='standard_reschedule'){
      const {startMs,endMs,bufferMs}=input;
      if(old.status!=='confirmed'||![startMs,endMs,bufferMs].every(whole))return fail('invalid standard reschedule');
+     if(old.reservationRequiredCents>0||old.sharedPaymentVersion)return fail('reservation change requires review');
      if(input.fareCents!==undefined&&(!whole(input.fareCents)||!whole(old.fareCents)||this.paymentIntents.get(c.id,'balance')||this.paymentIntents.get(c.id,'reservation')||this.hostedBalance.get(c.id)||this.hostedCheckout.get(c.id)))return fail('fare change requires review');
      next={...old,window:{startMs,endMs},bufferMs,...(input.fareCents!==undefined?{fareCents:input.fareCents}:{})};
      lock={action:'reschedule',id:c.id,startMs,endMs,bufferMs};
@@ -644,12 +725,13 @@ export class BookingCoordinator extends ReservationLock {
     const allowed={standard_start:['confirmed','active','start'],standard_finish:['active','completed','finish'],standard_cancel:['confirmed','cancelled','cancel'],standard_abort:['active','cancelled','finish'],standard_close:['confirmed','completed','cancel']};
     const rule=allowed[c.action];
     if(!rule||old.status!==rule[0])return fail('invalid standard transition');
+    if(['standard_start','standard_close'].includes(c.action)&&(old.reservationRequiredCents??0)>(old.reservationPaidCents??0))return fail('required reservation not paid');
     next={...old,status:rule[1]};
     if(['standard_finish','standard_close'].includes(c.action)&&old.fareCents!==undefined){
      const fare=paymentQuote({rideKind:'standard',fareCents:old.fareCents});
-     next={...next,finalFare:fare,paymentStatus:fare.totalCents===0?'paid':'awaiting_payment'};
+     next={...next,finalFare:fare,paymentStatus:fare.totalCents===(old.paidCents??0)?'paid':'awaiting_payment'};
     }
-    if(['standard_cancel','standard_abort'].includes(c.action)&&old.fareCents!==undefined)next.paymentStatus='not_due';
+    if(['standard_cancel','standard_abort'].includes(c.action)&&old.fareCents!==undefined){next.paymentStatus='not_due';if(old.sharedPaymentVersion&&old.paidCents>0)next={...next,refundDueCents:old.paidCents,refundStatus:'pending'}}
     lock={action:rule[2],id:c.id};
     }
    }else if(c.action==='request'){
@@ -662,6 +744,7 @@ export class BookingCoordinator extends ReservationLock {
      next=lifecycle.approve(old,{...input,nowMs:now,dispatchClear:true});
      lock={action:'hold',id:c.id,startMs:next.window.startMs,endMs:next.window.endMs,expiresMs:next.holdExpiresMs,bufferMs:input.bufferMinutes*60000};
     }else if(c.action==='confirm'){
+     if(old.sharedPaymentVersion)return fail('shared reservation requires reconciliation');
      next=lifecycle.confirm(old,{nowMs:now,dispatchClear:true,payment:input.payment});
      lock={action:'confirm',id:c.id};
     }else if(c.action==='operational_arrive'){
@@ -700,9 +783,11 @@ export class BookingCoordinator extends ReservationLock {
     }else if(c.action==='cancel'){
      if(old.timingMode==='operational'&&input.reason==='no_show')return fail('operational timing required');
      next=lifecycle.cancel(old,{...input,nowMs:now});
+     if(old.status==='awaiting_payment'&&old.sharedPaymentVersion&&old.paidCents>0)next={...next,refundDueCents:old.paidCents,refundStatus:'pending'};
      if(old.status==='confirmed'||(old.status==='awaiting_payment'&&now<old.holdExpiresMs))lock={action:'cancel',id:c.id};
     }else if(c.action==='expire'){
      next=lifecycle.expire(old,now);
+     if(old.sharedPaymentVersion&&old.paidCents>0)next={...next,refundDueCents:old.paidCents,refundStatus:'pending'};
      // Expired holds are lazily pruned by ReservationLock; no live slot remains.
     }else return fail('unknown action');
    }
