@@ -29,6 +29,6 @@ export function createOwnedExcursionHost({origin,sessions,requestAvailable=false
   if(request.method!=='GET')return json({error:'method not allowed'},405);
   let actor;try{actor=await sessions.authenticate(request)}catch{return json({error:'unauthorized'},401)}
   if(actor?.role!=='rider'||!valid(actor.id))return json({error:'unauthorized'},401);
-  try{const board=await readOwned(env,{role:'rider',id:actor.id});if(!board||!Array.isArray(board.bookings)||!Number.isSafeInteger(board.serverNowMs))throw Error();return json({...board,requestsEnabled:requestAvailable===true&&env.EXCURSION_GENERAL_REQUEST_ENABLED==='true',...(paymentAvailable?{paymentsEnabled:true}:{}),...(cancellationAvailable?{cancellationEnabled:true}:{}),...(requestAvailable&&Array.isArray(venues)?{venues:venues.map(v=>({id:v.id,label:v.label}))}:{})},200)}catch{return json({error:'unavailable'},503)}
+  try{const board=await readOwned(env,{role:'rider',id:actor.id});if(!board||!Array.isArray(board.bookings)||!Number.isSafeInteger(board.serverNowMs))throw Error();return json({...board,requestsEnabled:requestAvailable===true&&env.EXCURSION_GENERAL_REQUEST_ENABLED==='true',...(paymentAvailable?{paymentsEnabled:true}:{}),...(cancellationAvailable?{cancellationEnabled:true}:{}),...(requestAvailable&&Array.isArray(venues)?{venues:venues.map(v=>({id:v.id,label:v.label,highDemandWindows:Array.isArray(v.highDemandWindows)?v.highDemandWindows.map(w=>({fromMs:w.fromMs,toMs:w.toMs})):[]}))}:{})},200)}catch{return json({error:'unavailable'},503)}
  };
 }
