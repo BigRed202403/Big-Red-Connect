@@ -67,6 +67,7 @@ function bookingCountsAsActiveForSession(b){
 }
 
 function touchSession(){
+  if(window.__brcSecurePageRelease === true)return;
   const now = nowMs();
 
   try { localStorage.setItem(LS_LAST_ACTIVE_AT, String(now)); } catch {}
@@ -107,6 +108,11 @@ function shouldLogout(hasActiveForSession){
 /* ------------------ LOGOUT ------------------ */
 
 async function onesignalLogoutSafe(){
+  if(window.__brcSecurePageRelease === true){
+    // Do not queue a delayed logout that could run after another rider signs in.
+    try{if(typeof window.OneSignal?.logout === 'function')await window.OneSignal.logout();}catch{}
+    return;
+  }
   try {
     window.OneSignalDeferred = window.OneSignalDeferred || [];
     OneSignalDeferred.push(async function(OneSignal){
@@ -130,7 +136,19 @@ function clearRiderAuthStorage(){
   });
 }
 
+function clearSecureRiderLocalState(){
+  clearRiderAuthStorage();
+  ["riderPhone","riderHome","riderGate","notifyPref","brc_pickup_handoff","brc_dropoff_handoff"].forEach(k=>{try{localStorage.removeItem(k)}catch{}});
+  try{
+    for(const key of Object.keys(sessionStorage))if(key==="brc_pickup_handoff"||key==="brc_dropoff_handoff"||key.startsWith("brc_place_"))sessionStorage.removeItem(key);
+  }catch{}
+}
+
 window.forceLogout = async function(reason){
+  if(window.__brcSecurePageRelease === true){
+    if(typeof window.__brcSecureLogout === "function")return window.__brcSecureLogout();
+    return false;
+  }
   console.warn("🔒 Rider auto-logout:", reason);
   await onesignalLogoutSafe();
   clearRiderAuthStorage();
@@ -159,6 +177,7 @@ window.__brc_has_active_for_session = false;
 /* ------------------ ENFORCEMENT LOOP ------------------ */
 
 async function enforceSession(){
+  if(window.__brcSecurePageRelease === true)return;
   if (!isLoggedIn()) return;
 
   touchSession();
@@ -170,9 +189,17 @@ async function enforceSession(){
 }
 
 window.addEventListener("load", () => {
+  if(window.__brcSecurePageRelease === true)return;
   if (!isLoggedIn()) return;
 
   touchSession();
   enforceSession();
   setInterval(enforceSession, 60 * 1000);
 });
+
+// Explicit cutover entry point; never invoked by legacy pages automatically.
+// Call only after authenticated profile migration and legacy endpoint fencing.
+window.connectSecureRiderSession = async function(expectedRiderId){
+  const {connectAuthenticatedRiderGuard} = await import("/rider/secure-session-guard.mjs");
+  return connectAuthenticatedRiderGuard({expectedRiderId});
+};
