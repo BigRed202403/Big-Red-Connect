@@ -1,5 +1,5 @@
 # Production implementation plan — 2026-12-21
-Status: proposed for owner acceptance. Existing architecture and approved scope remain authoritative. STAGING-DEPLOYMENT.md remains the execution checkpoint.
+Status: OWNER APPROVED — 2026-12-21. Scope frozen until production acceptance. Existing architecture and approved scope remain authoritative. STAGING-DEPLOYMENT.md remains the execution checkpoint.
 
 ## Ordered phases and exit gates
 1. Financial foundation (Instant primarily): verify storage tests; reconcile legacy reservations/settlements, global receipt identity, refunds, atomic persistence. Gate: financial integrity tests.
