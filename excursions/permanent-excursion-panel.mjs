@@ -28,7 +28,7 @@ const riderStyles=`
 .brc-rider-excursions .brc-excursion-refresh{background:none;border:0;color:inherit;text-decoration:underline;padding:10px;font:inherit;cursor:pointer}
 `;
 const formatDuration=m=>Math.floor(m/60)+' hr'+(m%60?' '+m%60+' min':'');
-function renderRequest(container,{fetcher,refresh,venues}){
+function renderRequest(container,{fetcher,refresh,venues,serverNowMs}){
  const doc=container.ownerDocument,form=doc.createElement('form'),heading=doc.createElement('h3');heading.textContent='Request a private excursion';form.append(heading);
  const intro=doc.createElement('p');intro.className='brc-excursion-note';intro.textContent='$60 per hour per vehicle · Up to 4 passengers · 1-hour minimum (2 hours for designated excursions).';form.append(intro);
  const fields={};
@@ -36,8 +36,9 @@ function renderRequest(container,{fetcher,refresh,venues}){
   const wrapper=doc.createElement('label'),input=doc.createElement('input');wrapper.textContent=label;input.type=type;input.required=true;input.name=key;wrapper.append(input);form.append(wrapper);fields[key]=input;return input;
  }
  const venueList=Array.isArray(venues)?venues:[];
+ const availableAt=(v,ms)=>!v.availabilityWindow||(Number.isSafeInteger(ms)&&ms>=v.availabilityWindow.fromMs&&ms<v.availabilityWindow.toMs);
  const label=doc.createElement('label'),select=doc.createElement('select');label.textContent='Destination';select.name='venueId';select.required=true;
- for(const v of [{id:'custom',label:'Choose my own destination'},...venueList]){const option=doc.createElement('option');option.value=v.id;option.textContent=v.label;select.append(option)}
+ for(const v of [{id:'custom',label:'Choose my own destination'},...venueList.filter(v=>availableAt(v,serverNowMs))]){const option=doc.createElement('option');option.value=v.id;option.textContent=v.label;select.append(option)}
  select.value='custom';label.append(select);form.append(label);fields.venueId=select;
  const description=field('description','Destination or itinerary');description.maxLength=300;description.placeholder='Where would you like to go?';
  const pickup=field('pickup','Pickup address');pickup.maxLength=300;pickup.autocomplete='street-address';
@@ -56,7 +57,7 @@ function renderRequest(container,{fetcher,refresh,venues}){
  function selectedMinimum(){const v=venueList.find(v=>v.id===select.value),time=new Date(fields.pickupMs.value).getTime();return Array.isArray(v?.highDemandWindows)&&v.highDemandWindows.some(w=>time>=w.fromMs&&time<w.toMs)?120:60}
  function updateMinimum(){const minimum=selectedMinimum();for(const option of duration.options)option.disabled=Number(option.value)<minimum;if(Number(duration.value)<minimum)duration.value=String(minimum);durationNote.textContent=(minimum===120?'Two-hour minimum for the selected destination and time. ':'')+'Include driving, stops, waiting and the final drop-off. Your driver reviews the requested time.'}
  select.addEventListener('change',()=>{const v=venueList.find(v=>v.id===select.value);description.value=v?.label??'';updateMinimum();reset()});
- fields.pickupMs.addEventListener('change',()=>{updateMinimum();reset()});
+ fields.pickupMs.addEventListener('change',()=>{const previous=select.value,ms=new Date(fields.pickupMs.value).getTime();const options=[{id:'custom',label:'Choose my own destination'},...venueList.filter(v=>availableAt(v,Number.isFinite(ms)?ms:serverNowMs)&&(!v.availabilityWindow||v.availabilityWindow.toMs>serverNowMs))];select.replaceChildren();for(const v of options){const option=doc.createElement('option');option.value=v.id;option.textContent=v.label;select.append(option)}if(options.some(v=>v.id===previous))select.value=previous;else{select.value='custom';description.value=''}updateMinimum();reset()});
  apply.addEventListener('click',()=>{if(busy)return;if(!drive.value||!activity.value||!drive.checkValidity()||!activity.checkValidity()||Number(drive.value)+Number(activity.value)>1440){helperStatus.textContent='Enter valid times totaling no more than 24 hours.';return}const minutes=Math.max(selectedMinimum(),Math.ceil((Number(drive.value)+Number(activity.value))/15)*15);duration.value=String(minutes);reset();helperStatus.textContent='Suggested duration: '+formatDuration(minutes)+'. Adjust above if needed.'});
  const passengerLabel=doc.createElement('label'),passengers=doc.createElement('select');passengerLabel.textContent='Passengers';passengers.name='passengers';for(let i=1;i<=4;i++){const option=doc.createElement('option');option.value=String(i);option.textContent=String(i);passengers.append(option)}passengers.value='1';passengerLabel.append(passengers);form.append(passengerLabel);fields.passengers=passengers;
  const estimate=doc.createElement('div'),terms=doc.createElement('details'),summary=doc.createElement('summary');estimate.className='brc-excursion-fare';estimate.hidden=true;summary.textContent='Excursion terms';terms.append(summary);
@@ -178,7 +179,7 @@ export function mountRiderExcursions(container,{fetcher=fetch,allowRequest=false
    container.replaceChildren(...nodes);
    if(allowRequest&&board.requestsEnabled===true){
     const entry=doc.createElement('button'),name=doc.createElement('strong'),caption=doc.createElement('span'),panel=doc.createElement('div');entry.type='button';entry.className='brc-excursion-entry';name.textContent='Private Excursions';caption.textContent='Private hourly transportation · $60/hr';entry.append(name,caption);panel.hidden=true;entry.setAttribute('aria-expanded','false');
-    entry.addEventListener('click',()=>{panel.hidden=!panel.hidden;entry.setAttribute('aria-expanded',String(!panel.hidden));if(!panel.hidden&&!panel.childElementCount)renderRequest(panel,{fetcher,refresh,venues:board.venues})});
+    entry.addEventListener('click',()=>{panel.hidden=!panel.hidden;entry.setAttribute('aria-expanded',String(!panel.hidden));if(!panel.hidden&&!panel.childElementCount)renderRequest(panel,{fetcher,refresh,venues:board.venues,serverNowMs:board.serverNowMs})});
     container.append(entry,panel);
    }
    container.hidden=false;

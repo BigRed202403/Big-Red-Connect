@@ -37,3 +37,15 @@ test('rider request remains collapsed, supports reviewed venue and custom, round
  assert.equal(calls.filter(c=>c[0].endsWith('/request')).length,0)
 });
 test('disabled or failed rider feature remains hidden',async()=>{const c=new El('div',doc);mountRiderExcursions(c,{allowRequest:true,fetcher:async()=>Response.json({bookings:[],serverNowMs:Date.now(),requestsEnabled:false})});await tick();assert.equal(c.hidden,true)});
+
+test('seasonal choices expire at the selected pickup date and custom remains usable',async()=>{
+ const container=new El('div',doc),now=Date.now(),end=now+86400000;
+ const board={serverNowMs:now,bookings:[],requestsEnabled:true,venues:[{id:'old',label:'Expired',availabilityWindow:{fromMs:0,toMs:now}},{id:'lights',label:'Lights',availabilityWindow:{fromMs:0,toMs:end},highDemandWindows:[{fromMs:0,toMs:end}]}]};
+ mountRiderExcursions(container,{allowRequest:true,fetcher:async()=>Response.json(board)});await tick();
+ const entry=all(container).find(e=>e.className==='brc-excursion-entry');await entry.fire('click');
+ const form=all(container).find(e=>e.tag==='form'),venue=named(form,'venueId'),desc=named(form,'description'),pickup=named(form,'pickupMs');
+ assert.deepEqual(venue.options.map(v=>v.value),['custom','lights']);venue.value='lights';await venue.fire('change');assert.equal(desc.value,'Lights');
+ pickup.value=new Date(end).toISOString();await pickup.fire('change');assert.deepEqual(venue.options.map(v=>v.value),['custom']);assert.equal(venue.value,'custom');assert.equal(desc.value,'');
+ desc.value='Custom outing';pickup.value=new Date(end+1000).toISOString();await pickup.fire('change');assert.equal(desc.value,'Custom outing');
+ pickup.value=new Date(end-1000).toISOString();await pickup.fire('change');assert.deepEqual(venue.options.map(v=>v.value),['custom','lights']);assert.equal(venue.value,'custom');
+});
