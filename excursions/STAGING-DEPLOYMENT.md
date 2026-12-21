@@ -362,3 +362,7 @@ Legacy reference guard 5bce07d and tests dd33bb2 verified by workflow 5084175310
 
 ### Phase 2 recovery — Instant preparation (2026-12-21)
 Interrupted session did not commit Phase 2 implementation; branch comparison against f9ea1cb showed only checkpoint update. Isolated shared manual ride-type fields committed 44f207fc1062b55a1f458047128afb3d86ce146d, read back from branch. Default disabled, no network or submission, conditional event/duration/consent fields. Not mounted, not runtime tested; server quote, seasonal minimum, full itinerary consent invalidation, owner identity and idempotency remain integration requirements. Next add focused tests, then integrate only with verified backend capability. No production deployment, booking or payment.
+
+
+### Human gateway dispatch read repair (2026-12-21)
+Deployed gateway inspection found human booking requests use public HTTP forwarding while automation uses named private dispatch bindings. Feature commit 8ef7b8d1c4786361f916e21d9f15da2124b01458 changes human booking GET only to DISPATCH_BOOKINGS, fails closed if missing, preserves other routes. Source readback verified; isolated unit workflow 50891832146 succeeded. Targeted gateway runtime coverage and deployment routing verification still required. Candidate #40 and gateway #79 unchanged; no production writes, payment or booking changes. Human booking mutations remain separate work. Verify actual secure route owner before deployment; prior checkpoint indicates candidate may serve secure pages directly.
