@@ -1,0 +1,24 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+import {createProductionSharedPaymentHost,SHARED_PAYMENT_PATH,validSharedPaymentCommand} from './production-shared-payment.mjs';
+const gates='ADMIN_ENABLED SHARED_DISPATCH_READY STANDARD_BOOKINGS_READY LEGACY_BOOKINGS_FENCED TRANSACTIONAL_PROFILE_READY LEGACY_PROFILE_FENCED GENERAL_REQUEST_ENABLED OWNER_REVIEW_READY OPERATIONAL_TIMING_ENABLED LIVE_PAYMENT_ENABLED LIVE_PAYMENTS_READY STANDARD_MANUAL_READY MANUAL_OWNER_ENABLED MANUAL_OWNER_READY SHARED_LEDGER_ENABLED SHARED_LEDGER_READY LIVE_REFUNDS_ENABLED STANDARD_SETTLEMENT_ENABLED STANDARD_SETTLEMENT_READY STANDARD_HOSTED_PAYMENT_ENABLED'.split(' ').map(k=>'EXCURSION_'+k);
+const env={EXCURSION_ENVIRONMENT:'production',EXCURSION_OWNER_EMAIL:'owner@example.test',...Object.fromEntries(gates.map(k=>[k,'true']))},origin='https://example.test';
+const owner={role:'owner',id:env.EXCURSION_OWNER_EMAIL};
+const request=(b,headers={})=>new Request(origin+SHARED_PAYMENT_PATH,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',...headers},body:JSON.stringify(b)});
+test('shared payment owner route rejects cross origin, gate off, untrusted owner and fabricated provider evidence',async()=>{
+ const b={action:'read',bookingId:'booking'},calls=[];
+ const host=createProductionSharedPaymentHost({origin,authenticate:async()=>owner,dispatch:async(a,v)=>{calls.push([a,v]);return {payment:{bookingId:v.bookingId}}}});
+ assert.equal((await host(request(b),{...env,EXCURSION_SHARED_LEDGER_READY:'false'})).status,404);
+ assert.equal((await host(request(b,{Origin:'https://outside.test'}),env)).status,403);
+ assert.equal((await host(request({...b,verified:true}),env)).status,400);
+ const deny=createProductionSharedPaymentHost({origin,authenticate:async()=>({role:'owner',id:'other@example.test'}),dispatch:()=>assert.fail()});
+ assert.equal((await deny(request(b),env)).status,401);
+ assert.equal(calls.length,0);
+ assert.equal((await host(request(b),env)).status,200);assert.deepEqual(calls,[[owner,b]]);
+});
+test('manual tender requires acknowledgment and Square attempt preserves only trusted command fields',()=>{
+ const b={action:'manual',bookingId:'b',commandId:'c',expectedRevision:2,purpose:'reservation',method:'cash',reference:'receipt',amountCents:3000,confirmedReceived:true,alternateApproved:false,establishedCustomer:false,goodPaymentStanding:false};
+ assert.equal(validSharedPaymentCommand(b),true);
+ assert.equal(validSharedPaymentCommand({...b,confirmedReceived:false}),false);
+ const square={action:'square_begin',bookingId:'b',attemptId:'a',expectedRevision:2,purpose:'reservation',amountCents:3000};
+ assert.equal(validSharedPaymentCommand(square),true);assert.equal(validSharedPaymentCommand({...square,providerReference:'fake'}),false);
+});

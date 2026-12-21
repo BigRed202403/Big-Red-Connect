@@ -1,3 +1,4 @@
+import {SHARED_PAYMENT_PATH,createProductionSharedPaymentHost,runProductionSharedPayment} from './production-shared-payment.mjs';
 import {runProductionMapsSmoke,PRODUCTION_MAPS_SMOKE_OBJECT} from './production-connection-check.mjs';
 import {verifyProductionAccessAssertion} from './production-access-assertion.mjs';
 import {createProductionStaticPageLoader} from './production-static-page-loader.mjs';
@@ -82,6 +83,7 @@ export class ProductionBookingCoordinator extends DurableObject{
  constructor(ctx,env){super(ctx,env);this.bindings=env;this.impl=new BookingCoordinator(ctx,env,async id=>{const p=JSON.parse(await createProductionProfileStorage(env.RIDER_PROFILE_PRIVATE).get("profile:"+id));return p?.riderId===id&&["push","both"].includes(p.notifyPref)})}
  readStandardSettlement(actor,id){if(!standardSettlementEnabled(this.bindings)||!ownerMatches(actor,this.bindings))return null;return readStandardSettlement(this.impl,actor,id)}
  async settleStandardReceived(actor,command){if(!standardSettlementEnabled(this.bindings)||!ownerMatches(actor,this.bindings))return {status:"conflict"};await this.impl.scheduleNotices();return settleStandardReceived(this.impl,actor,command)}
+ async runSharedPayment(actor,b){return runProductionSharedPayment({env:this.bindings,coordinator:this.impl,actor,b})}
  async runStandardHostedPayment(actor,command){if(!standardHostedEnabled(this.bindings)||!(actor?.role==='rider'||ownerMatches(actor,this.bindings)))return {status:'unavailable'};await this.impl.scheduleNotices();return runStandardHostedPayment({env:this.bindings,coordinator:this.impl,actor,bookingId:command?.bookingId,action:command?.action})}
  #check(){if(!standardReady(this.bindings))throw Error('Standard bookings unavailable')}
  // The clock is read within the production object, not from HTTP bodies.
@@ -257,6 +259,7 @@ export default {
    if(u.pathname==='/secure-admin/migration'||(req.method==='GET'&&u.pathname==='/secure-admin/migration/'))return createProductionMigrationHost({origin,authenticate,identityReview:(actor,b)=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).precutoverIdentityReview(actor,b),runMapsSmoke:actor=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_MAPS_SMOKE_OBJECT).runMapsSmoke(actor),execute:(actor,b)=>runProductionMigration({env,actor,action:b.action,expected:b,commitBookings:(a,plan)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).importLegacyStandardSnapshot(a,plan),applyIdentityReviews:(a,profileDigest)=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).precutoverIdentityReview(a,{action:'identity_apply',profileDigest})})})(req,env);
    const loadPage=createProductionStaticPageLoader(env);
    if(['/secure-admin/command-center','/secure-admin/driver'].includes(u.pathname))return createDriverPageRelease({origin,loadPage,authenticate})(req,env);
+   if(u.pathname===SHARED_PAYMENT_PATH)return createProductionSharedPaymentHost({origin,authenticate,dispatch:(actor,b)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).runSharedPayment(actor,b)})(req,env);
    if(u.pathname==='/secure-admin/excursions/manual'){
     if(!ownerManualExcursionReady(env))return hidden();
     const coordinator=standardBookingCoordinatorBinding(env),venues=reviewedExcursionVenues(env.EXCURSION_REVIEWED_VENUES);
@@ -296,4 +299,5 @@ export default {
   }catch{return fail()}
  }
 };
+
 
