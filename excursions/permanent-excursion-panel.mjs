@@ -2,34 +2,76 @@
 // a disabled/unavailable server route leaves the existing screen unchanged.
 import {renderExcursionCard} from './command-center-card.mjs';
 import {riderTerms} from './rider-request.mjs';
+const riderStyles=`
+.brc-rider-excursions{color:inherit;min-width:0;margin:14px 0}
+.brc-rider-excursions [hidden]{display:none!important}
+.brc-rider-excursions .brc-excursion-entry,.brc-rider-excursions form{box-sizing:border-box;width:100%;background:#171717;color:#fff;border:1px solid #454545;border-radius:14px;padding:16px}
+.brc-rider-excursions .brc-excursion-entry{display:flex;flex-direction:column;align-items:flex-start;gap:5px;text-align:left;cursor:pointer;font:inherit;min-height:64px}
+.brc-rider-excursions .brc-excursion-entry strong{font-size:1.08rem}
+.brc-rider-excursions .brc-excursion-entry span,.brc-rider-excursions .brc-excursion-note{color:#ccc;font-size:.875rem;line-height:1.5}
+.brc-rider-excursions form{display:grid;gap:14px;margin:10px 0}
+.brc-rider-excursions h3,.brc-rider-excursions p{margin:0}
+.brc-rider-excursions form label{display:grid;gap:6px;font-size:.94rem;font-weight:600;text-align:left}
+.brc-rider-excursions form input:not([type=checkbox]),.brc-rider-excursions form select{box-sizing:border-box;width:100%;min-width:0;min-height:46px;padding:10px 12px;border:1px solid #666;border-radius:8px;background:#0c0c0c;color:#fff;font:inherit;font-size:16px;color-scheme:dark}
+.brc-rider-excursions form input[type=checkbox]{width:20px;height:20px;margin:0;accent-color:#c60000;flex:none}
+.brc-rider-excursions form .brc-excursion-consent{display:flex;align-items:flex-start;gap:10px;font-weight:400;line-height:1.5}
+.brc-rider-excursions form button{box-sizing:border-box;min-height:46px;width:100%;border:1px solid #d33;background:#b80000;color:#fff;border-radius:9px;padding:10px 14px;font:inherit;font-weight:700;cursor:pointer}
+.brc-rider-excursions form button:disabled{opacity:.5;cursor:default}
+.brc-rider-excursions form :focus-visible,.brc-rider-excursions .brc-excursion-entry:focus-visible{outline:2px solid #fff;outline-offset:3px}
+.brc-rider-excursions form details{border:1px solid #454545;border-radius:9px;padding:12px;text-align:left}
+.brc-rider-excursions form details summary{cursor:pointer;font-weight:600}
+.brc-rider-excursions form details li{margin:8px 0;line-height:1.5}
+.brc-rider-excursions .brc-excursion-fare{display:grid;gap:8px;padding:12px;border-radius:9px;background:#262626;border:1px solid #444}
+.brc-rider-excursions .brc-excursion-fare div{display:flex;justify-content:space-between;gap:12px;align-items:baseline}
+.brc-rider-excursions .brc-excursion-fare strong{white-space:nowrap}
+.brc-rider-excursions .brc-excursion-booking{border:1px solid #454545;border-radius:12px;padding:14px;margin:10px 0;display:grid;gap:10px}
+.brc-rider-excursions .brc-excursion-refresh{background:none;border:0;color:inherit;text-decoration:underline;padding:10px;font:inherit;cursor:pointer}
+`;
+const formatDuration=m=>Math.floor(m/60)+' hr'+(m%60?' '+m%60+' min':'');
 function renderRequest(container,{fetcher,refresh,venues}){
  const doc=container.ownerDocument,form=doc.createElement('form'),heading=doc.createElement('h3');heading.textContent='Request a private excursion';form.append(heading);
+ const intro=doc.createElement('p');intro.className='brc-excursion-note';intro.textContent='$60 per hour per vehicle · Up to 4 passengers · 1-hour minimum (2 hours for designated excursions).';form.append(intro);
  const fields={};
  function field(key,label,type='text'){
   const wrapper=doc.createElement('label'),input=doc.createElement('input');wrapper.textContent=label;input.type=type;input.required=true;input.name=key;wrapper.append(input);form.append(wrapper);fields[key]=input;return input;
  }
- if(Array.isArray(venues)&&venues.length){
-  const label=doc.createElement('label'),select=doc.createElement('select');label.textContent='Destination';select.name='venueId';select.required=true;
-  for(const v of [{id:'',label:'Choose a destination'},...venues,{id:'custom',label:'Other / custom itinerary'}]){const option=doc.createElement('option');option.value=v.id;option.textContent=v.label;select.append(option)}
-  label.append(select);form.append(label);fields.venueId=select;
- }
- field('pickup','Pickup address');field('dropoff','Final drop-off');field('description','Itinerary or destination');
- field('pickupMs','Pickup date and time (device local time)','datetime-local');
- const duration=field('durationMinutes','Duration (minutes)','number');duration.min='60';duration.max='1440';duration.step='15';duration.value='120';
- const passengers=field('passengers','Passengers','number');passengers.min='1';passengers.max='4';passengers.value='1';
- const estimate=doc.createElement('p'),terms=doc.createElement('details'),summary=doc.createElement('summary');summary.textContent='Excursion terms';terms.append(summary);
+ const venueList=Array.isArray(venues)?venues:[];
+ const label=doc.createElement('label'),select=doc.createElement('select');label.textContent='Destination';select.name='venueId';select.required=true;
+ for(const v of [{id:'custom',label:'Choose my own destination'},...venueList]){const option=doc.createElement('option');option.value=v.id;option.textContent=v.label;select.append(option)}
+ select.value='custom';label.append(select);form.append(label);fields.venueId=select;
+ const description=field('description','Destination or itinerary');description.maxLength=300;description.placeholder='Where would you like to go?';
+ const pickup=field('pickup','Pickup address');pickup.maxLength=300;pickup.autocomplete='street-address';
+ const dropoff=field('dropoff','Final drop-off address');dropoff.maxLength=300;
+ field('pickupMs','Pickup date and time (local time)','datetime-local');
+ const durationLabel=doc.createElement('label'),duration=doc.createElement('select');durationLabel.textContent='Requested duration';duration.name='durationMinutes';
+ for(let n=60;n<=1440;n+=15){const option=doc.createElement('option');option.value=String(n);option.textContent=formatDuration(n);duration.append(option)}
+ duration.value='120';durationLabel.append(duration);form.append(durationLabel);fields.durationMinutes=duration;
+ const durationNote=doc.createElement('p');durationNote.className='brc-excursion-note';durationNote.textContent='Include driving, stops, waiting and the final drop-off. Your driver reviews the requested time.';form.append(durationNote);
+ const helper=doc.createElement('details'),helperTitle=doc.createElement('summary');helperTitle.textContent='Help me choose a duration';helper.append(helperTitle);
+ const helperNote=doc.createElement('p');helperNote.className='brc-excursion-note';helperNote.textContent='Enter your estimated total driving and activity time, including queues. This is a planning aid, not a verified route estimate.';helper.append(helperNote);
+ function helperField(labelText){const l=doc.createElement('label'),i=doc.createElement('input');l.textContent=labelText;i.type='number';i.min='0';i.max='1440';i.step='1';i.placeholder='Minutes';l.append(i);helper.append(l);return i}
+ const drive=helperField('Total driving time (minutes)'),activity=helperField('Activity and waiting time (minutes)');
+ const apply=doc.createElement('button');apply.type='button';apply.textContent='Use suggested duration';helper.append(apply);form.append(helper);
+ const helperStatus=doc.createElement('p');helperStatus.setAttribute('role','status');helperStatus.className='brc-excursion-note';helper.append(helperStatus);
+ function selectedMinimum(){const v=venueList.find(v=>v.id===select.value),time=new Date(fields.pickupMs.value).getTime();return Array.isArray(v?.highDemandWindows)&&v.highDemandWindows.some(w=>time>=w.fromMs&&time<w.toMs)?120:60}
+ function updateMinimum(){const minimum=selectedMinimum();for(const option of duration.options)option.disabled=Number(option.value)<minimum;if(Number(duration.value)<minimum)duration.value=String(minimum);durationNote.textContent=(minimum===120?'Two-hour minimum for the selected destination and time. ':'')+'Include driving, stops, waiting and the final drop-off. Your driver reviews the requested time.'}
+ select.addEventListener('change',()=>{const v=venueList.find(v=>v.id===select.value);description.value=v?.label??'';updateMinimum();reset()});
+ fields.pickupMs.addEventListener('change',()=>{updateMinimum();reset()});
+ apply.addEventListener('click',()=>{if(busy)return;if(!drive.value||!activity.value||!drive.checkValidity()||!activity.checkValidity()||Number(drive.value)+Number(activity.value)>1440){helperStatus.textContent='Enter valid times totaling no more than 24 hours.';return}const minutes=Math.max(selectedMinimum(),Math.ceil((Number(drive.value)+Number(activity.value))/15)*15);duration.value=String(minutes);reset();helperStatus.textContent='Suggested duration: '+formatDuration(minutes)+'. Adjust above if needed.'});
+ const passengerLabel=doc.createElement('label'),passengers=doc.createElement('select');passengerLabel.textContent='Passengers';passengers.name='passengers';for(let i=1;i<=4;i++){const option=doc.createElement('option');option.value=String(i);option.textContent=String(i);passengers.append(option)}passengers.value='1';passengerLabel.append(passengers);form.append(passengerLabel);fields.passengers=passengers;
+ const estimate=doc.createElement('div'),terms=doc.createElement('details'),summary=doc.createElement('summary');estimate.className='brc-excursion-fare';estimate.hidden=true;summary.textContent='Excursion terms';terms.append(summary);
  const ul=doc.createElement('ul');for(const text of riderTerms){const li=doc.createElement('li');li.textContent=text;ul.append(li)}terms.append(ul);
- const consent=doc.createElement('label'),check=doc.createElement('input');check.type='checkbox';check.disabled=true;consent.append(check,doc.createTextNode(' I acknowledge the excursion terms and estimate.'));
+ const consent=doc.createElement('label'),check=doc.createElement('input');consent.className='brc-excursion-consent';check.type='checkbox';check.disabled=true;consent.append(check,doc.createTextNode(' I acknowledge the excursion terms and estimate.'));
  const quoteButton=doc.createElement('button');quoteButton.type='button';quoteButton.textContent='Calculate estimate';
  const submit=doc.createElement('button');submit.type='submit';submit.textContent='Submit request';submit.disabled=true;
  const result=doc.createElement('p');result.setAttribute('role','status');form.append(quoteButton,estimate,terms,consent,submit,result);
  let quote=null,requestId=null,busy=false;
- function reset(){if(busy)return;quote=null;requestId=null;check.checked=false;check.disabled=true;submit.disabled=true;estimate.textContent='';result.textContent=''}
- form.addEventListener('input',ev=>{if(ev.target===check){submit.disabled=!quote||!check.checked||busy;return}reset()});
+ function reset(){if(busy)return;quote=null;requestId=null;check.checked=false;check.disabled=true;submit.disabled=true;estimate.replaceChildren();estimate.hidden=true;result.textContent=''}
+ form.addEventListener('input',ev=>{if(ev.target===drive||ev.target===activity)return;if(ev.target===check){submit.disabled=!quote||!check.checked||busy;return}reset()});
  function draft(){return {pickupMs:new Date(fields.pickupMs.value).getTime(),durationMinutes:Number(duration.value),passengers:Number(passengers.value),itinerary:{type:'private',pickup:fields.pickup.value.trim(),dropoff:fields.dropoff.value.trim(),description:fields.description.value.trim(),...(fields.venueId?{venueId:fields.venueId.value}:{})}}}
  async function post(path,body){const r=await fetcher(path,{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',redirect:'error',cache:'no-store',body:JSON.stringify(body)});if(!r.ok)throw Error();return r.json()}
- function lock(v){busy=v;for(const f of Object.values(fields))f.disabled=v;quoteButton.disabled=v;check.disabled=v||!quote;submit.disabled=v||!quote||!check.checked}
- quoteButton.addEventListener('click',async()=>{if(busy||!form.reportValidity())return;reset();lock(true);try{const d=draft();const q=await post('/secure-rider/excursions/quote',{draft:d});quote={...q,draft:d};requestId=crypto.randomUUID();estimate.textContent='Estimated total '+currency(q.estimatedTotalCents)+' · Pickup fee '+currency(q.pickupFeeCents)+' · Reservation credit '+currency(q.reservationCents)+' · Estimated balance '+currency(q.estimatedAfterReservationCents);result.textContent='Review terms before submitting.'}catch{result.textContent='Unable to verify estimate. Check the itinerary and minimum duration.'}finally{lock(false)}});
+ function lock(v){busy=v;for(const f of Object.values(fields))f.disabled=v;quoteButton.disabled=v;apply.disabled=v;drive.disabled=v;activity.disabled=v;check.disabled=v||!quote;submit.disabled=v||!quote||!check.checked}
+ quoteButton.addEventListener('click',async()=>{if(busy||!form.reportValidity())return;reset();lock(true);try{const d=draft();const q=await post('/secure-rider/excursions/quote',{draft:d});quote={...q,draft:d};requestId=crypto.randomUUID();for(const [label,amount] of [['Estimated total',q.estimatedTotalCents],['Included pickup fee',q.pickupFeeCents],['Reservation credit',q.reservationCents],['Estimated balance',q.estimatedAfterReservationCents]]){const row=doc.createElement('div'),name=doc.createElement('span'),value=doc.createElement('strong');name.textContent=label;value.textContent=currency(amount);row.append(name,value);estimate.append(row)}const note=doc.createElement('p');note.className='brc-excursion-note';note.textContent='The $60 reservation payment is requested after driver review and credited toward your fare.';estimate.append(note);estimate.hidden=false;result.textContent='Review terms before submitting.'}catch{result.textContent='Unable to verify estimate. Check the itinerary and minimum duration.'}finally{lock(false)}});
  form.addEventListener('submit',async e=>{e.preventDefault();if(busy||!quote||!check.checked)return;lock(true);try{await post('/secure-rider/excursions/request',{draft:quote.draft,requestId,acknowledged:true,policyVersion:quote.policyVersion,estimatedTotalCents:quote.estimatedTotalCents,pickupFeeCents:quote.pickupFeeCents,minimumMinutes:quote.minimumMinutes});result.textContent='Request submitted for driver review. No payment has been taken.';quote=null;await refresh()}catch{result.textContent='Request could not be confirmed. Retry this request or calculate a new estimate.'}finally{lock(false)}});
  container.append(form);
 }
@@ -96,10 +138,10 @@ export function mountRiderExcursions(container,{fetcher=fetch,allowRequest=false
   try{
    const board=await get('/secure-rider/excursions',fetcher);
    if(disposed||!board||(!board.bookings.length&&!(allowRequest&&board.requestsEnabled))){container.hidden=true;return}
-   const doc=container.ownerDocument,nodes=[],heading=doc.createElement('h2');heading.textContent='Private excursions';nodes.push(heading);
+   const doc=container.ownerDocument,nodes=[],style=doc.createElement('style');style.textContent=riderStyles;nodes.push(style);container.classList.add('brc-rider-excursions');if(board.bookings.length){const heading=doc.createElement('h2');heading.textContent='Private excursions';nodes.push(heading)}
    for(const view of board.bookings){
     const section=doc.createElement('section'),title=doc.createElement('h3'),detail=doc.createElement('p');
-    title.textContent=view.itinerary.venueLabel?view.itinerary.venueLabel+' — '+view.itinerary.description:view.itinerary.description;const fare=view.receipt||view.accrued||view.estimate;
+    section.className='brc-excursion-booking';title.textContent=view.itinerary.venueLabel?view.itinerary.venueLabel+' — '+view.itinerary.description:view.itinerary.description;const fare=view.receipt||view.accrued||view.estimate;
     detail.textContent=view.status.replaceAll('_',' ')+' · '+currency(fare.totalCents)+' · Remaining '+currency(fare.balanceCents);
     section.append(title,detail);
     if(board.paymentsEnabled===true&&['awaiting_payment','awaiting_balance','expired','cancelled'].includes(view.status)){
@@ -132,7 +174,14 @@ export function mountRiderExcursions(container,{fetcher=fetch,allowRequest=false
     }
     nodes.push(section);
    }
-   const button=doc.createElement('button');button.type='button';button.textContent='Refresh excursions';button.addEventListener('click',refresh);nodes.push(button);container.replaceChildren(...nodes);if(allowRequest&&board.requestsEnabled===true)renderRequest(container,{fetcher,refresh,venues:board.venues});container.hidden=false;
+   if(board.bookings.length){const button=doc.createElement('button');button.type='button';button.className='brc-excursion-refresh';button.textContent='Update excursion status';button.addEventListener('click',refresh);nodes.push(button)}
+   container.replaceChildren(...nodes);
+   if(allowRequest&&board.requestsEnabled===true){
+    const entry=doc.createElement('button'),name=doc.createElement('strong'),caption=doc.createElement('span'),panel=doc.createElement('div');entry.type='button';entry.className='brc-excursion-entry';name.textContent='Private Excursions';caption.textContent='Private hourly transportation · $60/hr';entry.append(name,caption);panel.hidden=true;entry.setAttribute('aria-expanded','false');
+    entry.addEventListener('click',()=>{panel.hidden=!panel.hidden;entry.setAttribute('aria-expanded',String(!panel.hidden));if(!panel.hidden&&!panel.childElementCount)renderRequest(panel,{fetcher,refresh,venues:board.venues})});
+    container.append(entry,panel);
+   }
+   container.hidden=false;
   }catch{container.hidden=true}
  }
  refresh();return ()=>{disposed=true;container.hidden=true};
