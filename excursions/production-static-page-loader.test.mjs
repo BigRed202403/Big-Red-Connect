@@ -1,9 +1,15 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import {createProductionStaticPageLoader} from './production-static-page-loader.mjs';import {releasePages} from './production-static-page-content.mjs';import {createProductionWorkerHost} from './production-worker-host.mjs';import {createDriverPageRelease} from './production-driver-page-release.mjs';
 const origin='https://example.test';
-test('bundled pages exactly match all seven canonical permanent page sources',async()=>{
+test('bundled rider pages match permanent sources and console URLs remain protected redirects',async()=>{
  assert.equal(Object.keys(releasePages).length,7);const load=createProductionStaticPageLoader({EXCURSION_RIDER_ORIGIN:origin});
  for(const [path,html] of Object.entries(releasePages)){
-  assert.equal(html,await readFile(new URL('..'+path,import.meta.url),'utf8'));
+  const publicSource=await readFile(new URL('..'+path,import.meta.url),'utf8');
+  const redirects={'/admin-driver.html':'/secure-admin/driver','/command-center.html':'/secure-admin/command-center'};
+  if(redirects[path]){
+   assert.ok(publicSource.includes('location.replace("'+redirects[path]+'")'));
+   assert.ok(!publicSource.includes('window.__brcSecureDriverRelease'));
+   assert.ok(html.includes('window.__brcSecureDriverRelease===true'));
+  }else assert.equal(html,publicSource);
   const r=await load(path);assert.equal(r.status,200);assert.equal(await r.text(),html);
  }
  for(const path of ['/../command-center.html','/command-center.html?x=1','https://outside.test/','/unknown'])await assert.rejects(load(path));

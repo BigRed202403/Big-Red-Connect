@@ -2,7 +2,7 @@
 // iOS-safe: network-first for HTML navigations (detected by Accept header),
 // cache-first for static assets.
 
-const CACHE_NAME = "bigredconnect-v6"; // <-- bump this every SW change
+const CACHE_NAME = "bigredconnect-v7"; // <-- bump this every SW change
 
 const OFFLINE_FILES = [
   "/index.html",
@@ -39,6 +39,10 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const req = event.request;
   const url = new URL(req.url);
+  // Never intercept protected pages/API calls, driver aliases, or secure modules.
+  // Do not persist private responses or fall back to cached HTML on secure paths.
+  if (req.method !== "GET") return;
+  if (url.origin === self.location.origin && (/^\/(secure-admin|secure-rider|excursions)(\/|$)/.test(url.pathname) || ["/admin-driver.html","/command-center.html"].includes(url.pathname))) return;
   // Never retain weather responses in the PWA asset cache.
   if (url.origin === self.location.origin && url.pathname === "/api/hero-weather") return;
 
@@ -71,7 +75,7 @@ self.addEventListener("fetch", (event) => {
       const resp = await fetch(req);
 
       // Only cache same-origin "basic" responses
-      if (resp && resp.status === 200 && resp.type === "basic") {
+      if (resp && resp.status === 200 && resp.type === "basic" && !/\b(?:no-store|private)\b/i.test(resp.headers.get("Cache-Control") || "")) {
         const cache = await caches.open(CACHE_NAME);
         cache.put(req, resp.clone());
       }
