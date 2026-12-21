@@ -8,7 +8,7 @@ const headers=e=>({Authorization:'Key '+e.ONESIGNAL_API_KEY_LIVE,'Content-Type':
 export async function sendPrivateBookingPush(env,input,request=fetch){
  if(!privateBookingPushConfigured(env)||!input||Object.keys(input).length!==3||!Object.hasOwn(messages,input.kind)||!uuid(input.uuid)||!(input.kind==='rider_update'?rider(input.recipient):input.recipient==='admin_driver_live'))return 'review';
  try{
-  const r=await request('https://api.onesignal.com/notifications?c=push',{method:'POST',headers:headers(env),body:JSON.stringify({app_id:env.ONESIGNAL_APP_ID_LIVE,include_aliases:{external_id:[input.recipient]},target_channel:'push',idempotency_key:input.uuid,headings:{en:'Big Red Connect'},contents:{en:messages[input.kind]},ttl:600}),signal:AbortSignal.timeout(10000),redirect:'error'});
+  const r=await request('https://api.onesignal.com/notifications?c=push',{method:'POST',headers:headers(env),body:JSON.stringify({app_id:env.ONESIGNAL_APP_ID_LIVE,include_aliases:{external_id:[input.recipient]},target_channel:'push',idempotency_key:input.uuid,headings:{en:'Big Red Connect'},contents:{en:messages[input.kind]},ttl:600}),signal:AbortSignal.timeout(10000),redirect:'manual'});
   if(r.status===429||r.status>=500){await r.body?.cancel();return 'pending'}
   if(!r.ok){await r.body?.cancel();return 'review'}
   const b=await r.json();return typeof b?.id==='string'&&b.id.trim()?'accepted':'review';
@@ -19,7 +19,7 @@ export async function sendPrivateBookingPush(env,input,request=fetch){
 export async function checkPrivateBookingPush(env,request=fetch){
  if(!privateBookingPushConfigured(env))return {status:'not_configured',enabledPushSubscriptions:0};
  try{
-  const r=await request('https://api.onesignal.com/apps/'+env.ONESIGNAL_APP_ID_LIVE+'/users/by/external_id/admin_driver_live',{method:'GET',headers:headers(env),signal:AbortSignal.timeout(10000),redirect:'error'});
+  const r=await request('https://api.onesignal.com/apps/'+env.ONESIGNAL_APP_ID_LIVE+'/users/by/external_id/admin_driver_live',{method:'GET',headers:headers(env),signal:AbortSignal.timeout(10000),redirect:'manual'});
   if(!r.ok){await r.body?.cancel();return {status:r.status===401||r.status===403?'credential_rejected':r.status===404?'owner_alias_missing':'unavailable',enabledPushSubscriptions:0}}
   const b=await r.json();if(b?.identity?.external_id!=='admin_driver_live'||!Array.isArray(b.subscriptions))return {status:'unavailable',enabledPushSubscriptions:0};
   return {status:'verified',enabledPushSubscriptions:b.subscriptions.filter(s=>s?.enabled===true&&typeof s.type==='string'&&/push$/i.test(s.type)).length};
