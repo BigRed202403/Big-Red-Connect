@@ -27,10 +27,10 @@ test('rider request remains collapsed, supports reviewed venue and custom, round
  const form=all(container).find(e=>e.tag==='form'),venue=named(form,'venueId'),desc=named(form,'description'),duration=named(form,'durationMinutes');
  assert.equal(venue.value,'custom');venue.value='yukon';await venue.fire('change');assert.equal(desc.value,'Yukon Christmas in the Park');
  named(form,'pickupMs').value=new Date(Date.now()+86400000).toISOString();await named(form,'pickupMs').fire('change');assert.equal(duration.options.find(e=>e.value==='60').disabled,true);
- named(form,'pickup').value='Example A';named(form,'dropoff').value='Example B';
+ named(form,'pickup').value='Example A';named(form,'returnToPickup').checked=false;await named(form,'returnToPickup').fire('change');named(form,'dropoff').value='Example B';
  const helperInputs=all(form).filter(e=>e.type==='number');helperInputs[0].value='60';helperInputs[1].value='75';await button(form,'Use suggested duration').fire('click');assert.equal(duration.value,'135');
  await button(form,'Calculate estimate').fire('click');const quote=JSON.parse(calls.at(-1)[1]);assert.equal(quote.draft.durationMinutes,135);assert.equal(quote.draft.itinerary.venueId,'yukon');assert.equal(quote.draft.passengers,1);
- const submit=button(form,'Submit request'),check=all(form).find(e=>e.type==='checkbox');assert.equal(submit.disabled,true);check.checked=true;await form.fire('input',check);assert.equal(submit.disabled,false);
+ const submit=button(form,'Submit request'),check=named(form,'acceptTerms');assert.equal(submit.disabled,true);check.checked=true;await form.fire('input',check);assert.equal(submit.disabled,false);
  await form.fire('input',named(form,'passengers'));assert.equal(submit.disabled,true);assert.equal(check.checked,false);
  venue.value='custom';await venue.fire('change');assert.equal(desc.value,'');assert.equal(duration.options.find(e=>e.value==='60').disabled,false);
  await entry.fire('click');assert.equal(entry.attrs['aria-expanded'],'false');
@@ -55,7 +55,7 @@ test('route helper uses typed itinerary stops, fills driving estimate and invali
  const fetcher=async(path,opts)=>{calls.push([path,opts?.body]);return Response.json(path.endsWith('/duration')?{drivingMinutes:47}:{serverNowMs:Date.now(),bookings:[],requestsEnabled:true,venues:[]})};
  mountRiderExcursions(container,{allowRequest:true,fetcher});await tick();await all(container).find(e=>e.className==='brc-excursion-entry').fire('click');
  const form=all(container).find(e=>e.tag==='form'),stops=named(form,'routeStop1'),stop2=named(form,'routeStop2'),inputs=all(form).filter(e=>e.type==='number');
- named(form,'pickup').value='A';named(form,'dropoff').value='D';stops.value='B';await button(form,'Add another stop').fire('click');stop2.value='C';await button(form,'Estimate driving time').fire('click');
+ named(form,'pickup').value='A';named(form,'returnToPickup').checked=false;await named(form,'returnToPickup').fire('change');named(form,'dropoff').value='D';stops.value='B';await button(form,'Add another stop').fire('click');stop2.value='C';await button(form,'Estimate driving time').fire('click');
  assert.deepEqual(JSON.parse(calls.at(-1)[1]),{pickup:'A',dropoff:'D',stops:['B','C']});assert.equal(inputs[0].value,'47');
  inputs[1].value='30';await button(form,'Use suggested duration').fire('click');assert.equal(named(form,'durationMinutes').value,'90');
  stops.value='Different';await stops.fire('input');assert.equal(inputs[0].value,'');
@@ -72,10 +72,24 @@ test('autocomplete lazily attaches once, requests minimal Google fields and inva
  assert.equal(loads,0);await all(container).find(e=>e.className==='brc-excursion-entry').fire('click');assert.equal(loads,0);
  const form=all(container).find(e=>e.tag==='form'),pickup=named(form,'pickup'),dropoff=named(form,'dropoff'),stop=named(form,'routeStop1'),drive=all(form).find(e=>e.type==='number');
  await pickup.fire('focus');await pickup.fire('focus');assert.equal(loads,1);assert.equal(widgets.length,1);assert.deepEqual(widgets[0].options.fields,['formatted_address','place_id']);assert.equal(widgets[0].options.componentRestrictions.country,'us');
- widgets[0].place={formatted_address:'123 Example Street',place_id:'test'};widgets[0].select();assert.equal(pickup.value,'123 Example Street');dropoff.value='Example dropoff';
+ widgets[0].place={formatted_address:'123 Example Street',place_id:'test'};widgets[0].select();assert.equal(pickup.value,'123 Example Street');named(form,'returnToPickup').checked=false;await named(form,'returnToPickup').fire('change');dropoff.value='Example dropoff';
  await stop.fire('focus');widgets[1].place={formatted_address:'456 Example Street',place_id:'stop'};widgets[1].select();await button(form,'Estimate driving time').fire('click');
  assert.equal(drive.value,'40');assert.deepEqual(JSON.parse(calls.at(-1)[1]),{pickup:'123 Example Street',dropoff:'Example dropoff',stops:['456 Example Street']});
  widgets[1].place={formatted_address:'789 Example Street',place_id:'next'};widgets[1].select();assert.equal(drive.value,'');
  widgets[0].place={name:'unresolved'};widgets[0].select();assert.equal(pickup.value,'123 Example Street');
 });
 test('unavailable Maps does not prevent manual address entry',async()=>{const input=new El('input',doc);input.value='Manual address';attachExcursionAddressAutocomplete(input,{loadPlaces:async()=>{throw Error('offline')}});await input.fire('focus');assert.equal(input.value,'Manual address')});
+
+test('default excursion requires only basic details; round trip and quote-first flow',async()=>{
+ const container=new El('div',doc),calls=[];
+ const board={serverNowMs:Date.now(),bookings:[],requestsEnabled:true,venues:[]};
+ const fetcher=async(path,opts)=>{calls.push([path,opts?.body]);return Response.json(path.endsWith('/quote')?{minimumMinutes:60,policyVersion:'v1',estimatedTotalCents:12000,pickupFeeCents:0,reservationCents:6000,estimatedAfterReservationCents:6000}:board)};
+ mountRiderExcursions(container,{allowRequest:true,fetcher});await tick();await all(container).find(e=>e.className==='brc-excursion-entry').fire('click');
+ const form=all(container).find(e=>e.tag==='form'),same=named(form,'returnToPickup'),pickup=named(form,'pickup'),dropoff=named(form,'dropoff'),check=named(form,'acceptTerms'),submit=button(form,'Submit request'),calculate=button(form,'Calculate estimate');
+ assert.equal(same.checked,true);assert.equal(dropoff.disabled,true);assert.equal(dropoff.required,false);assert.equal(submit.hidden,true);assert.equal(all(form).find(e=>e.tag==='details'&&all(e).some(x=>x.textContent==='Seasonal destination suggestions')).hidden,true);
+ pickup.value='Example pickup';named(form,'description').value='Sightseeing';named(form,'pickupMs').value=new Date(Date.now()+86400000).toISOString();
+ await calculate.fire('click');const draft=JSON.parse(calls.at(-1)[1]).draft;assert.equal(draft.itinerary.pickup,'Example pickup');assert.equal(draft.itinerary.dropoff,'Example pickup');assert.equal(draft.itinerary.description,'Sightseeing');assert.equal(calculate.hidden,true);assert.equal(submit.hidden,false);assert.equal(submit.disabled,true);
+ same.checked=false;await same.fire('change');assert.equal(dropoff.disabled,false);assert.equal(dropoff.required,true);assert.equal(calculate.hidden,false);assert.equal(submit.hidden,true);assert.equal(check.checked,false);
+ dropoff.value='Different dropoff';await calculate.fire('click');assert.equal(JSON.parse(calls.at(-1)[1]).draft.itinerary.dropoff,'Different dropoff');
+ assert.equal(calls.filter(c=>c[0].endsWith('/request')).length,0);assert.equal(calls.filter(c=>c[0].endsWith('/duration')).length,0);
+});
