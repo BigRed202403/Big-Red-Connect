@@ -2,9 +2,10 @@ import {previewVerifiedReceipt,summarizeVerifiedPayments} from './shared-payment
 // Internal only. Caller must authenticate, verify tender and resolve authoritative
 // fare terms. Not wired to production until legacy references and refunds reconcile.
 export class SharedPaymentStore {
- constructor(storage){
-  this.storage=storage;this.sql=storage.sql;
+ constructor(storage,{legacyGuard=()=>{}}={}){
+  this.storage=storage;this.sql=storage.sql;this.legacyGuard=legacyGuard;
   this.sql.exec('CREATE TABLE IF NOT EXISTS shared_payment_receipts (reference TEXT PRIMARY KEY, booking_id TEXT NOT NULL, command_id TEXT NOT NULL UNIQUE, payload TEXT NOT NULL)');
+  this.sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS shared_payment_raw_reference ON shared_payment_receipts(json_extract(payload,'$.receipt.reference'))");
   this.sql.exec('CREATE TABLE IF NOT EXISTS shared_payment_revisions (booking_id TEXT PRIMARY KEY, revision INTEGER NOT NULL)');
  }
  read(bookingId){
@@ -23,7 +24,8 @@ export class SharedPaymentStore {
    if(prior){if(JSON.parse(prior.payload).command!==payload)throw Error('Command conflict');return {revision:state.revision,summary:summarizeVerifiedPayments({...terms,receipts:state.receipts}),replayed:true}}
    if(state.revision!==expectedRevision)throw Error('Revision conflict');
    const reference=JSON.stringify([normalized.method,normalized.reference]);
-   if([...this.sql.exec('SELECT reference FROM shared_payment_receipts WHERE reference=?',reference)].length)throw Error('Receipt already recorded');
+   if([...this.sql.exec("SELECT reference FROM shared_payment_receipts WHERE json_extract(payload,'$.receipt.reference')=?",normalized.reference)].length)throw Error('Receipt already recorded');
+   this.legacyGuard(normalized.reference);
    const summary=previewVerifiedReceipt({...terms,receipts:state.receipts},normalized);
    const revision=state.revision+1;if(!Number.isSafeInteger(revision))throw Error('Revision overflow');
    this.sql.exec('INSERT INTO shared_payment_receipts(reference,booking_id,command_id,payload) VALUES(?,?,?,?)',reference,bookingId,commandId,JSON.stringify({command:payload,receipt:normalized,actorId,nowMs}));

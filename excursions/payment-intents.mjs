@@ -39,8 +39,8 @@ export class PaymentIntents{
   return this.storage.transactionSync(()=>{
    const row=this.get(bookingId,purpose);
    if(!row||!['submitted','verified'].includes(row.state)||payment?.verified!==true||payment.method!=='square'||payment.amountCents!==row.intent.amountCents||!valid(payment.reference))throw Error('Payment not verified');
-   this.verifyGuard(payment.reference);
    if(row.state==='verified'&&row.reference!==payment.reference)throw Error('Conflicting payment reference');
+   if(row.state!=='verified')this.verifyGuard(payment.reference);
    this.sql.exec("UPDATE charge_intents SET state='verified',reference=? WHERE booking_id=? AND purpose=?",payment.reference,bookingId,purpose);
    return this.get(bookingId,purpose);
   });

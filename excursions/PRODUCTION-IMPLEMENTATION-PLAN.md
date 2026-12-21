@@ -5,9 +5,9 @@ Status: OWNER APPROVED — 2026-12-21. Scope frozen until production acceptance.
 1. Financial foundation (Instant primarily): verify storage tests; reconcile legacy reservations/settlements, global receipt identity, refunds, atomic persistence. Gate: financial integrity tests.
 2. Booking/payment integration (Instant + targeted Medium): authenticated owner manual excursions, required $60 excursion reservation, optional standard reservation, mixed/partial tender, Square verification, owner-confirmed cash/Venmo/Cash App, separate tips. Gate: complete lifecycle tests.
 3. Unified UI (Instant primarily): existing Rider Hub, Admin, Command Center and request pages; shared terminology/components, mobile-first, no redesign. Gate: mobile layouts and controls verified.
-4. System integration (targeted Medium): authentication, Maps, Quo, OneSignal, Square, dispatch, PWA, regular ride regressions, rollback. Gate: required tests pass.
+4. System integration (targeted Medium): authentication, Maps, Quo verification-message auto disposition (only verified login messages; suppress routine owner alerts where supported; preserve normal rider messages and active conversations), OneSignal, Square, dispatch, PWA, regular ride regressions, rollback. Gate: required tests pass.
 5. Controlled production deployment (targeted Medium + Instant): verify configuration, preserve records, deploy tested release, controlled activation, endpoint health. Gate: healthy production and rollback available.
-6. Acceptance/closeout (Instant + owner): real-device tests, authorized production payment lifecycle, resolve release blockers, update checkpoint. Gate: all required workflows operational.
+6. Acceptance/closeout (Instant + owner): real-device tests including quiet Quo verification and normal-message delivery, authorized production payment lifecycle, resolve release blockers, update checkpoint. Gate: all required workflows operational.
 
 ## Usage strategy
 Target 80% of work in Instant, 20% higher effort; not a measured consumption forecast. Proposed higher-effort allowance allocation: financial 20%, booking 25%, UI 5%, system tests 20%, deployment 15%, reserve 15%. Actual allowance and consumption not directly observable. Prepare inputs in Instant, batch related tasks, avoid repeated reviews and routine approval stops. High/Extra High exceptional only.

@@ -55,8 +55,8 @@ export class HostedCheckoutIntents {
   return this.storage.transactionSync(()=>{
    const row=this.get(id);
    if(!row||!['created','verified'].includes(row.state)||p?.verified!==true||p.method!=='square'||p.amountCents!==row.intent.amountCents||p.orderId!==row.checkout.orderId||p.linkId!==row.checkout.linkId||p.locationId!==row.checkout.locationId||!valid(p.reference))throw Error('Payment not verified for checkout');
-   this.verifyGuard(p.reference);
    if(row.state==='verified'&&row.paymentReference!==p.reference)throw Error('Conflicting checkout payment');
+   if(row.state!=='verified')this.verifyGuard(p.reference);
    this.sql.exec(`UPDATE ${this.table} SET state='verified',payment_id=? WHERE booking_id=?`,p.reference,id);
    return this.get(id);
   });

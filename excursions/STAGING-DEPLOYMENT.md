@@ -344,3 +344,8 @@ Owner-approved PRODUCTION-IMPLEMENTATION-PLAN.md (3484fc7) governs remaining sco
 
 ### Phase 1 reference protection checkpoint
 Legacy reference guard 5bce07d and tests dd33bb2 verified by workflow 50841753103: 558 unit + 15 runtime = 573/573. Guard is isolated, not active. Integration acceptance gates: replay before new reference claim; resolve existing provider intent only through authoritative verification; prevent cross-booking reuse in both directions between legacy and shared stores; persist receipt, booking revision and projection atomically; do not collect cancelled/refunded obligations; preserve legacy reads until reconciliation agrees. Test actual coordinator SQL schema and rollback on injected write failure. No production changes. Phase 1 remains open.
+
+
+### Phase 1 — coordinator reference integration (2026-12-21)
+- Integrated shared/legacy raw-reference protection into the actual coordinator's settlement, reservation finalization and first provider-verification paths; preserve exact verified replay. Shared receipts cannot reuse legacy references or another tender's raw reference. Shared store is initialized in the coordinator but not yet exposed as a production financial writer. Local SQLite coordinator tests verify cross-ledger prevention, provider replay and transactional legacy settlement rollback. CI pending; Phase 1 remains open pending authoritative unified receipt/booking/projection writes, refund and read reconciliation tests. No live charge or deployment.
+- Owner-required Quo quiet verification-message disposition added to Phase 4 and Phase 6 release gates; confirm feasible message-level suppression without hiding ordinary requests before activation.

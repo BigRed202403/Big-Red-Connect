@@ -1,3 +1,5 @@
+import {assertCollectiblePaymentReference,assertUnusedLegacyPaymentReference} from './legacy-payment-reference-guard.mjs';
+import {SharedPaymentStore} from './shared-payment-store.mjs';
 import {BookingNotifications,notificationsEnabled,oneSignalSender} from './booking-notifications.mjs';
 import {resolveSettlementReceipt} from './settlement-receipt-resolver.mjs';
 import {SquareFeeLedger} from './square-fees.mjs';
@@ -31,15 +33,15 @@ export class BookingCoordinator extends ReservationLock {
   const checkoutEnvironment=env.EXCURSION_ENVIRONMENT==='production'?'production':'sandbox';
   this.hostedCheckout=new HostedCheckoutIntents(this.storage,{
    environment:checkoutEnvironment,prepareGuard:id=>{if(this.paymentAttempts.get(id)||this.paymentIntents.get(id,'reservation'))throw Error('Saved-card attempt requires reconciliation')},
-   verifyGuard:ref=>guardHostedReference('hosted_balance_intents',ref),identityGuard:ids=>guardHostedIdentity('hosted_balance_intents',ids)
+   verifyGuard:ref=>{guardHostedReference('hosted_balance_intents',ref);assertCollectiblePaymentReference(this.sql,ref)},identityGuard:ids=>guardHostedIdentity('hosted_balance_intents',ids)
   });
   this.hostedBalance=new HostedCheckoutIntents(this.storage,{purpose:'balance',environment:checkoutEnvironment,
    prepareGuard:id=>{if(this.paymentIntents.get(id,'balance'))throw Error('Saved-card balance requires reconciliation')},
-   verifyGuard:ref=>guardHostedReference('hosted_checkout_intents',ref),identityGuard:ids=>guardHostedIdentity('hosted_checkout_intents',ids)
+   verifyGuard:ref=>{guardHostedReference('hosted_checkout_intents',ref);assertCollectiblePaymentReference(this.sql,ref)},identityGuard:ids=>guardHostedIdentity('hosted_checkout_intents',ids)
   });
   const savedGuard=id=>{if(this.hostedCheckout.get(id))throw Error('Hosted checkout requires reconciliation')};
   this.paymentAttempts=new ReservationPaymentAttempts(this.storage,savedGuard);
-  this.paymentIntents=new PaymentIntents(this.storage,{reservationGuard:savedGuard,balanceGuard:id=>{if(this.hostedBalance.get(id))throw Error('Hosted balance requires reconciliation')},verifyGuard:reference=>{if(this.sql.exec('SELECT payment_id FROM hosted_checkout_intents WHERE payment_id=?',reference).toArray().length||this.sql.exec('SELECT payment_id FROM hosted_balance_intents WHERE payment_id=?',reference).toArray().length)throw Error('Payment reference belongs to hosted checkout')}});
+  this.paymentIntents=new PaymentIntents(this.storage,{reservationGuard:savedGuard,balanceGuard:id=>{if(this.hostedBalance.get(id))throw Error('Hosted balance requires reconciliation')},verifyGuard:reference=>{if(this.sql.exec('SELECT payment_id FROM hosted_checkout_intents WHERE payment_id=?',reference).toArray().length||this.sql.exec('SELECT payment_id FROM hosted_balance_intents WHERE payment_id=?',reference).toArray().length)throw Error('Payment reference belongs to hosted checkout');assertCollectiblePaymentReference(this.sql,reference)}});
   this.squareFees=new SquareFeeLedger(this.storage);
   this.projectionTask=null;
   this.sql.exec('CREATE TABLE IF NOT EXISTS excursion_balance_settlements (booking_id TEXT PRIMARY KEY, reference TEXT NOT NULL UNIQUE, method TEXT NOT NULL, amount_cents INTEGER NOT NULL, settled_ms INTEGER NOT NULL, confirmed_by TEXT)');
@@ -50,6 +52,7 @@ export class BookingCoordinator extends ReservationLock {
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_projection (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, record TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS payment_references (reference TEXT PRIMARY KEY, booking_id TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS standard_payment_settlements (booking_id TEXT PRIMARY KEY, reference TEXT NOT NULL UNIQUE, method TEXT NOT NULL, amount_cents INTEGER NOT NULL, settled_ms INTEGER NOT NULL, confirmed_by TEXT)');
+  this.sharedPayments=new SharedPaymentStore(this.storage,{legacyGuard:ref=>assertUnusedLegacyPaymentReference(this.sql,ref)});
   const routeLimit=v=>typeof v==='string'&&/^\d{1,8}$/.test(v)?Number(v):0;
   this.standardRouteBudget=new StandardRouteBudget(this.storage,{dailyTotal:routeLimit(env.EXCURSION_ROUTE_DAILY_CAP),dailyPerRider:routeLimit(env.EXCURSION_ROUTE_RIDER_DAILY_CAP)});
   this.notices=new BookingNotifications(this.storage);
@@ -248,10 +251,12 @@ export class BookingCoordinator extends ReservationLock {
    }
    const row=this.sql.exec('SELECT * FROM booking_state WHERE id=?',bookingId).toArray()[0];
    if(!row||this.sql.exec('SELECT reference FROM payment_references WHERE reference=?',paymentReference).toArray().length)throw Error('Invalid payment disposition');
+   const provider={table:'hosted_checkout_intents',bookingId,purpose:'reservation'};
+   assertCollectiblePaymentReference(this.sql,paymentReference,provider);
    const b=JSON.parse(row.record);
    let confirmed=false;
    if(b.status==='awaiting_payment'){
-    const result=this.commit({id:bookingId,commandId:'hosted-finalize:'+paid.intent.idempotencyKey,expectedRevision:row.revision,action:'confirm',input:{payment:{reference:paymentReference,amountCents:6000,verified:true,method:'square',hostedCheckoutVerified:true}}},now);
+    const result=this.commit({id:bookingId,commandId:'hosted-finalize:'+paid.intent.idempotencyKey,expectedRevision:row.revision,action:'confirm',input:{payment:{reference:paymentReference,amountCents:6000,verified:true,method:'square',hostedCheckoutVerified:true}}},now,provider);
     confirmed=result.ok===true;
    }
    if(!confirmed)this.sql.exec('INSERT INTO payment_references VALUES (?,?)',paymentReference,bookingId);
@@ -277,9 +282,11 @@ export class BookingCoordinator extends ReservationLock {
    const booking=JSON.parse(row.record);
    const used=this.sql.exec('SELECT * FROM payment_references WHERE reference=?',paymentReference).toArray()[0];
    if(used)fail();
+   const provider={table:'charge_intents',bookingId,purpose:'reservation'};
+   assertCollectiblePaymentReference(this.sql,paymentReference,provider);
    let confirmed=false;
    if(booking.status==='awaiting_payment'){
-    const result=this.commit({id:bookingId,commandId:'payment-finalize:'+attemptId,expectedRevision:row.revision,action:'confirm',input:{payment:{reference:paymentReference,amountCents:6000,verified:true,method:'square',cardAuthorization:true}}},now);
+    const result=this.commit({id:bookingId,commandId:'payment-finalize:'+attemptId,expectedRevision:row.revision,action:'confirm',input:{payment:{reference:paymentReference,amountCents:6000,verified:true,method:'square',cardAuthorization:true}}},now,provider);
     confirmed=result.ok===true;
    }
    // A paid but unconfirmed reservation requires a full refund, regardless of hold expiry.
@@ -322,6 +329,7 @@ export class BookingCoordinator extends ReservationLock {
    if(sql.exec('SELECT payment_id FROM hosted_checkout_intents WHERE payment_id=?',reference).toArray().length)throw Error('Reservation payment cannot settle a balance');
    const hostedRef=sql.exec('SELECT booking_id FROM hosted_balance_intents WHERE payment_id=?',reference).toArray()[0];
    if(hostedRef&&(!hosted||hostedRef.booking_id!==bookingId||method!=='square'))throw Error('Payment reference belongs to another hosted intent');
+   assertCollectiblePaymentReference(sql,reference,method==='square'?{table:hosted?'hosted_balance_intents':'charge_intents',bookingId,purpose:'balance'}:null);
    const next={...lifecycle.settle(b,{amountCents,reference,verified:true}),settledMs:now,...(hosted?{balanceChannel:'hosted_checkout'}:{})};
    const revision=row.revision+1,record=JSON.stringify(next);
    sql.exec('INSERT INTO excursion_balance_settlements VALUES (?,?,?,?,?,?)',bookingId,reference,method,amountCents,now,method==='square'?null:confirmedBy);
@@ -364,6 +372,7 @@ export class BookingCoordinator extends ReservationLock {
   if(sql.exec('SELECT payment_id FROM hosted_checkout_intents WHERE payment_id=?',reference).toArray().length)throw Error('Payment reference belongs to reservation');
   const hostedRef=sql.exec('SELECT booking_id FROM hosted_balance_intents WHERE payment_id=?',reference).toArray()[0];
   if(hosted?(method!=='square'||hostedRef?.booking_id!==bookingId||hostedRecord?.state!=='verified'||hostedRecord.paymentReference!==reference||hostedRecord.intent.amountCents!==amountCents):!!hostedRef||!!hostedRecord)throw Error('Hosted payment channel requires reconciliation');
+  assertCollectiblePaymentReference(sql,reference,method==='square'?{table:hosted?'hosted_balance_intents':'charge_intents',bookingId,purpose:'balance'}:null);
   const next={...b,paidCents:amountCents,paymentStatus:'paid',finalPaymentReference:reference,settledMs:now,...(hosted?{balanceChannel:'hosted_checkout'}:{})};
   const revision=row.revision+1,record=JSON.stringify(next);
   sql.exec('INSERT INTO payment_references VALUES (?,?)',reference,bookingId);
@@ -531,7 +540,7 @@ export class BookingCoordinator extends ReservationLock {
    return this.commit(c,now);
   });
  }
- commit(c,now){
+ commit(c,now,provider=null){
   const sql=this.sql, fail=error=>({ok:false,error});
   const payload=JSON.stringify(c);
   const previous=sql.exec('SELECT * FROM booking_commands WHERE command_id=?',c.commandId).toArray()[0];
@@ -627,7 +636,7 @@ export class BookingCoordinator extends ReservationLock {
    }
   }catch{return fail('invalid lifecycle transition')}
   const reference=c.action==='confirm'?next.reservationReference:c.action==='settle'?next.finalPaymentReference:null;
-  if(reference&&sql.exec('SELECT reference FROM payment_references WHERE reference=?',reference).toArray().length)return fail('payment reference already used');
+  if(reference){try{assertCollectiblePaymentReference(sql,reference,provider)}catch{return fail('payment reference already used or requires reconciliation')}}
   if(lock){const outcome=super.apply(lock,now);if(!outcome.ok)return outcome;}
   if(reference)sql.exec('INSERT INTO payment_references VALUES (?,?)',reference,c.id);
   const revision=c.expectedRevision+1, record=JSON.stringify(next);
