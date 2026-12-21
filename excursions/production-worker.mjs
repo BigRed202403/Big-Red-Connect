@@ -9,7 +9,8 @@ import {standardSettlementEnabled,readStandardSettlement,settleStandardReceived,
 // Production composition only. This file is not deployed by the test workflow.
 // The public entrypoint is a strict router; private SQLite namespaces are never
 // forwarded directly. All configuration values come from Worker bindings.
-import {DurableObject} from 'cloudflare:workers';
+import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
+import {createPrivateDispatchReadHost} from './private-dispatch-read.mjs';
 import {BookingCoordinator} from './booking-coordinator.mjs';
 import {RiderProfileStore} from './rider-profile-store.mjs';
 import {createProductionRiderAuth,productionRiderAuthReady,productionQuoPreflight,PRODUCTION_RIDER_AUTH_OBJECT} from './production-rider-auth.mjs';
@@ -197,6 +198,16 @@ async function readReview(req){
  if(!b||Object.keys(b).length!==3||typeof b.riderId!=='string'||typeof b.verifiedContactPhone!=='string'||b.contactVerified!==true)throw Error();
  return b;
 }
+// Accessible only through an explicitly configured named Worker service binding.
+export class PrivateDispatchReads extends WorkerEntrypoint {
+ async fetch(req){
+  const env=this.env;
+  if(!standardReady(env)||env.EXCURSION_PRIVATE_DISPATCH_READ_ENABLED!=='true'||!ownerEmail(env))return hidden();
+  const coordinator=standardBookingCoordinatorBinding(env),actor={id:ownerEmail(env),role:'owner'};
+  return createPrivateDispatchReadHost({list:()=>coordinator.listDriverStandard(actor),read:id=>coordinator.readDriverStandard(actor,id),excursions:()=>coordinator.readOperationalBoard(actor),isReady:()=>true})(req,env);
+ }
+}
+
 export default {
  async fetch(req,env,ctx){
   if(!production(env))return hidden();

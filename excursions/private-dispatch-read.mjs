@@ -1,0 +1,51 @@
+// Restricted service-binding compatibility for existing Work Dispatch reads.
+// No public route, no historical profile or rider identity lookup, no writes.
+const BASE='https://bigred-bookings.bigredtransportation.workers.dev';
+const terminal=new Set(['COMPLETED','CANCELLED','DECLINED']);
+const active=new Set(['REQUESTED','ACCEPTED','ENROUTE','ARRIVED','PICKED_UP']);
+const id=v=>typeof v==='string'&&/^[A-Za-z0-9-]{1,100}$/.test(v);
+const str=(v,max=400)=>typeof v==='string'&&v.trim().length>0&&v.length<=max;
+const json=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff'}});
+const point=p=>str(p?.address)?{address:p.address}:null;
+function project(row,{forConflict=false}={}){
+ const b=row?.booking;
+ if(!id(b?.id)||!active.has(b.status)||!Number.isSafeInteger(row.revision)||row.revision<1)throw Error('Invalid active record');
+ const pickup=point(b.pickup),dropoff=point(b.dropoff),stops=Array.isArray(b.stops)?b.stops.map(point):[];
+ if(!pickup||!dropoff||stops.some(s=>!s))throw Error('Unverified itinerary');
+ let scheduledFor=b.scheduledFor??null;
+ const minutes=b.metrics?.minutes;
+ if(forConflict){
+  if(b.type!=='RESERVATION'||!Number.isFinite(Date.parse(scheduledFor))||!Number.isFinite(minutes)||minutes<=0||!['pickup','dropoff'].includes(b.metadata?.planBy)||!['REQUESTED','ACCEPTED'].includes(b.status))throw Error('Manual dispatch review required');
+  if(b.metadata.planBy==='dropoff')scheduledFor=new Date(Date.parse(scheduledFor)-minutes*60000).toISOString();
+ }
+ return {id:b.id,revision:row.revision,type:b.type,status:b.status,scheduledFor,pickup,dropoff,stops,
+  rider:{name:typeof b.rider?.name==='string'?b.rider.name:'',phone:typeof b.rider?.phone==='string'?b.rider.phone:'',partySize:b.rider?.partySize??null},
+  metrics:{miles:b.metrics?.miles??null,minutes:minutes??null},pricing:{estimate:b.pricing?.estimate??null},
+  metadata:{estimateMinutes:minutes??null,planBy:forConflict?'pickup':b.metadata?.planBy??null,notes:typeof b.metadata?.notes==='string'?b.metadata.notes:'',luggageCount:b.metadata?.luggageCount??null}};
+}
+export function createPrivateDispatchReadHost({list,read,excursions,isReady}={}){
+ if([list,read,excursions,isReady].some(f=>typeof f!=='function'))throw Error('Trusted dispatch read services required');
+ return async(req,env)=>{
+  const u=new URL(req.url);
+  if(!isReady(env)||u.origin!==BASE)return json({error:'not found'},404);
+  if(req.method!=='GET')return json({error:'Legacy dispatch writes disabled; use secure Command Center'},405);
+  try{
+   if(u.pathname==='/api/driver/bookings'){
+    if(u.searchParams.size!==1||u.searchParams.get('scope')!=='active')return json({error:'invalid scope'},400);
+    const [rows,board]=await Promise.all([list(),excursions()]);
+    if(!Array.isArray(rows)||!Array.isArray(board?.bookings))throw Error('Dispatch unavailable');
+    // The old conflict planner cannot represent excursion windows, an in-flight
+    // trip, an unscheduled ride or a truncated list. Never tell it the coast is clear.
+    if(board.bookings.length)return json({error:'Excursion present; review secure dispatch board'},409);
+    const current=rows.filter(r=>!terminal.has(r?.booking?.status));
+    if(current.length>=200)return json({error:'Active inventory requires manual review'},409);
+    return json(current.map(r=>project(r,{forConflict:true})));
+   }
+   const prefix='/api/bookings/',bookingId=u.pathname.startsWith(prefix)?u.pathname.slice(prefix.length):'';
+   if(!id(bookingId)||u.search)return json({error:'not found'},404);
+   const row=await read(bookingId);
+   if(!row||row.booking?.id!==bookingId||terminal.has(row.booking.status))return json({error:'not found'},404);
+   return json({booking:project(row),revision:row.revision});
+  }catch{return json({error:'Dispatch review required; use secure Command Center'},503)}
+ };
+}

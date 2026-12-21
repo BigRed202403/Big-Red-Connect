@@ -8,7 +8,7 @@ function fixture(t,patch={}){
 test('production runtime template defaults deny, binds only new private SQLite classes, and has zero route budget',async t=>{
  const mf=fixture(t);
  const vars=Object.fromEntries(meta.bindings.filter(b=>b.type==='plain_text').map(b=>[b.name,b.text]));
- for(const gate of ['EXCURSION_NEW_RIDER_ENROLLMENT_ENABLED','EXCURSION_MIGRATION_EXECUTE_ENABLED','EXCURSION_MIGRATION_ENABLED','EXCURSION_STANDARD_HOSTED_PAYMENT_ENABLED','EXCURSION_STANDARD_SETTLEMENT_ENABLED','EXCURSION_STANDARD_SETTLEMENT_READY','EXCURSION_NOTIFICATIONS_ENABLED','EXCURSION_NOTIFICATIONS_READY','EXCURSION_GENERAL_REQUEST_ENABLED','EXCURSION_OWNER_REVIEW_READY','EXCURSION_LIVE_PAYMENTS_READY','EXCURSION_LIVE_PAYMENT_ENABLED','EXCURSION_LIVE_REFUNDS_ENABLED','EXCURSION_STANDARD_MIGRATION_ENABLED','EXCURSION_STANDARD_DRIVER_READY','EXCURSION_STANDARD_MANUAL_READY','EXCURSION_STANDARD_FALLBACK_READY'])assert.equal(vars[gate],'false');
+ for(const gate of ['EXCURSION_NEW_RIDER_ENROLLMENT_ENABLED','EXCURSION_MIGRATION_EXECUTE_ENABLED','EXCURSION_MIGRATION_ENABLED','EXCURSION_STANDARD_HOSTED_PAYMENT_ENABLED','EXCURSION_STANDARD_SETTLEMENT_ENABLED','EXCURSION_STANDARD_SETTLEMENT_READY','EXCURSION_NOTIFICATIONS_ENABLED','EXCURSION_NOTIFICATIONS_READY','EXCURSION_GENERAL_REQUEST_ENABLED','EXCURSION_OWNER_REVIEW_READY','EXCURSION_LIVE_PAYMENTS_READY','EXCURSION_LIVE_PAYMENT_ENABLED','EXCURSION_LIVE_REFUNDS_ENABLED','EXCURSION_STANDARD_MIGRATION_ENABLED','EXCURSION_STANDARD_DRIVER_READY','EXCURSION_STANDARD_MANUAL_READY','EXCURSION_STANDARD_FALLBACK_READY','EXCURSION_PRIVATE_DISPATCH_READ_ENABLED'])assert.equal(vars[gate],'false');
  assert.equal(vars.EXCURSION_ROUTE_DAILY_CAP,'0');assert.equal(vars.EXCURSION_ROUTE_RIDER_DAILY_CAP,'0');
  assert.equal(meta.bindings.some(b=>b.script_name||b.namespace_id||b.type==='secret_text'),false);
  assert.deepEqual(meta.bindings.filter(b=>b.type==='service').map(b=>({name:b.name,service:b.service})),[{name:'DRIVER_LOCATION',service:'location-reader'}]);
@@ -54,4 +54,15 @@ test('private booking push named RPC remains separate from public gateway and on
  assert.equal(await (await mf.dispatchFetch(origin+'/invalid')).json(),'review');assert.equal(sends,0);
  assert.equal(await (await mf.dispatchFetch(origin+'/send')).json(),'accepted');assert.equal(sends,1);assert.equal(observed[1].url,'https://api.onesignal.com/notifications?c=push');assert.equal(observed[1].authorization,'Key synthetic-secret');
  const gateway=await mf.getWorker('gateway');assert.equal(await (await gateway.fetch(origin+'/send')).text(),'unchanged public handler');assert.equal(sends,1);
+});
+
+test('private dispatch named service is isolated and legacy writes remain denied',async t=>{
+ const service=await readFile(new URL('./private-dispatch-read.mjs',import.meta.url),'utf8');
+ const mf=new Miniflare({workers:[
+ {name:'gateway',modules:true,compatibilityDate:'2025-01-01',script:`export default {fetch(req,env){return env.READ.fetch('https://bigred-bookings.bigredtransportation.workers.dev'+new URL(req.url).pathname+new URL(req.url).search,{method:req.method})}}`,serviceBindings:{READ:{name:'candidate',entrypoint:'PrivateDispatchReads'}}},
+ {name:'candidate',modules:true,compatibilityDate:'2025-01-01',script:service+`\nimport {WorkerEntrypoint} from 'cloudflare:workers';export class PrivateDispatchReads extends WorkerEntrypoint {fetch(req){return createPrivateDispatchReadHost({isReady:()=>true,list:async()=>[],read:async()=>null,excursions:async()=>({bookings:[]})})(req,{})}}export default {fetch(){return new Response('not found',{status:404})}}`}
+ ]});t.after(()=>mf.dispose());
+ const list=await mf.dispatchFetch(origin+'/api/driver/bookings?scope=active');assert.equal(list.status,200);assert.deepEqual(await list.json(),[]);
+ assert.equal((await mf.dispatchFetch(origin+'/api/admin/bookings/manual',{method:'POST'})).status,405);
+ const candidate=await mf.getWorker('candidate');assert.equal((await candidate.fetch(origin+'/api/driver/bookings?scope=active')).status,404);
 });
