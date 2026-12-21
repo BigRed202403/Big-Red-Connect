@@ -1,3 +1,4 @@
+import {readCoordinatorPaymentHistory} from './coordinator-payment-history.mjs';
 import {assertCollectiblePaymentReference,assertUnusedLegacyPaymentReference} from './legacy-payment-reference-guard.mjs';
 import {SharedPaymentStore} from './shared-payment-store.mjs';
 import {BookingNotifications,notificationsEnabled,oneSignalSender} from './booking-notifications.mjs';
@@ -30,18 +31,19 @@ export class BookingCoordinator extends ReservationLock {
   const guardHostedIdentity=(table,{linkId,orderId})=>{
    if(this.sql.exec('SELECT booking_id FROM '+table+' WHERE link_id=? OR order_id=?',linkId,orderId).toArray().length)throw Error('Checkout identity belongs to another intent');
   };
+  const legacyOnly=id=>{if(this.sql.exec('SELECT booking_id FROM shared_payment_receipts WHERE booking_id=? LIMIT 1',id).toArray().length)throw Error('Shared payment requires reconciliation')};
   const checkoutEnvironment=env.EXCURSION_ENVIRONMENT==='production'?'production':'sandbox';
   this.hostedCheckout=new HostedCheckoutIntents(this.storage,{
-   environment:checkoutEnvironment,prepareGuard:id=>{if(this.paymentAttempts.get(id)||this.paymentIntents.get(id,'reservation'))throw Error('Saved-card attempt requires reconciliation')},
+   environment:checkoutEnvironment,prepareGuard:id=>{legacyOnly(id);if(this.paymentAttempts.get(id)||this.paymentIntents.get(id,'reservation'))throw Error('Saved-card attempt requires reconciliation')},
    verifyGuard:ref=>{guardHostedReference('hosted_balance_intents',ref);assertCollectiblePaymentReference(this.sql,ref)},identityGuard:ids=>guardHostedIdentity('hosted_balance_intents',ids)
   });
   this.hostedBalance=new HostedCheckoutIntents(this.storage,{purpose:'balance',environment:checkoutEnvironment,
-   prepareGuard:id=>{if(this.paymentIntents.get(id,'balance'))throw Error('Saved-card balance requires reconciliation')},
+   prepareGuard:id=>{legacyOnly(id);if(this.paymentIntents.get(id,'balance'))throw Error('Saved-card balance requires reconciliation')},
    verifyGuard:ref=>{guardHostedReference('hosted_checkout_intents',ref);assertCollectiblePaymentReference(this.sql,ref)},identityGuard:ids=>guardHostedIdentity('hosted_checkout_intents',ids)
   });
-  const savedGuard=id=>{if(this.hostedCheckout.get(id))throw Error('Hosted checkout requires reconciliation')};
+  const savedGuard=id=>{legacyOnly(id);if(this.hostedCheckout.get(id))throw Error('Hosted checkout requires reconciliation')};
   this.paymentAttempts=new ReservationPaymentAttempts(this.storage,savedGuard);
-  this.paymentIntents=new PaymentIntents(this.storage,{reservationGuard:savedGuard,balanceGuard:id=>{if(this.hostedBalance.get(id))throw Error('Hosted balance requires reconciliation')},verifyGuard:reference=>{if(this.sql.exec('SELECT payment_id FROM hosted_checkout_intents WHERE payment_id=?',reference).toArray().length||this.sql.exec('SELECT payment_id FROM hosted_balance_intents WHERE payment_id=?',reference).toArray().length)throw Error('Payment reference belongs to hosted checkout');assertCollectiblePaymentReference(this.sql,reference)}});
+  this.paymentIntents=new PaymentIntents(this.storage,{reservationGuard:savedGuard,balanceGuard:id=>{legacyOnly(id);if(this.hostedBalance.get(id))throw Error('Hosted balance requires reconciliation')},verifyGuard:reference=>{if(this.sql.exec('SELECT payment_id FROM hosted_checkout_intents WHERE payment_id=?',reference).toArray().length||this.sql.exec('SELECT payment_id FROM hosted_balance_intents WHERE payment_id=?',reference).toArray().length)throw Error('Payment reference belongs to hosted checkout');assertCollectiblePaymentReference(this.sql,reference)}});
   this.squareFees=new SquareFeeLedger(this.storage);
   this.projectionTask=null;
   this.sql.exec('CREATE TABLE IF NOT EXISTS excursion_balance_settlements (booking_id TEXT PRIMARY KEY, reference TEXT NOT NULL UNIQUE, method TEXT NOT NULL, amount_cents INTEGER NOT NULL, settled_ms INTEGER NOT NULL, confirmed_by TEXT)');
@@ -310,7 +312,7 @@ export class BookingCoordinator extends ReservationLock {
   if(!nonempty(bookingId)||!nonempty(reference)||!whole(amountCents)||amountCents===0||!whole(expectedRevision)||!whole(now))throw Error('Invalid settlement');
   return this.storage.transactionSync(()=>{
    const sql=this.sql,row=sql.exec('SELECT * FROM booking_state WHERE id=?',bookingId).toArray()[0],b=row?JSON.parse(row.record):null;
-   if(!b||b.kind==='standard'||b.paymentMethod!==method)throw Error('Invalid excursion payment method');
+   if(!b||b.sharedPaymentVersion||b.kind==='standard'||b.paymentMethod!==method)throw Error('Invalid excursion payment method');
    const saved=this.paymentIntents.get(bookingId,'balance'),hosted=this.hostedBalance.get(bookingId);
    if(saved&&hosted)throw Error('Conflicting balance intents');
    const intent=hosted?{state:hosted.state,reference:hosted.paymentReference,intent:hosted.intent}:saved;
@@ -357,7 +359,7 @@ export class BookingCoordinator extends ReservationLock {
   const sql=this.sql;
   const row=sql.exec('SELECT * FROM booking_state WHERE id=?',bookingId).toArray()[0];
   const b=row?JSON.parse(row.record):null;
-  if(b?.kind!=='standard'||b.status!=='completed'||b.paymentMethod!==method||b.fareCents!==amountCents||b.finalFare?.totalCents!==amountCents||b.finalFare?.surchargeCents!==0)throw Error('Settlement does not match completed ride fare');
+  if(b?.kind!=='standard'||b.sharedPaymentVersion||b.status!=='completed'||b.paymentMethod!==method||b.fareCents!==amountCents||b.finalFare?.totalCents!==amountCents||b.finalFare?.surchargeCents!==0)throw Error('Settlement does not match completed ride fare');
   const previous=sql.exec('SELECT * FROM standard_payment_settlements WHERE booking_id=?',bookingId).toArray()[0];
   if(previous){
    if(previous.reference!==reference||previous.method!==method||previous.amount_cents!==amountCents||b.paymentStatus!=='paid'||b.paidCents!==amountCents||b.finalPaymentReference!==reference)throw Error('Conflicting settlement');
@@ -382,6 +384,39 @@ export class BookingCoordinator extends ReservationLock {
   const owner=sql.exec("SELECT rider_id FROM standard_rider_records WHERE id=?",bookingId).toArray()[0];
   if(owner)this.notice("standard:"+bookingId+":paid",owner.rider_id,"rider_update",now);
   return {ok:true,revision,booking:next};
+ }
+ // Phase 1 internal staging-only boundary. The owner gateway and complete
+ // mixed-payment workflow are Phase 2; never forward arbitrary browser JSON.
+ readUnifiedPaymentHistory(bookingId,now=Date.now()){
+  return this.storage.transactionSync(()=>readCoordinatorPaymentHistory(this.sql,bookingId,now));
+ }
+ recordSharedBalance({bookingId,commandId,expectedRevision,method,reference,amountCents,actor},now){
+  if(this.env.EXCURSION_ENVIRONMENT==='production'||this.env.EXCURSION_SHARED_LEDGER_ENABLED!=='true')throw Error('Shared payment writer disabled');
+  if(actor?.role!=='owner'||!nonempty(actor.id)||!nonempty(bookingId)||!nonempty(commandId)||!whole(expectedRevision)||!whole(now)||!whole(amountCents)||amountCents===0||!['cash','venmo','cash_app'].includes(method)||!nonempty(reference))throw Error('Authenticated owner tender required');
+  const payload=JSON.stringify({type:'shared-balance',bookingId,commandId,expectedRevision,method,reference,amountCents,actorId:actor.id});
+  return this.storage.transactionSync(()=>{
+   const previous=this.sql.exec('SELECT * FROM booking_commands WHERE command_id=?',commandId).toArray()[0];
+   if(previous){if(previous.payload!==payload)throw Error('Command conflict');return JSON.parse(previous.result)}
+   const h=readCoordinatorPaymentHistory(this.sql,bookingId,now);
+   if(!h?.tracked||h.revision!==expectedRevision||h.reviewRequired||h.terminal||!h.balanceOpen||amountCents>h.collectibleCents)throw Error('Balance unavailable or stale');
+   const b=JSON.parse(this.sql.exec('SELECT record FROM booking_state WHERE id=?',bookingId).toArray()[0].record);
+   const shared=this.sharedPayments.read(bookingId);
+   const receipt={method,reference,purpose:'fare',amountCents,verified:true};
+   const r=this.sharedPayments.recordInTransaction({bookingId,commandId,expectedRevision:shared.revision,terms:h.terms,receipt,actorId:actor.id,nowMs:now},{legacyReceipts:h.legacyReceipts,refunds:h.refunds});
+   if(r.replayed)throw Error('Inconsistent payment command history');
+   const paidCents=r.summary.farePaidCents,balanceCents=r.summary.balanceCents;
+   const next={...b,sharedPaymentVersion:1,paidCents,...(b.kind==='standard'?{paymentStatus:balanceCents?'awaiting_payment':'paid'}:{status:balanceCents?'awaiting_balance':'completed',finalFare:{...b.finalFare,paidCents,balanceCents}}),...(!balanceCents?{settledMs:now}:{})};
+   const revision=h.revision+1;
+   if(!whole(revision))throw Error('Revision overflow');
+   const record=JSON.stringify(next);
+   this.sql.exec('UPDATE booking_state SET revision=?,record=? WHERE id=?',revision,record,bookingId);
+   this.sql.exec('INSERT INTO booking_projection VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record',bookingId,revision,record);
+   const verified=readCoordinatorPaymentHistory(this.sql,bookingId,now);
+   if(verified.summary.balanceCents!==balanceCents||verified.summary.farePaidCents!==paidCents)throw Error('Ledger projection mismatch');
+   const result={ok:true,revision,booking:next,balanceCents};
+   this.sql.exec('INSERT INTO booking_commands VALUES (?,?,?)',commandId,payload,JSON.stringify(result));
+   return result;
+  });
  }
  // Internal refund eligibility resolver. Square refunds only; alternate payment
  // methods require administrative review outside this adapter.
@@ -624,6 +659,7 @@ export class BookingCoordinator extends ReservationLock {
      if(old.timingMode==='operational')return fail('operational timing required');
      next=lifecycle.finish(old,now);lock={action:'finish',id:c.id};
     }else if(c.action==='settle'){
+     if(old.sharedPaymentVersion)return fail('shared payment requires reconciliation');
      next=lifecycle.settle(old,input);
     }else if(c.action==='cancel'){
      if(old.timingMode==='operational'&&input.reason==='no_show')return fail('operational timing required');

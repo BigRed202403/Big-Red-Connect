@@ -9,7 +9,7 @@ export function summarizeVerifiedPayments({fareCents,reservationRequiredCents=0,
  const seen=new Set();let paid=0,tips=0,reserved=0;
  for(const r of receipts){
   if(!r||r.verified!==true||!methods.has(r.method)||!key(r.reference)||!cents(r.amountCents)||r.amountCents===0||!['reservation','fare','tip'].includes(r.purpose))throw Error('Invalid verified receipt');
-  const ref=JSON.stringify([r.method,r.reference]);if(seen.has(ref))throw Error('Duplicate receipt');seen.add(ref);
+  const ref=r.reference;if(seen.has(ref))throw Error('Duplicate receipt');seen.add(ref);
   if(r.purpose==='tip')tips=add(tips,r.amountCents);
   else {paid=add(paid,r.amountCents);if(r.purpose==='reservation')reserved=add(reserved,r.amountCents)}
  }

@@ -16,6 +16,7 @@ function intent(row,prefix){
 }
 function summarize(row){
  const b=JSON.parse(row.record),flags=new Set();
+ if(b.sharedPaymentVersion)flags.add('shared_payment_requires_integrated_view');
  const kind=b.kind==='standard'?'standard':'excursion';
  const tracked=kind==='excursion'||b.fareCents!==undefined;
  const reservation=intent(row,'reservation'),balance=intent(row,'balance');
