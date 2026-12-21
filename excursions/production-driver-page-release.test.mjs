@@ -8,3 +8,13 @@ test('driver console release requires authenticated owner and complete manual pa
 });
 
 
+
+test('manual excursion extension is served only to configured owner after its production gates',async()=>{
+ const owner='owner@example.test',gates={...env,EXCURSION_OWNER_EMAIL:owner,EXCURSION_GENERAL_REQUEST_ENABLED:'true',EXCURSION_OWNER_REVIEW_READY:'true',EXCURSION_OPERATIONAL_TIMING_ENABLED:'true',EXCURSION_MANUAL_OWNER_ENABLED:'true',EXCURSION_MANUAL_OWNER_READY:'true',EXCURSION_REVIEWED_VENUES:JSON.stringify([{id:'test',label:'<test>',highDemandWindows:[]}])};
+ const host=createDriverPageRelease({origin,authenticate:async()=>({role:'owner',id:owner}),loadPage:async()=>new Response('<html><head><script>const secure=window.__brcSecureDriverRelease===true;</script></head><body></body></html>',{headers:{'Content-Type':'text/html'}})});
+ for(const path of ['/secure-admin/driver','/secure-admin/command-center']){
+  const req=new Request(origin+path);
+  assert.doesNotMatch(await (await host(req,{...gates,EXCURSION_MANUAL_OWNER_READY:'false'})).text(),/mountPermanentManualExcursion/);
+  const html=await (await host(req,gates)).text();assert.match(html,/mountPermanentManualExcursion/);assert.ok(!html.includes('<test>'));
+ }
+});

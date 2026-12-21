@@ -1,3 +1,5 @@
+import {manualExcursionActorAuthorized} from './manual-excursion-gate.mjs';
+import {reviewedExcursionVenues} from './production-excursion-pricing.mjs';
 // Protected Command Center release. Never attach this route until the manual
 // and fallback driver flows have passed their own production acceptance.
 export function productionDriverPageReady(e){
@@ -15,7 +17,16 @@ export function createDriverPageRelease({origin,loadPage,authenticate}={}){
    const res=await loadPage(pages.get(u.pathname));if(!res?.ok||!res.headers.get('Content-Type')?.includes('text/html'))throw Error();
    const html=await res.text(),head=/<head(?:\s[^>]*)?>/i.exec(html);
    if(!head||!html.includes('window.__brcSecureDriverRelease===true')||html.includes('window.__brcSecureDriverRelease = true;'))throw Error('Verified Command Center source required');
-   const marker='<script>window.__brcSecureDriverRelease = true;</script>',next=html.slice(0,head.index+head[0].length)+marker+html.slice(head.index+head[0].length);
+   const marker='<script>window.__brcSecureDriverRelease = true;</script>';let next=html.slice(0,head.index+head[0].length)+marker+html.slice(head.index+head[0].length);
+   // Mount the already tested manual excursion client only on enabled, protected owner pages.
+   if(manualExcursionActorAuthorized(actor,env)&&/<\/body>/i.test(next)){
+    try{
+     const venues=JSON.stringify(reviewedExcursionVenues(env.EXCURSION_REVIEWED_VENUES)).replace(/</g,'\\u003c');
+     const refresh=u.pathname==='/secure-admin/driver'?'window.refreshDispatchNow?.({force:true})':'window.loadBookings?.()';
+     const feature='<script type="module">import {mountPermanentManualExcursion} from "/excursions/permanent-manual-excursion.mjs";mountPermanentManualExcursion({venues:'+venues+',onCreated:()=>{'+refresh+'}});</script>';
+     next=next.replace(/<\/body>/i,feature+'</body>');
+    }catch{/* Existing standard console remains available if the manual catalog is not ready. */}
+   }
    const h=new Headers(res.headers);for(const k of ['Content-Length','Content-Encoding','Age','ETag','Last-Modified'])h.delete(k);h.set('Cache-Control','no-store, private');h.set('X-Content-Type-Options','nosniff');
    return new Response(next,{headers:h});
   }catch{return new Response('Secure dispatch unavailable. Do not use a legacy write route.',{status:503,headers:{'Cache-Control':'no-store, private'}})}
