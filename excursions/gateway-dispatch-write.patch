@@ -183,3 +183,35 @@
  }
  
  export function operationRequest(p) {
+@@ -2174,6 +2147,17 @@
+   }
+ }
+ 
++// Only the account-authorized Workflow instance uses this internal path.
++async function dispatchWorkflowCommand(command, env, call) {
++  const url = new URL(BASE + command.path);
++  const route = routeFor(url.pathname, command.method, url.searchParams);
++  if (route?.service === 'bookings' && ['POST', 'PUT'].includes(command.method)) {
++    if (!validBookingBody(command.body, command.method)) return reply({error:'Invalid booking command'},400);
++    return upstreamFetch(route, env, command.method, command.body);
++  }
++  return call(BASE + command.path, command.method, command.body, 'valid');
++}
++
+ export class DispatchAutomation extends WorkflowEntrypoint {
+   async run(event, step) {
+     const p =
+@@ -2520,12 +2504,7 @@
+         timeout: '60 seconds'
+       },
+       async () => {
+-        const response = await this.call(
+-          BASE + command.path,
+-          command.method,
+-          command.body,
+-          'valid'
+-        );
++        const response = await dispatchWorkflowCommand(command, this.env, (...args) => this.call(...args));
+ 
+         const contentType =
+           response.headers.get('Content-Type') || '';

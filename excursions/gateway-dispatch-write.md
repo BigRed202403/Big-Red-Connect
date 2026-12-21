@@ -1,6 +1,6 @@
 # Secure dispatch gateway compatibility
 
-The existing Cloudflare admin gateway is maintained as a deployed multi-module bundle. This patch is scoped to its dispatch-automation.js module, original production version 134b3cba-c0b5-4282-8de6-af8f472b6a8f. Do not replace the human admin gateway or unrelated modules. The patch preserves the existing service-auth policy and requires the same service token on write requests. Mount DISPATCH_WRITES to the candidate's named PrivateDispatchWrites; BRC_PRIVATE_DISPATCH_WRITE_ENABLED is disabled unless explicitly set true. The existing DISPATCH_BOOKINGS read binding remains read-only.
+The existing Cloudflare admin gateway is maintained as a deployed multi-module bundle. This patch is scoped to its dispatch-automation.js module, original production version 134b3cba-c0b5-4282-8de6-af8f472b6a8f. Do not replace the human admin gateway or unrelated modules. The patch preserves the existing service-auth policy and requires the same service token on public HTTP write requests. Account-authorized Workflow instances invoke only the allowlisted canonical booking commands over the existing private service binding, without a public HTTP roundtrip. The public Access policy and token checks remain unchanged. Mount DISPATCH_WRITES to the candidate's named PrivateDispatchWrites; BRC_PRIVATE_DISPATCH_WRITE_ENABLED is disabled unless explicitly set true. The existing DISPATCH_BOOKINGS read binding remains read-only.
 
 ## Contract (existing workflow names)
 
@@ -11,7 +11,7 @@ The existing Cloudflare admin gateway is maintained as a deployed multi-module b
 
 Manual create/quote draft: phone,name,pickup,dropoff,stops,scheduledFor,passengers,notes,airport,tracking,gate,luggageCount. Edit draft: name,phone,pickup,dropoff,stops,scheduledFor,passengers,luggageCount,notes,manualTimeText,tracking. Existing secure hosts validate every field. No rider ID supplied from caller. The workflow's existing advisory Conflict Guard remains and the coordinator's authoritative atomic dispatch lock cannot be overridden.
 
-Local regression: apply the patch to the exact original dispatch-automation.js; copy new module to dispatch-automation.local.mjs, replace Cloudflare import with the Node test-only shim below, append export {writeConflictInput}; then run node --test gateway-dispatch-write.smoke.mjs. In CI the separately named service bridge tests run normally.
+Local regression: apply the patch to the exact original dispatch-automation.js; copy new module to dispatch-automation.local.mjs, replace Cloudflare import with the Node test-only shim below, append export {writeConflictInput,dispatchWorkflowCommand}; then run node --test gateway-dispatch-write.smoke.mjs. In CI the separately named service bridge tests run normally.
 
 Test-only shim:
 ```js

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {dispatchFetch,operationRequest,writeConflictInput} from './dispatch-automation.local.mjs';
+import {dispatchFetch,operationRequest,writeConflictInput,dispatchWorkflowCommand} from './dispatch-automation.local.mjs';
 import {createPrivateDispatchWriteHost} from './private-dispatch-write.mjs';
 const url='https://bigredconnectokc.com/automation/dispatch';
 const draft={phone:'5550100000',name:'Example',pickup:'Example A',dropoff:'Example B',stops:[],scheduledFor:'2030-01-01T12:00:00.000Z',passengers:2,notes:'',airport:'auto',tracking:false,gate:'',luggageCount:0};
@@ -25,4 +25,16 @@ test('advisory conflict guard skips quotes, rejects stale writes and converts dr
  const input=await writeConflictInput(env,{operation:'update',bookingId:'ride-1',data:{...transition,status:'ACCEPTED'}});assert.equal(input.scheduledFor,'2030-01-01T11:40:00.000Z');
  assert.match((await writeConflictInput(env,{operation:'update',bookingId:'ride-1',data:{...transition,status:'ACCEPTED',expectedRevision:2}})).error,/revision changed/);
  assert.match((await writeConflictInput(env,{operation:'update',bookingId:'ride-1',data:{action:'edit',expectedRevision:3,commandId:'edit',draft:{...draft,pickup:'Different'},estimateCents:2500}})).error,/Drop-off timed/);
+});
+test('account workflow calls only private binding for canonical writes; gate remains enforced',async()=>{
+ const x=setup();let external=0;const call=async()=>{external++;return Response.json([])};
+ const command=operationRequest({operation:'create',data:{action:'quote',draft}});
+ assert.equal((await dispatchWorkflowCommand(command,x.env,call)).status,200);
+ assert.equal(x.calls[0].binding,'write');assert.equal(external,0);
+ assert.equal((await dispatchWorkflowCommand({...command,body:{rider_phone:'5550100000'}},x.env,call)).status,400);
+ x.env.BRC_PRIVATE_DISPATCH_WRITE_ENABLED='false';
+ assert.equal((await dispatchWorkflowCommand(command,x.env,call)).status,503);
+ assert.equal(x.calls.length,1);assert.equal(external,0);
+ assert.equal((await dispatchWorkflowCommand(operationRequest({operation:'list'}),x.env,call)).status,200);
+ assert.equal(external,1);
 });
