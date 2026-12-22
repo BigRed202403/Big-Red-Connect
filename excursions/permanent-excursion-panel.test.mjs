@@ -140,3 +140,34 @@ test('scenic tour submits an area without inventing a fixed event address and it
  const d=JSON.parse(calls.at(-1)[1]).draft;assert.equal(d.itinerary.type,'neighborhood');assert.equal(d.itinerary.description,'Lights · Tour area: Norman neighborhoods');assert.equal(d.itinerary.dropoff,'A');
  assert.ok(all(form).some(e=>e.textContent==='Hourly fare'));assert.ok(all(form).some(e=>e.textContent==='$150.00'));assert.ok(all(form).some(e=>e.textContent==='$10.00'));
 });
+
+test('rider history hides verify only with explicit ledger clearance and keeps uncertainty visible',async()=>{
+ const container=new El('div',doc),now=Date.now(),base={revision:2,status:'cancelled',pickupMs:now+86400000,durationMinutes:120,passengers:1,paidCents:0,itinerary:{description:'Tour',pickup:'A',dropoff:'B'},estimate:{totalCents:12000,balanceCents:12000}};
+ const dispose=mountRiderExcursions(container,{fetcher:async()=>Response.json({serverNowMs:now,paymentsEnabled:true,bookings:[{...base,id:'clear',paymentReviewRequired:false},{...base,id:'review',paymentReviewRequired:true},{...base,id:'unknown'}]})});
+ try{await tick();const history=all(container).find(e=>e.className==='brc-excursion-history');assert.ok(history);assert.equal(history.open,false);assert.equal(button(history,'Verify payment'),undefined);assert.equal(all(container).filter(e=>e.textContent==='Verify payment').length,2);history.open=true;await button(container,'Update excursion status').fire('click');assert.equal(all(container).find(e=>e.className==='brc-excursion-history').open,true)}finally{dispose()}
+});
+
+test('rider expiry refreshes automatically, removes collection and preserves unresolved verification',async()=>{
+ const container=new El('div',doc),now=Date.now(),view={id:'hold',revision:2,status:'awaiting_payment',pickupMs:now+86400000,holdExpiresMs:now+15,durationMinutes:120,passengers:1,paidCents:0,itinerary:{description:'Tour',pickup:'A',dropoff:'B'},estimate:{totalCents:12000,balanceCents:12000}},calls=[];
+ const dispose=mountRiderExcursions(container,{fetcher:async(path,opts)=>{calls.push([path,opts.method]);return Response.json({serverNowMs:Date.now(),bookings:[view],paymentsEnabled:true})}});
+ try{await tick();assert.ok(button(container,'Pay $60.00 reservation'));await new Promise(r=>setTimeout(r,100));assert.ok(all(container).some(e=>e.textContent==='Reservation hold expired'));assert.equal(button(container,'Pay $60.00 reservation').hidden,true);assert.ok(button(container,'Verify payment'));assert.ok(calls.length>=2);assert.ok(calls.every(c=>c[1]===undefined))}finally{dispose()}
+});
+
+test('driver expiry refreshes at the boundary and exposes renewal without a page reload',async()=>{
+ const container=new El('div',doc),now=Date.now(),view={id:'hold',revision:2,status:'awaiting_payment',pickupMs:now+86400000,holdExpiresMs:now+15,durationMinutes:120,passengers:1,minimum:60,elapsedMs:0,paidCents:0,itinerary:{description:'Tour',pickup:'A',dropoff:'B'},estimate:{totalCents:12000,balanceCents:12000}},calls=[];
+ const dispose=mountDriverExcursions(container,{fetcher:async(path,opts)=>{calls.push([path,opts.method]);const at=Date.now();return Response.json({serverNowMs:at,bookings:[{...view,renewalAvailable:at>=view.holdExpiresMs}],ownerReviewEnabled:true})}});
+ try{await tick();assert.ok(all(container).some(e=>e.textContent==='Awaiting deposit'));await new Promise(r=>setTimeout(r,100));assert.ok(all(container).some(e=>e.textContent==='Reservation hold expired'));assert.ok(button(container,'Renew reservation hold'));assert.ok(calls.every(c=>c[1]===undefined));const style=all(container).find(e=>e.tag==='style');assert.match(style.textContent,/#dispatchList:has\(> \[data-excursion-id\]\)/)}finally{dispose()}
+});
+
+test('manual driver refresh during an in-flight refresh is not dropped',async()=>{
+ const container=new El('div',doc),now=Date.now(),board={serverNowMs:now,bookings:[]};
+ let count=0,release;
+ const dispose=mountDriverExcursions(container,{fetcher:async()=>{count++;if(count===2)await new Promise(r=>{release=r});return Response.json(board)}});
+ try{await tick();const b=button(container,'Refresh excursions');const first=b.fire('click');await tick();await b.fire('click');assert.equal(count,2);release();await first;await tick();assert.equal(count,3)}finally{dispose()}
+});
+
+test('driver history collapses only ledger-cleared records and leaves payment exceptions outside',async()=>{
+ const container=new El('div',doc),now=Date.now(),base={revision:2,status:'cancelled',pickupMs:now+86400000,durationMinutes:120,passengers:1,minimum:60,elapsedMs:0,paidCents:0,itinerary:{description:'Tour',pickup:'A',dropoff:'B'},estimate:{totalCents:12000,balanceCents:12000}};
+ const dispose=mountDriverExcursions(container,{fetcher:async()=>Response.json({serverNowMs:now,bookings:[],history:[{...base,id:'clear',paymentReviewRequired:false},{...base,id:'review',paymentReviewRequired:true}]})});
+ try{await tick();const h=all(container).find(e=>e.className==='brc-excursion-history');assert.equal(h.open,false);assert.ok(all(h).some(e=>e.dataset.excursionId==='clear'));assert.equal(all(h).some(e=>e.dataset.excursionId==='review'),false);assert.ok(all(container).some(e=>e.textContent==='Payment or refund requires review'))}finally{dispose()}
+});
