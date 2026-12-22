@@ -1,3 +1,4 @@
+import {createRiderPushStatus,notificationsEnabled} from './booking-notifications.mjs';
 import {readFinancialPage} from './financial-reconciliation.mjs';
 import {sharedLedgerEnabled} from './shared-payment-production-gate.mjs';
 import {SHARED_PAYMENT_PATH,createProductionSharedPaymentHost,runProductionSharedPayment,runOwnedSharedCheckout} from './production-shared-payment.mjs';
@@ -82,7 +83,7 @@ export function createProductionOwnerAuthenticator({ctx,env,request}={}){
  };
 }
 export class ProductionBookingCoordinator extends DurableObject{
- constructor(ctx,env){super(ctx,env);this.bindings=env;this.impl=new BookingCoordinator(ctx,env,async id=>{const p=JSON.parse(await createProductionProfileStorage(env.RIDER_PROFILE_PRIVATE).get("profile:"+id));return p?.riderId===id&&["push","both"].includes(p.notifyPref)})}
+ constructor(ctx,env){super(ctx,env);this.bindings=env;this.impl=new BookingCoordinator(ctx,env,async id=>{const p=JSON.parse(await createProductionProfileStorage(env.RIDER_PROFILE_PRIVATE).get("profile:"+id));return p?.riderId===id&&["push","both"].includes(p.notifyPref)});this.pushStatus=createRiderPushStatus({loadProfile:async id=>JSON.parse(await createProductionProfileStorage(env.RIDER_PROFILE_PRIVATE).get("profile:"+id)),lookup:async id=>notificationsEnabled(env)?await env.PRIVATE_BOOKING_PUSH.checkRider(id):'unknown'})}
  readStandardSettlement(actor,id){if(!standardSettlementEnabled(this.bindings)||!ownerMatches(actor,this.bindings))return null;return readStandardSettlement(this.impl,actor,id)}
  async settleStandardReceived(actor,command){if(!standardSettlementEnabled(this.bindings)||!ownerMatches(actor,this.bindings))return {status:"conflict"};await this.impl.scheduleNotices();return settleStandardReceived(this.impl,actor,command)}
  readFinancePage(actor,query){if(!paymentReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Finance unavailable');return readFinancialPage(this.impl.sql,{...query,shared:sharedLedgerEnabled(this.bindings)})}
@@ -116,7 +117,7 @@ export class ProductionBookingCoordinator extends DurableObject{
  listOwnedStandard(...args){this.#check();return this.impl.listOwnedStandard(...args)}
  async cancelOwnedStandard(owner,id){this.#check();await this.impl.scheduleNotices();return this.impl.cancelOwnedStandard(owner,id)}
  readDriverStandard(actor,id){this.#check();if(!ownerMatches(actor,this.bindings))return null;return this.impl.readDriverStandard(actor,id)}
- listDriverStandard(actor){this.#check();if(!ownerMatches(actor,this.bindings))return null;return this.impl.listDriverStandard(actor)}
+ async listDriverStandard(actor,includePushStatus=false){this.#check();if(!ownerMatches(actor,this.bindings))return null;const rows=this.impl.listDriverStandard(actor);if(!includePushStatus)return rows;const active=rows.filter(r=>!['COMPLETED','CANCELLED','DECLINED'].includes(r.booking.status));const statuses=await this.pushStatus(active.map(r=>r.booking.rider?.riderId??null));return rows.map(r=>active.includes(r)?{...r,booking:{...r.booking,pushStatus:statuses.get(r.booking.rider?.riderId??null)??'unknown'}}:r)}
  async transitionDriverStandard(actor,command){this.#check();if(!ownerMatches(actor,this.bindings))return {status:'conflict'};await this.impl.scheduleNotices();return this.impl.transitionDriverStandard(actor,command)}
  importLegacyStandardSnapshot(actor,plan){
   const e=this.bindings;
@@ -149,7 +150,7 @@ export class ProductionBookingCoordinator extends DurableObject{
  }
  #ops(){if(!production(this.bindings)||this.bindings.EXCURSION_SHARED_DISPATCH_READY!=='true'||this.bindings.EXCURSION_OPERATIONAL_TIMING_ENABLED!=='true')throw Error('Excursion operations unavailable')}
  readOwnedExcursions(actor){this.#ops();return this.impl.readOwnedExcursions(actor)}
- readOperationalBoard(actor){this.#ops();if(!ownerMatches(actor,this.bindings))return null;return this.impl.readOperationalBoard(actor)}
+ async readOperationalBoard(actor,includePushStatus=false){this.#ops();if(!ownerMatches(actor,this.bindings))return null;const board=this.impl.readOperationalBoard(actor);if(!includePushStatus||!board)return board;const ids=board.bookings.map(v=>this.impl.sql.exec('SELECT rider_id FROM booking_rider_owners WHERE booking_id=?',v.id).toArray()[0]?.rider_id??null);const statuses=await this.pushStatus(ids);return {...board,bookings:board.bookings.map((v,i)=>({...v,pushStatus:statuses.get(ids[i])??'unknown'}))}}
  async executeOperationalTiming(command,actor){this.#ops();if(!ownerMatches(actor,this.bindings))return {ok:false};await this.impl.scheduleNotices();return this.impl.executeOperationalTiming(command,actor)}
  // Private namespace HTTP calls are restricted even within the project.
  fetch(req){if(production(this.bindings)&&this.bindings.EXCURSION_RIDER_ENABLED==='true'&&new URL(req.url).pathname==='/owned-rider-payment'&&req.method==='POST')return this.impl.fetch(req);return hidden()}
@@ -319,9 +320,9 @@ export default {
    }
    if(standardReady(env)){
     const coordinator=env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY);
-    routeDriver=createStandardDriverBookingHost({origin,authenticate,coordinator,isReady:standardReady,resolveWindow:createVerifiedStandardWindowResolver({bufferMinutes:intConfig(env.EXCURSION_STANDARD_BUFFER_MINUTES)})});
+    routeDriver=createStandardDriverBookingHost({origin,authenticate,coordinator,includePushStatus:true,isReady:standardReady,resolveWindow:createVerifiedStandardWindowResolver({bufferMinutes:intConfig(env.EXCURSION_STANDARD_BUFFER_MINUTES)})});
    }
-   const routeOps=createOperationalAdminHost({origin,authenticateOwner:authenticate,ownerReviewAvailable:ownerReviewReady(env),pickupTravelAvailable:ownerReviewReady(env),cancellationAvailable:paymentReady(env),refundMaintenanceAvailable:paymentReady(env)&&env.EXCURSION_LIVE_REFUNDS_ENABLED==='true'});
+   const routeOps=createOperationalAdminHost({origin,authenticateOwner:authenticate,readBoard:(e,a)=>e.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).readOperationalBoard(a,true),ownerReviewAvailable:ownerReviewReady(env),pickupTravelAvailable:ownerReviewReady(env),cancellationAvailable:paymentReady(env),refundMaintenanceAvailable:paymentReady(env)&&env.EXCURSION_LIVE_REFUNDS_ENABLED==='true'});
    const review=createOwnerExcursionReviewHost({origin,authenticate,isReady:ownerReviewReady,dispatch:(actor,command)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).executeOwnerExcursionReview(actor,command)});
    const cancellation=createExcursionCancellationHost({origin,role:'owner',authenticate,isReady:paymentReady,dispatch:(actor,command)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).executeExcursionCancellation(actor,command)});
    const refunds=createOwnerRefundHost({origin,authenticate,dispatch:actor=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).runRefundMaintenance(actor)});

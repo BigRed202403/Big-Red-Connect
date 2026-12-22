@@ -24,7 +24,7 @@ async function bounded(req){
  try{while(true){const {value,done}=await reader.read();if(done)break;n+=value.byteLength;if(n>2048){await reader.cancel();throw Error()}s+=decoder.decode(value,{stream:true})}s+=decoder.decode()}finally{reader.releaseLock()}
  return JSON.parse(s);
 }
-export function createStandardDriverBookingHost({origin,authenticate,coordinator,resolveWindow,isReady,clock=Date.now}={}){
+export function createStandardDriverBookingHost({origin,authenticate,coordinator,resolveWindow,isReady,clock=Date.now,includePushStatus=false}={}){
  if(typeof origin!=='string'||!origin.startsWith('https://')||new URL(origin).origin!==origin||[authenticate,resolveWindow,isReady,clock].some(f=>typeof f!=='function')||['readDriverStandard','listDriverStandard','transitionDriverStandard'].some(k=>typeof coordinator?.[k]!=='function'))throw Error('Trusted driver dispatch services required');
  return async(req,env)=>{
   const u=new URL(req.url);
@@ -39,7 +39,7 @@ export function createStandardDriverBookingHost({origin,authenticate,coordinator
   if(req.method==='GET'){
    try{
     if(id){const row=await coordinator.readDriverStandard(trustedActor,id);return row?.booking?.id===id?json(row):json({error:'not found'},404);}
-    const rows=await coordinator.listDriverStandard(trustedActor);if(!Array.isArray(rows))throw Error();return json({bookings:rows});
+    const rows=await (includePushStatus?coordinator.listDriverStandard(trustedActor,true):coordinator.listDriverStandard(trustedActor));if(!Array.isArray(rows))throw Error();return json({bookings:rows});
    }catch{return json({error:'dispatch unavailable'},503)}
   }
   let b;try{b=await bounded(req);if(!id||!b||!statuses.has(b.status)||!WHOLE(b.expectedRevision)||!ID(b.commandId)||b.commandId.length>150||Object.keys(b).some(k=>!['status','expectedRevision','commandId','paymentMethod'].includes(k))||!['status','expectedRevision','commandId'].every(k=>Object.hasOwn(b,k))||(Object.hasOwn(b,'paymentMethod')&&(b.status!=='ACCEPTED'||!['square','cash','cash_app','venmo'].includes(b.paymentMethod))))throw Error()}catch{return json({error:'invalid command'},400)}

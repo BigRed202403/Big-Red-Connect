@@ -23,11 +23,13 @@ export function createDriverPageRelease({origin,loadPage,authenticate}={}){
    // Dispatch integration is presentation-only; standard and excursion commands remain isolated.
    if(u.pathname==='/secure-admin/command-center'){
     next=next.replace('<article class="ride-card ${b.status', '<article data-brc-start="${Date.parse(b.scheduledFor||b.createdAt)||0}" class="ride-card ${b.status');
+    next=next.replace("<div class=\"ride-meta\">📍","<div class=\"ride-meta\">${b.pushStatus?(b.pushStatus==='available'?'Push enabled':b.pushStatus==='unavailable'?'Text rider manually':'Push status unknown')+\"<br>\":\"\"}📍");
     next=next.replace("renderDispatch();renderRideGlance()", "renderDispatch();window.__brcPlaceExcursions?.();renderRideGlance()");
     next=next.replace("renderDispatch();\n", "renderDispatch();window.__brcPlaceExcursions?.();\n");
    }else{
     next=next.replace('<div class="card" data-id="${id}" data-action="cardTap">','<div class="card" data-brc-start="${Date.parse(b.scheduledFor||b.createdAt)||0}" data-id="${id}" data-action="cardTap">');
     next=next.replace('  rescheduleGpsForRideStatus();\n}\nasync function fetchBookings','  window.__brcPlaceExcursions?.();\n  rescheduleGpsForRideStatus();\n}\nasync function fetchBookings');
+    next=next.replace("${partySize?`<div class=\"loc-line\">","${b.pushStatus?`<div class=\"loc-line\">${b.pushStatus==='available'?'Push enabled':b.pushStatus==='unavailable'?'Text rider manually':'Push status unknown'}</div>`:\"\"}${partySize?`<div class=\"loc-line\">");
     next=next.replace('<h3>Standard rides</h3>','');
    }
    if(sharedLedgerOwnerAuthorized(env,actor)){

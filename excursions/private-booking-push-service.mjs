@@ -25,3 +25,16 @@ export async function checkPrivateBookingPush(env,request=fetch){
   return {status:'verified',enabledPushSubscriptions:b.subscriptions.filter(s=>s?.enabled===true&&typeof s.type==='string'&&/push$/i.test(s.type)).length};
  }catch{return {status:'unavailable',enabledPushSubscriptions:0}}
 }
+
+// Private read-only rider subscription status. Never return provider data or tokens.
+export async function checkRiderPush(env,id,request=fetch){
+ if(!privateBookingPushConfigured(env)||!rider(id))return 'unknown';
+ try{
+  const r=await request('https://api.onesignal.com/apps/'+env.ONESIGNAL_APP_ID_LIVE+'/users/by/external_id/'+encodeURIComponent(id),{method:'GET',headers:headers(env),signal:AbortSignal.timeout(2000),redirect:'error'});
+  if(!r.ok){await r.body?.cancel();return r.status===404?'unavailable':'unknown'}
+  const b=await r.json();if(b?.identity?.external_id!==id||!Array.isArray(b.subscriptions))return 'unknown';
+  const push=b.subscriptions.filter(s=>typeof s?.type==='string'&&/push$/i.test(s.type));
+  if(push.some(s=>s.enabled===true))return 'available';
+  return push.some(s=>typeof s.enabled!=='boolean')?'unknown':'unavailable';
+ }catch{return 'unknown'}
+}

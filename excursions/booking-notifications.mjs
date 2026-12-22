@@ -56,3 +56,31 @@ export function oneSignalSender(env,fetcher=fetch){
   return typeof body?.id==='string'&&body.id.trim()?'accepted':'review';
  };
 }
+
+// Owner-only projections share a bounded, short-lived cache inside the canonical DO.
+// A failed lookup never changes a booking or blocks the normal dispatch workflow.
+export function createRiderPushStatus({loadProfile,lookup,clock=Date.now}){
+ const cache=new Map(),inflight=new Map();let recent=[];
+ return async ids=>{
+  const now=clock();recent=recent.filter(t=>now-t<60000);
+  const unique=[...new Set(ids)],results=new Map();
+  await Promise.all(unique.map(async id=>{
+   if(!rider(id)){results.set(id,id==null?'unavailable':'unknown');return}
+   const cached=cache.get(id);if(cached&&cached.until>now){results.set(id,cached.status);return}
+   if(inflight.has(id)){results.set(id,await inflight.get(id));return}
+   if(recent.length>=8||inflight.size>=4){results.set(id,'unknown');return}
+   recent.push(now);
+   const task=(async()=>{
+    try{
+     const p=await loadProfile(id);if(p?.riderId!==id)return 'unknown';
+     if(!['push','both'].includes(p.notifyPref))return typeof p.notifyPref==='string'?'unavailable':'unknown';
+     const status=await lookup(id);return ['available','unavailable'].includes(status)?status:'unknown';
+    }catch{return 'unknown'}
+   })();
+   inflight.set(id,task);const status=await task;inflight.delete(id);
+   cache.delete(id);cache.set(id,{status,until:clock()+(status==='unknown'?60000:300000)});
+   while(cache.size>256)cache.delete(cache.keys().next().value);
+   results.set(id,status);
+  }));return results;
+ };
+}

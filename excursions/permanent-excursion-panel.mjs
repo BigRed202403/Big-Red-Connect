@@ -189,7 +189,7 @@ export function mountDriverExcursions(container,{fetcher=fetch}={}){
       if(!r.ok)throw Error();await refresh();
      }catch{const p=doc.createElement('p');p.textContent='Action could not be confirmed. Refresh status before retrying.';card.append(p)}
     }});
-    const kind=doc.createElement('p');kind.className='brc-excursion-meta';kind.textContent='EXCURSION';card.prepend(kind);
+    const kind=doc.createElement('p');kind.className='brc-excursion-meta';kind.textContent='EXCURSION';const push=doc.createElement('p');push.className='brc-excursion-meta';push.textContent=view.pushStatus==='available'?'Push enabled':view.pushStatus==='unavailable'?'Text rider manually':'Push status unknown';card.prepend(push);card.prepend(kind);
     const meta=doc.createElement('p');meta.className='brc-excursion-meta';meta.textContent=new Date(view.pickupMs).toLocaleString('en-US',{timeZone:'America/Chicago',weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})+' CT · '+view.durationMinutes+' min · '+view.passengers+' passengers';card.append(meta);
     const itinerary=doc.createElement('details'),itinerarySummary=doc.createElement('summary');itinerarySummary.textContent='View itinerary';itinerary.append(itinerarySummary);
     for(const [label,value] of [['Pickup',view.itinerary.pickup],['Event / stops',view.itinerary.description],['Final destination',view.itinerary.dropoff],['Minimum duration',view.minimum+' min']]){const p=doc.createElement('p');p.textContent=label+': '+value;itinerary.append(p)}card.append(itinerary);
