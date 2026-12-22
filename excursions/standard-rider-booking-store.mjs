@@ -143,7 +143,7 @@ export class StandardRiderBookingStore{
   if(command){const result=this.commitDispatch(command,now);if(result?.ok!==true)return {status:'conflict'};}
   const revision=row.revision+1;
   this.sql.exec('UPDATE standard_rider_records SET revision=?,record=? WHERE id=?',revision,JSON.stringify(after),row.id);
-  if(before.status!==nextStatus&&row.rider_id!=='unassigned')this.notice('standard:'+row.id+':'+revision,row.rider_id,'rider_update',now);
+  if(before.status!==nextStatus&&row.rider_id!=='unassigned')this.notice('standard:'+row.id+':'+revision,row.rider_id,'standard_'+nextStatus.toLowerCase(),now);
   return {status:'updated',revision};
  }
  transitionDriver(actor,{id:bookingId,expectedRevision,commandId,status,window,fareCents,paymentMethod}={},now=Date.now()){

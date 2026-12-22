@@ -76,3 +76,20 @@ test('owner cancellation queues rider notice once and exposes only owner-side ca
  await lock.notices.drain({send:async r=>{assert.equal(r.kind,'driver_request');return 'accepted'},canPush:async()=>false,clock:()=>now+3});
  assert.equal(lock.readOperationalBoard(owner,now+3).cancellationNotices[0].state,'suppressed');
 });
+
+test('regular ride status updates are transactional, status specific and consent gated',async t=>{
+ const {storage,rows}=fixture(t),lock=new BookingCoordinator({storage},env),at=Date.now(),owner={role:'owner',id:'owner'},rider='rider-a';
+ const b={id:'regular-test',rider:{riderId:rider},status:'REQUESTED',type:'RESERVATION'};
+ assert.equal(lock.createOwnedStandard(rider,'key','a'.repeat(64),b).status,'requested');
+ const accept={id:b.id,status:'ACCEPTED',expectedRevision:1,commandId:'accept',window:{startMs:at+60000,endMs:at+3600000,bufferMs:0}};
+ assert.equal((await lock.transitionDriverStandard(owner,accept,at)).status,'updated');
+ assert.equal((await lock.transitionDriverStandard(owner,accept,at)).status,'updated');
+ for(const [idx,status] of ['ENROUTE','ARRIVED','PICKED_UP','COMPLETED'].entries()){
+  assert.equal((await lock.transitionDriverStandard(owner,{id:b.id,status,expectedRevision:idx+2,commandId:'next-'+idx},at+60000+idx+1)).status,'updated');
+ }
+ assert.deepEqual(rows().filter(x=>x.recipient===rider).map(x=>x.kind),['standard_accepted','standard_enroute','standard_arrived','standard_picked_up','standard_completed']);
+ const sent=[];await lock.notices.drain({clock:()=>at+60010,canPush:async id=>id===rider,send:async row=>{sent.push(row.kind);return 'accepted'}});
+ assert.equal(sent.filter(x=>x.startsWith('standard_')).length,5);
+ assert.equal(lock.readOperationalBoard(owner,at+60010).standardNotices.length,5);
+ assert.equal(lock.readOwnedExcursions({role:'rider',id:rider},at+60010).standardNotices,undefined);
+});

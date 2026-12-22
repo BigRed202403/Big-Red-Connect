@@ -846,6 +846,18 @@ export class BookingCoordinator extends ReservationLock {
  listOwnedStandard(owner){return this.standardRiders.listOwned(owner)}
  readDriverStandard(actor,id){return this.standardRiders.readDriver(actor,id)}
  listDriverStandard(actor){return this.standardRiders.listDriver(actor)}
+ standardHistoryNeedsReview(id,now=Date.now()){
+  try{
+   const row=this.sql.exec('SELECT record FROM booking_state WHERE id=?',id).toArray()[0];
+   if(!row)return false; // unaccepted or legacy history has no canonical collection obligation
+   const b=JSON.parse(row.record);
+   const h=readCoordinatorPaymentHistory(this.sql,id,now);
+   if(readAlternatePaymentApproval(this.sql,id)||this.sql.exec("SELECT refund_key FROM shared_refund_attempts WHERE booking_id=? AND state!='APPLIED'",id).toArray().length)return true;
+   if(!h?.tracked)return !!(this.paymentAttempts.get(id)||this.paymentIntents.get(id,'reservation')||this.paymentIntents.get(id,'balance')||this.hostedCheckout.get(id)||this.hostedBalance.get(id)||this.sql.exec('SELECT attempt_id FROM shared_square_checkouts WHERE booking_id=? LIMIT 1',id).toArray().length); // legacy dispatch-only, no unresolved provider claim
+   if(h.reviewRequired||h.unappliedSquareCents!==0||b.refundStatus==='pending'||(b.refundDueCents??0)>0)return true;
+   return b.status==='completed'?h.summary.balanceCents!==0:b.status==='cancelled'?false:true;
+  }catch{return true}
+ }
  async cancelOwnedStandard(owner,id,now=Date.now()){
   if(this.env.BOOKING_PROJECTION_KV)await this.scheduleProjection();
   const result=this.standardRiders.cancelOwned(owner,id,now);
@@ -986,7 +998,7 @@ export class BookingCoordinator extends ReservationLock {
   // Keep the existing active inventory separate: legacy conflict readers must
   // never treat archived records as active scheduling conflicts.
   const history=this.sql.exec("SELECT revision,record FROM booking_state WHERE COALESCE(json_extract(record,'$.kind'),'excursion')<>'standard' AND json_extract(record,'$.status') IN ('completed','cancelled') ORDER BY json_extract(record,'$.pickupMs') DESC,id LIMIT 50").toArray();
-  return {serverNowMs:now,history:history.map(row=>this.excursionPresentation(JSON.parse(row.record),row.revision,now)),bookings:rows.map(row=>{const b=JSON.parse(row.record);return {...this.excursionPresentation(b,row.revision,now),...(this.renewalEligible(b,now)?{renewalAvailable:true}:{})}}),...(notificationsEnabled(this.env)?{notificationSummary:this.notices.summary(now),cancellationNotices:this.notices.recentCancellations(now)}:{})};
+  return {serverNowMs:now,history:history.map(row=>this.excursionPresentation(JSON.parse(row.record),row.revision,now)),bookings:rows.map(row=>{const b=JSON.parse(row.record);return {...this.excursionPresentation(b,row.revision,now),...(this.renewalEligible(b,now)?{renewalAvailable:true}:{})}}),...(notificationsEnabled(this.env)?{notificationSummary:this.notices.summary(now),cancellationNotices:this.notices.recentCancellations(now),standardNotices:this.notices.recentStandardUpdates(now)}:{})};
  }
  readOwnedExcursions(actor,now=Date.now()){
   if(actor?.role!=='rider'||!nonempty(actor.id)||!whole(now))return null;

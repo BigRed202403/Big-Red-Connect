@@ -171,3 +171,30 @@ test('driver history collapses only ledger-cleared records and leaves payment ex
  const dispose=mountDriverExcursions(container,{fetcher:async()=>Response.json({serverNowMs:now,bookings:[],history:[{...base,id:'clear',paymentReviewRequired:false},{...base,id:'review',paymentReviewRequired:true}]})});
  try{await tick();const h=all(container).find(e=>e.className==='brc-excursion-history');assert.equal(h.open,false);assert.ok(all(h).some(e=>e.dataset.excursionId==='clear'));assert.equal(all(h).some(e=>e.dataset.excursionId==='review'),false);assert.ok(all(container).some(e=>e.textContent==='Payment or refund requires review'))}finally{dispose()}
 });
+
+test('Rider Hub clear and restore shares local history set and never hides financial exceptions',async()=>{
+ const hidden=new Set(),localDoc={...doc,defaultView:{getHiddenSet:()=>hidden}};localDoc.createElement=t=>new El(t,localDoc);
+ const container=new El('div',localDoc),now=Date.now(),base={revision:2,status:'cancelled',pickupMs:now+86400000,durationMinutes:120,passengers:1,paidCents:0,itinerary:{description:'Tour',pickup:'A',dropoff:'B'},estimate:{totalCents:12000,balanceCents:12000}};
+ const dispose=mountRiderExcursions(container,{fetcher:async()=>Response.json({serverNowMs:now,paymentsEnabled:true,bookings:[{...base,id:'clear',paymentReviewRequired:false},{...base,id:'review',paymentReviewRequired:true}]})});
+ try{await tick();localDoc.defaultView.__brcHideClearedExcursions(hidden);assert.deepEqual([...hidden],['clear']);await localDoc.defaultView.__brcRefreshRiderExcursions();assert.equal(all(container).some(e=>e.className==='brc-excursion-history'),false);assert.ok(button(container,'Verify payment'));hidden.clear();await localDoc.defaultView.__brcRefreshRiderExcursions();assert.ok(all(container).some(e=>e.className==='brc-excursion-history'))}finally{dispose()}
+});
+
+test('unified dispatch keeps both service types and payment review controls in one board',async()=>{
+ class Node extends El{
+  append(...nodes){for(const n of nodes){n.remove?.();n.parent=this;this.children.push(n)}}
+  prepend(...nodes){for(const n of nodes.reverse()){n.remove?.();n.parent=this;this.children.unshift(n)}}
+  remove(){if(this.parent){this.parent.children=this.parent.children.filter(n=>n!==this);this.parent=null}}
+  replaceChildren(...nodes){for(const n of this.children)n.parent=null;this.children=[];this.append(...nodes)}
+  before(n){const parent=this.parent;n.remove();n.parent=parent;parent.children.splice(parent.children.indexOf(this),0,n)}
+  hasAttribute(k){return k.startsWith('data-')&&Object.hasOwn(this.dataset,k.slice(5).replace(/-([a-z])/g,(_,s)=>s.toUpperCase()))}
+  querySelectorAll(k){if(k.startsWith('['))return all(this).slice(1).filter(e=>e.hasAttribute?.(k.slice(1,-1)));if(k.startsWith('.'))return all(this).slice(1).filter(e=>e.className===k.slice(1));return super.querySelectorAll(k)}
+  querySelector(k){return this.querySelectorAll(k)[0]??null}
+ }
+ const localDoc={...doc};localDoc.createElement=t=>new Node(t,localDoc);const root=new Node('div',localDoc),target=new Node('div',localDoc),tools=new Node('div',localDoc);root.append(target,tools);localDoc.getElementById=id=>id==='dispatchList'?target:null;
+ const std=(status,review,start)=>{const n=new Node('article',localDoc);n.dataset={brcStandardStatus:status,brcPaymentReview:String(review),brcStart:String(start)};return n};
+ const regular=std('REQUESTED',true,10),settled=std('COMPLETED',false,20),review=std('COMPLETED',true,30);target.append(regular,settled,review);
+ const now=Date.now(),view={id:'tour',revision:2,status:'cancelled',pickupMs:now+86400000,durationMinutes:120,passengers:1,minimum:60,elapsedMs:0,paidCents:0,itinerary:{description:'Tour',pickup:'A',dropoff:'B'},estimate:{totalCents:12000,balanceCents:12000},paymentReviewRequired:false};
+ globalThis.__brcUnifiedDispatchRelease=true;
+ const dispose=mountDriverExcursions(tools,{fetcher:async()=>Response.json({serverNowMs:now,bookings:[{...view,id:'active',status:'confirmed'}],history:[view]})});
+ try{await tick();const h=target.querySelector('.brc-unified-history');assert.ok(h);assert.ok(h.contains(settled));assert.ok(h.contains(all(h).find(e=>e.dataset.excursionId==='tour')));assert.ok(target.contains(regular));assert.ok(target.contains(review));assert.equal(h.contains(review),false);await button(root,'Excursions').fire('click');assert.equal(regular.hidden,true);assert.equal(settled.hidden,true);await button(root,'All rides').fire('click');assert.equal(regular.hidden,false);assert.equal(settled.hidden,false);assert.ok(target.contains(review))}finally{dispose();delete globalThis.__brcUnifiedDispatchRelease}
+});

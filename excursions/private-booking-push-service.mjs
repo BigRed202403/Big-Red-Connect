@@ -1,12 +1,13 @@
 // Fixed private booking-notification transport. Existing live app/key stay in
 // their existing worker; the caller cannot choose a message or provider URL.
-const messages={driver_request:'New ride request. Open Command Center to review.',driver_cancel:'A rider cancelled a booking. Open Command Center to review.',rider_update:'Your booking has an update. Open Rider Hub for details.'};
+const messages={driver_request:'New ride request. Open Command Center to review.',driver_cancel:'A rider cancelled a booking. Open Command Center to review.',rider_update:'Your booking has an update. Open Rider Hub for details.',standard_accepted:'Your ride has been confirmed. Open Rider Hub for details.',standard_declined:'Your ride request could not be accommodated. Open Rider Hub for details.',standard_enroute:'Big Red is on the way. Open Rider Hub for details.',standard_arrived:'Big Red has arrived. Open Rider Hub for details.',standard_picked_up:'Your ride is in progress.',standard_completed:'Your ride is complete. Thank you for choosing Big Red Connect!',standard_cancelled:'Your ride has been cancelled. Open Rider Hub for details.'};
+const riderKind=kind=>kind==='rider_update'||kind.startsWith('standard_');
 const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(x);
 const rider=x=>typeof x==='string'&&/^rider-[A-Za-z0-9_-]{1,122}$/.test(x);
 export const privateBookingPushConfigured=e=>e?.BRC_PRIVATE_BOOKING_PUSH_ENABLED==='true'&&typeof e.ONESIGNAL_API_KEY_LIVE==='string'&&!!e.ONESIGNAL_API_KEY_LIVE.trim()&&typeof e.ONESIGNAL_APP_ID_LIVE==='string'&&/^[a-f0-9-]{36}$/i.test(e.ONESIGNAL_APP_ID_LIVE);
 const headers=e=>({Authorization:'Key '+e.ONESIGNAL_API_KEY_LIVE,'Content-Type':'application/json'});
 export async function sendPrivateBookingPush(env,input,request=fetch){
- if(!privateBookingPushConfigured(env)||!input||Object.keys(input).length!==3||!Object.hasOwn(messages,input.kind)||!uuid(input.uuid)||!(input.kind==='rider_update'?rider(input.recipient):input.recipient==='admin_driver_live'))return 'review';
+ if(!privateBookingPushConfigured(env)||!input||Object.keys(input).length!==3||!Object.hasOwn(messages,input.kind)||!uuid(input.uuid)||!(riderKind(input.kind)?rider(input.recipient):input.recipient==='admin_driver_live'))return 'review';
  try{
   const r=await request('https://api.onesignal.com/notifications?c=push',{method:'POST',headers:headers(env),body:JSON.stringify({app_id:env.ONESIGNAL_APP_ID_LIVE,include_aliases:{external_id:[input.recipient]},target_channel:'push',idempotency_key:input.uuid,headings:{en:'Big Red Connect'},contents:{en:messages[input.kind]},ttl:600}),signal:AbortSignal.timeout(10000),redirect:'manual'});
   if(r.status===429||r.status>=500){await r.body?.cancel();return 'pending'}

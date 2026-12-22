@@ -22,9 +22,14 @@ export function createDriverPageRelease({origin,loadPage,authenticate}={}){
    const marker='<script>window.__brcSecureDriverRelease = true;</script>';let next=html.slice(0,head.index+head[0].length)+marker+'<style>.brc-push-status{font-weight:650}.brc-push-status.brc-push-available{color:#75e6a0}.brc-push-status.brc-push-unavailable{color:#ffd078}.brc-push-status.brc-push-unknown{color:#bbb}</style>'+html.slice(head.index+head[0].length);
    // Dispatch integration is presentation-only; standard and excursion commands remain isolated.
    if(u.pathname==='/secure-admin/command-center'){
-    next=next.replace('<article class="ride-card ${b.status', '<article data-brc-start="${Date.parse(b.scheduledFor||b.createdAt)||0}" class="ride-card ${b.status');
+    next=next.replace(marker,marker+'<script>window.__brcUnifiedDispatchRelease = true;</script>');
+    next=next.replace('<article class="ride-card ${b.status', '<article data-brc-start="${Date.parse(b.scheduledFor||b.createdAt)||0}" data-brc-standard-status="${esc(b.status)}" data-brc-payment-review="${b.historyPaymentReview===false?"false":"true"}" class="ride-card ${b.status');
+    next=next.replace("let rides=state.scope==='all'?state.bookings:state.bookings.filter(b=>['REQUESTED','ACCEPTED','ENROUTE','ARRIVED','PICKED_UP'].includes(b.status));","let rides=state.bookings;");
+    next=next.replace(".list(state.scope);if(data===null)",".list('all');if(data===null)");
+    next=next.replace('<div class="ride-top"><span class="ride-name">','<p class="brc-ride-kind">REGULAR RIDE</p><div class="ride-top"><span class="ride-name">');
+    next=next.replace("$('dispatchRefreshBtn').onclick=loadBookings;", "$('dispatchRefreshBtn').onclick=async()=>{await loadBookings();await window.__brcRefreshExcursions?.()};");
     next=next.replace("<div class=\"ride-meta\">📍","<div class=\"ride-meta\">${b.pushStatus?`<span class=\"brc-push-status brc-push-${b.pushStatus==='available'?'available':b.pushStatus==='unavailable'?'unavailable':'unknown'}\">${b.pushStatus==='available'?'Push enabled':b.pushStatus==='unavailable'?'Text rider manually':'Push status unknown'}</span><br>`:\"\"}📍");
-    next=next.replace("renderDispatch();renderRideGlance()", "renderDispatch();window.__brcPlaceExcursions?.();renderRideGlance()");
+    next=next.replace("renderDispatch();renderRideGlance()", "renderDispatch();renderRideGlance();window.__brcPlaceExcursions?.()");
     next=next.replace("renderDispatch();\n", "renderDispatch();window.__brcPlaceExcursions?.();\n");
    }else{
     next=next.replace('<div class="card" data-id="${id}" data-action="cardTap">','<div class="card" data-brc-start="${Date.parse(b.scheduledFor||b.createdAt)||0}" data-id="${id}" data-action="cardTap">');

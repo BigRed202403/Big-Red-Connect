@@ -1,6 +1,7 @@
 // Private, transactionally persisted outbox; no personal or itinerary fields are sent.
 const rider=v=>typeof v==='string'&&/^rider-[A-Za-z0-9_-]{1,122}$/.test(v);
-const messages={driver_request:'New ride request. Open Command Center to review.',driver_cancel:'A rider cancelled a booking. Open Command Center to review.',rider_update:'Your booking has an update. Open Rider Hub for details.'};
+const messages={driver_request:'New ride request. Open Command Center to review.',driver_cancel:'A rider cancelled a booking. Open Command Center to review.',rider_update:'Your booking has an update. Open Rider Hub for details.',standard_accepted:'Your ride has been confirmed. Open Rider Hub for details.',standard_declined:'Your ride request could not be accommodated. Open Rider Hub for details.',standard_enroute:'Big Red is on the way. Open Rider Hub for details.',standard_arrived:'Big Red has arrived. Open Rider Hub for details.',standard_picked_up:'Your ride is in progress.',standard_completed:'Your ride is complete. Thank you for choosing Big Red Connect!',standard_cancelled:'Your ride has been cancelled. Open Rider Hub for details.'};
+const riderKind=kind=>kind==='rider_update'||kind.startsWith('standard_');
 export const notificationsEnabled=e=>e.EXCURSION_ENVIRONMENT==='production'&&e.EXCURSION_NOTIFICATIONS_ENABLED==='true'&&e.EXCURSION_NOTIFICATIONS_READY==='true';
 export class BookingNotifications{
  constructor(storage){
@@ -8,7 +9,7 @@ export class BookingNotifications{
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_notifications (event_key TEXT PRIMARY KEY, uuid TEXT NOT NULL UNIQUE, recipient TEXT NOT NULL, kind TEXT NOT NULL, created_ms INTEGER NOT NULL, next_ms INTEGER NOT NULL, attempts INTEGER NOT NULL, state TEXT NOT NULL)');
  }
  enqueue(key,recipient,kind,now=Date.now()){
-  if(!Object.hasOwn(messages,kind)||!Number.isSafeInteger(now)||now<0||!(kind==='rider_update'?rider(recipient):recipient==='admin_driver_live'))return;
+  if(!Object.hasOwn(messages,kind)||!Number.isSafeInteger(now)||now<0||!(riderKind(kind)?rider(recipient):recipient==='admin_driver_live'))return;
   this.sql.exec('INSERT OR IGNORE INTO booking_notifications VALUES (?,?,?,?,?,?,0,?)',key,crypto.randomUUID(),recipient,kind,now,now,'pending');
  }
  summary(now=Date.now()){
@@ -18,6 +19,9 @@ export class BookingNotifications{
  }
  recentCancellations(now=Date.now()){
   return this.sql.exec("SELECT event_key,state,created_ms FROM booking_notifications WHERE (event_key LIKE 'excursion:%:cancel' OR event_key LIKE 'excursion:%:rider-cancel') AND created_ms>=? ORDER BY created_ms DESC,event_key LIMIT 10",now-86400000).toArray().map(r=>({bookingId:r.event_key.split(':')[1],recipient:r.event_key.endsWith(':rider-cancel')?'driver':'rider',state:r.state,createdMs:r.created_ms}));
+ }
+ recentStandardUpdates(now=Date.now()){
+  return this.sql.exec("SELECT event_key,kind,state,created_ms FROM booking_notifications WHERE event_key LIKE 'standard:%' AND (kind LIKE 'standard_%' OR kind IN ('rider_update','driver_cancel')) AND created_ms>=? ORDER BY created_ms DESC,event_key LIMIT 20",now-86400000).toArray().map(r=>({bookingId:r.event_key.split(':')[1],kind:r.kind==='rider_update'?'standard_update':r.kind==='driver_cancel'?'standard_cancelled':r.kind,state:r.state,recipient:r.kind==='driver_cancel'?'driver':'rider',createdMs:r.created_ms}));
  }
  async drain({send,canPush,clock=Date.now}){
   const now=clock();
@@ -30,7 +34,7 @@ export class BookingNotifications{
    this.sql.exec('UPDATE booking_notifications SET attempts=?,next_ms=? WHERE event_key=?',attempts,now+120000,row.event_key);
    let state='pending';
    try{
-    if(row.kind==='rider_update'&&!await canPush(row.recipient))state='suppressed';
+    if(riderKind(row.kind)&&!await canPush(row.recipient))state='suppressed';
     else state=await send(row,messages[row.kind]);
    }catch{}
    if(!['accepted','suppressed','review','pending'].includes(state))state='review';
