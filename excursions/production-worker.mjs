@@ -95,9 +95,9 @@ export class ProductionBookingCoordinator extends DurableObject{
   const view=this.impl.readOperationalBoard(actor)?.bookings.find(v=>v.id===id&&v.status==='requested');if(!view)return {minutes:null};
   const key='pickup-travel:'+id;
   // One server-side claim per booking prevents repeated paid routing calls across devices.
-  const claimed=await this.impl.storage.transaction(async txn=>{const prior=await txn.get(key);if(prior)return {prior};await txn.put(key,{pending:true});return {created:true}});
+  const claimed=await this.impl.storage.transaction(async txn=>{const prior=await txn.get(key);if(prior&&(Number.isSafeInteger(prior.minutes)||prior.version===2))return {prior};await txn.put(key,{version:2,pending:true});return {created:true}});
   if(claimed.prior)return {minutes:Number.isSafeInteger(claimed.prior.minutes)?claimed.prior.minutes:null,pending:claimed.prior.pending===true};
-  try{const estimate=await resolveProductionPickup({pickupAddress:view.itinerary.pickup,actor,hq:{lat:35.31810,lng:-97.49453},routeTransport:createPrivateRouteTransport(this.bindings.PRIVATE_ROUTING),reserveBudget:({owner,calls})=>this.impl.reserveStandardRouteBudget(owner,calls)});const minutes=estimate.pickupTravelMinutes??null;await this.impl.storage.put(key,{minutes});return {minutes}}catch{await this.impl.storage.put(key,{minutes:null});return {minutes:null}}
+  try{const estimate=await resolveProductionPickup({pickupAddress:view.itinerary.pickup,actor,hq:{lat:35.31810,lng:-97.49453},routeTransport:createPrivateRouteTransport(this.bindings.PRIVATE_ROUTING),reserveBudget:({owner,calls})=>this.impl.reserveStandardRouteBudget(owner,calls)});const minutes=estimate.pickupTravelMinutes??null;await this.impl.storage.put(key,{version:2,minutes});return {minutes}}catch{await this.impl.storage.put(key,{version:2,minutes:null});return {minutes:null}}
  }
  #check(){if(!standardReady(this.bindings))throw Error('Standard bookings unavailable')}
  // The clock is read within the production object, not from HTTP bodies.

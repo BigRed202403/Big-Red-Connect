@@ -13,7 +13,7 @@ export function reviewedExcursionVenues(raw){
  return venues.map(v=>({id:v.id,label:v.label,...(v.availabilityWindow?{availabilityWindow:{fromMs:v.availabilityWindow.fromMs,toMs:v.availabilityWindow.toMs}}:{}),highDemandWindows:v.highDemandWindows.map(w=>({fromMs:w.fromMs,toMs:w.toMs}))}));
 }
 export async function resolveProductionPickup({pickupAddress,actor,hq,reserveBudget,apiKey,routeTransport,request=globalThis.fetch}){
-  if(!str(pickupAddress,300)||await reserveBudget({owner:actor.id,calls:1})!==true)throw Error('Pickup route unavailable');
+  if(!str(pickupAddress,300)||await reserveBudget({owner:actor.role==='owner'?'rider-admin-manual':actor.id,calls:1})!==true)throw Error('Pickup route unavailable');
   const body={origin:{location:{latLng:{latitude:hq.lat,longitude:hq.lng}}},destination:{address:pickupAddress},travelMode:'DRIVE',routingPreference:'TRAFFIC_UNAWARE',computeAlternativeRoutes:false};
   const res=routeTransport?await routeTransport('excursion',body):await request('https://routes.googleapis.com/directions/v2:computeRoutes',{method:'POST',redirect:'error',signal:AbortSignal.timeout(12000),headers:{'Content-Type':'application/json','X-Goog-Api-Key':apiKey,'X-Goog-FieldMask':'routes.duration,routes.legs.endLocation,geocodingResults.destination'},body:JSON.stringify(body)});
   if(!res.ok){await res.body?.cancel();throw Error('Pickup route unavailable')}
