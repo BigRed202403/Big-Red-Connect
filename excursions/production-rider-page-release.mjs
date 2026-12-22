@@ -23,6 +23,13 @@ export function createRiderPageRelease({origin,loadPage}={}){
    if(!head||html.includes('__brcSecurePageRelease = true;'))throw Error('Unexpected rider page');
    const marker='<script>window.__brcSecurePageRelease = true;</script>';
    let next=html.slice(0,head.index+head[0].length)+marker+html.slice(head.index+head[0].length);
+   if(u.pathname==='/rider/myride.html'){
+    next=next.replace('riderId=secureRideContext.profile.riderId;','riderId=secureRideContext.profile.riderId;window.__brcRefreshRiderExcursions?.();');
+    next=next.replace('localStorage.removeItem(hiddenKey());}catch(e){}\n  loadRides();','localStorage.removeItem(hiddenKey());}catch(e){}\n  loadRides();window.__brcRefreshRiderExcursions?.();');
+    next=next.replace('(list||[]).forEach(r=>{if(r&&r.id)set.add(String(r.id));});','(list||[]).forEach(r=>{if(r&&r.id)set.add(String(r.id));});window.__brcHideClearedExcursions?.(set);');
+    next=next.replace('saveHiddenSet(set);\n  loadRides();\n}\n\nfunction canModify','saveHiddenSet(set);\n  loadRides();window.__brcRefreshRiderExcursions?.();\n}\n\nfunction canModify');
+    next=next.replace('document.getElementById("clearHistoryBtn").onclick=()=>{};','document.getElementById("clearHistoryBtn").onclick=()=>{if(confirm("Hide all past rides from your history? (You can restore them later)"))clearHistory([]);};');
+   }
    if(u.pathname==='/rider/myride.html'&&sharedLedgerEnabled(env)){
     const activeButton='<div class="ride-payment"><button type="button" class="btn btn-secondary" data-payment-booking="${encodeURIComponent(r.id)}">Review payment</button><div aria-live="polite"></div></div>';
     const activeStart=next.indexOf('function renderActive(r){'),activeEnd=next.indexOf('async function cancelRide(id)',activeStart);

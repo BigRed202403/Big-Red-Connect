@@ -13,3 +13,10 @@ test('owner check is fixed read-only and suppresses provider data',async()=>{
  assert.deepEqual(x,{status:'verified',enabledPushSubscriptions:1});assert.doesNotMatch(JSON.stringify(x),/private|test-secret/);
  assert.deepEqual(await checkPrivateBookingPush(env,async()=>new Response(null,{status:401})),{status:'credential_rejected',enabledPushSubscriptions:0});
 });
+
+test('regular status pushes only accept rider aliases and fixed text',async()=>{
+ for(const [kind,phrase] of [['standard_accepted','confirmed'],['standard_declined','could not'],['standard_enroute','on the way'],['standard_arrived','arrived'],['standard_picked_up','in progress'],['standard_completed','complete'],['standard_cancelled','cancelled']]){
+  assert.equal(await sendPrivateBookingPush(env,{...input,kind},()=>assert.fail()),'review');
+  assert.equal(await sendPrivateBookingPush(env,{...input,kind,recipient:'rider-a'},async(u,o)=>{const body=JSON.parse(o.body);assert.ok(body.contents.en.includes(phrase));assert.deepEqual(body.include_aliases.external_id,['rider-a']);return Response.json({id:'accepted'})}),'accepted');
+ }
+});

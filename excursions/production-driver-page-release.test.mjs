@@ -36,3 +36,16 @@ test('real pinned owner pages render fixed push presentation classes without bre
  const host=createDriverPageRelease({origin,authenticate:async()=>({role:'owner',id:'owner'}),loadPage:async path=>new Response(releasePages[path],{headers:{'Content-Type':'text/html'}})});
  for(const path of ['/secure-admin/command-center','/secure-admin/driver']){const res=await host(new Request(origin+path),env);assert.equal(res.status,200);const html=await res.text();assert.match(html,/brc-push-available/);const script=[...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)].find(m=>m[1].includes('b.pushStatus'));assert.ok(script);assert.doesNotThrow(()=>new Script(script[1]));}
 });
+
+test('actual pinned Command Center and Rider Hub receive only protected unified view hooks',async()=>{
+ const {releasePages}=await import('./production-static-page-content.mjs');const {Script}=await import('node:vm');
+ const loader=async path=>new Response(releasePages[path],{headers:{'Content-Type':'text/html'}});
+ const driver=createDriverPageRelease({origin,authenticate:async()=>({role:'owner',id:'owner'}),loadPage:loader});
+ const cc=await(await driver(new Request(origin+'/secure-admin/command-center'),env)).text();
+ assert.match(cc,/__brcUnifiedDispatchRelease = true/);assert.match(cc,/let rides=state.bookings;/);assert.match(cc,/\.list\('all'\)/);assert.match(cc,/data-brc-standard-status/);assert.match(cc,/__brcRefreshExcursions/);
+ for(const m of cc.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi))if(m[1].includes('function renderDispatch'))assert.doesNotThrow(()=>new Script(m[1]));
+ const {createRiderPageRelease}=await import('./production-rider-page-release.mjs');
+ const rider=createRiderPageRelease({origin,loadPage:loader});const html=await(await rider(new Request(origin+'/rider/myride.html'),{...env,EXCURSION_RIDER_PAGES_READY:'true'})).text();
+ assert.match(html,/__brcHideClearedExcursions\?\.\(set\)/);assert.match(html,/clearHistory\(\[\]\)/);assert.match(html,/loadRides\(\);window\.__brcRefreshRiderExcursions/);
+ for(const m of html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi))if(m[1].includes('function clearHistory'))assert.doesNotThrow(()=>new Script(m[1]));
+});
