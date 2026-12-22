@@ -4,9 +4,9 @@ test('one verification after explicit checkout departure and return, not on init
 test('approved transfer only navigates after same approval is freshly verified; stale or external destinations denied',async()=>{
  let navigations=[];const make=tag=>({tag,children:[],setAttribute(){},append(...nodes){this.children.push(...nodes)},addEventListener(k,fn){this[k]=fn},remove(){this.removed=true}});
  const doc={createElement:make,defaultView:{location:{assign:url=>navigations.push(url)}}};const container=make('div');container.ownerDocument=doc;
- const a={state:'approved',purpose:'reservation',method:'venmo',amountCents:6000,revision:3,expiresMs:2000,url:'https://venmo.com/u/BigRedConnect'};
- assert.equal(safeAlternateUrl('venmo','https://venmo.com.evil.test/u/BigRedConnect'),null);
- assert.equal(safeAlternateUrl('cash_app','https://cash.app/$BigRedTransport1'), 'https://cash.app/$BigRedTransport1');
+ const a={state:'approved',purpose:'reservation',method:'venmo',amountCents:6000,revision:3,expiresMs:2000,url:'https://venmo.com/u/TestBusiness'};
+ assert.equal(safeAlternateUrl('venmo','https://venmo.com.evil.test/u/TestBusiness'),null);
+ assert.equal(safeAlternateUrl('cash_app','https://cash.app/$TestBusiness'), 'https://cash.app/$TestBusiness');
  assert.equal(appendApprovedAlternatePayment(container,a,{now:()=>1000,readLatest:async()=>({...a,revision:4})}),true);await container.children[1].click();assert.equal(navigations.length,0);
  const fresh=make('div');fresh.ownerDocument=doc;appendApprovedAlternatePayment(fresh,a,{now:()=>1000,readLatest:async()=>a});await fresh.children[1].click();assert.deepEqual(navigations,[a.url]);
  const expired=make('div');expired.ownerDocument=doc;appendApprovedAlternatePayment(expired,a,{now:()=>2000,readLatest:async()=>a});assert.equal(expired.children.length,1);

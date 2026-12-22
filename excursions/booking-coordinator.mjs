@@ -1,7 +1,7 @@
 import {createLiveRefundAdapter} from './production-refunds.mjs';
 import {sharedPaymentView,readAlternatePaymentApproval,alternatePaymentProjection} from './shared-payment-view.mjs';
 import {SharedSquareCheckout} from './shared-square-checkout.mjs';
-import {sharedLedgerEnabled,sharedLedgerOwnerAuthorized,alternateApprovalEnabled} from './shared-payment-production-gate.mjs';
+import {sharedLedgerEnabled,sharedLedgerOwnerAuthorized,alternateApprovalEnabled,alternatePaymentDestinations} from './shared-payment-production-gate.mjs';
 import {createSquareHostedCheckout,createLiveSquareHostedCheckout} from './square-hosted-checkout.mjs';
 import {manualExcursionActorAuthorized} from './manual-excursion-gate.mjs';
 import {riderPreview} from './rider-request.mjs';
@@ -439,11 +439,11 @@ export class BookingCoordinator extends ReservationLock {
  // Existing projections stay in use until the separately gated ledger is ready.
  readSharedRiderPayment(id,actor,now){
   if(!sharedLedgerEnabled(this.env)||!this.readOwnedContext(id,actor))return null;
-  return this.storage.transactionSync(()=>sharedPaymentView(this.sql,id,now,{alternateEnabled:alternateApprovalEnabled(this.env)}));
+  return this.storage.transactionSync(()=>sharedPaymentView(this.sql,id,now,{alternateEnabled:alternateApprovalEnabled(this.env),alternateDestinations:alternatePaymentDestinations(this.env)??{}}));
  }
  readSharedOwnerPayment(id,actor,now){
   this.assertSharedManual(actor,id,'read-payment',0,now);
-  return this.storage.transactionSync(()=>sharedPaymentView(this.sql,id,now,{owner:true,alternateEnabled:alternateApprovalEnabled(this.env)}));
+  return this.storage.transactionSync(()=>sharedPaymentView(this.sql,id,now,{owner:true,alternateEnabled:alternateApprovalEnabled(this.env),alternateDestinations:alternatePaymentDestinations(this.env)??{}}));
  }
  recordAcknowledgedSharedBalance(input,now){
   if(input?.confirmedReceived!==true)throw Error('Confirmed manual balance receipt required');
@@ -967,7 +967,7 @@ export class BookingCoordinator extends ReservationLock {
  readOwnedExcursions(actor,now=Date.now()){
   if(actor?.role!=='rider'||!nonempty(actor.id)||!whole(now))return null;
   const rows=this.sql.exec("SELECT b.id,b.revision,b.record FROM booking_rider_owners o JOIN booking_state b ON b.id=o.booking_id WHERE o.rider_id=? AND COALESCE(json_extract(b.record,'$.kind'),'excursion')<>'standard' ORDER BY json_extract(b.record,'$.pickupMs') DESC,b.id LIMIT 50",actor.id).toArray();
-  return {serverNowMs:now,bookings:rows.map(row=>{const view=excursionView(JSON.parse(row.record),row.revision,now);const approval=readAlternatePaymentApproval(this.sql,row.id);if(!approval)return view;return {...view,alternatePayment:alternatePaymentProjection(approval,alternateApprovalEnabled(this.env)?readCoordinatorPaymentHistory(this.sql,row.id,now):null,now)};})};
+  return {serverNowMs:now,bookings:rows.map(row=>{const view=excursionView(JSON.parse(row.record),row.revision,now);const approval=readAlternatePaymentApproval(this.sql,row.id);if(!approval)return view;return {...view,alternatePayment:alternatePaymentProjection(approval,alternateApprovalEnabled(this.env)?readCoordinatorPaymentHistory(this.sql,row.id,now):null,now,{destinations:alternatePaymentDestinations(this.env)??{}})};})};
  }
  // Private operational timing boundary. Upstream must authenticate the operator
  // and authorize this exact booking; no browser-provided timestamps are accepted.

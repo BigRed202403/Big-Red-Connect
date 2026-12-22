@@ -1,7 +1,7 @@
 import {runSharedRefund} from './production-refunds.mjs';
 import {readCoordinatorPaymentHistory} from './coordinator-payment-history.mjs';
 import {safeHostedCheckoutLink} from './square-hosted-checkout.mjs';
-import {sharedLedgerEnabled,sharedLedgerOwnerAuthorized,alternateApprovalEnabled} from './shared-payment-production-gate.mjs';
+import {sharedLedgerEnabled,sharedLedgerOwnerAuthorized,alternateApprovalEnabled,alternatePaymentDestinations} from './shared-payment-production-gate.mjs';
 import {sharedPaymentView} from './shared-payment-view.mjs';
 export const SHARED_PAYMENT_PATH='/secure-admin/driver/shared-payment';
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,200}$/.test(v);
@@ -51,7 +51,7 @@ export async function runProductionSharedPayment({env,coordinator:c,actor,b,cloc
  if(env?.EXCURSION_ENVIRONMENT!=='production'||!sharedLedgerOwnerAuthorized(env,actor)||!validSharedPaymentCommand(b))throw Error('Unavailable');
  const bookingId=b.bookingId;
  const view=()=>{
-  const payment=c.storage.transactionSync(()=>sharedPaymentView(c.sql,bookingId,clock(),{owner:true,force:true,alternateEnabled:alternateApprovalEnabled(env)}));
+  const payment=c.storage.transactionSync(()=>sharedPaymentView(c.sql,bookingId,clock(),{owner:true,force:true,alternateEnabled:alternateApprovalEnabled(env),alternateDestinations:alternatePaymentDestinations(env)??{}}));
   if(!payment)throw Error('Booking unavailable');
   const active=c.sql.exec("SELECT attempt_id,state,checkout FROM shared_square_checkouts WHERE booking_id=? AND state IN ('prepared','submitted','created','closing','late') LIMIT 1",bookingId).toArray()[0];
   const refund=c.sql.exec("SELECT payment_id,amount_cents,state FROM shared_refund_attempts WHERE booking_id=? AND state!='APPLIED'",bookingId).toArray()[0];

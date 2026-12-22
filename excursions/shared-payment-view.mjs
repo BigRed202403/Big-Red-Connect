@@ -1,23 +1,22 @@
 import {readCoordinatorPaymentHistory} from './coordinator-payment-history.mjs';
 // An open approval is a collection fence even after the rider link expires.
-const destinations=Object.freeze({cash_app:'https://cash.app/$BigRedTransport1',venmo:'https://venmo.com/u/BigRedConnect'});
 export function readAlternatePaymentApproval(sql,id){
  const row=sql.exec('SELECT approval FROM alternate_payment_approvals WHERE booking_id=?',id).toArray()[0];
  return row?JSON.parse(row.approval):null;
 }
-export function alternatePaymentProjection(approval,h,now,{owner=false}={}){
+export function alternatePaymentProjection(approval,h,now,{owner=false,destinations={}}={}){
  if(!approval)return null;
  const active=h?.tracked===true&&!h.reviewRequired&&!h.terminal&&h.revision===approval.revision&&h.collectibleCents===approval.amountCents&&now<approval.expiresMs&&(approval.purpose==='reservation'?h.reservationOpen:h.balanceOpen);
  return {state:active?'approved':'review_required',purpose:approval.purpose,method:approval.method,amountCents:approval.amountCents,expiresMs:approval.expiresMs,revision:approval.revision,...(!owner&&active&&destinations[approval.method]?{url:destinations[approval.method]}:{})};
 }
 // An authoritative per-booking snapshot, not a payout report. Only the owner
 // variant includes raw receipt references needed to identify a refund.
-export function sharedPaymentView(sql,id,now,{owner=false,force=false,alternateEnabled=false}={}){
+export function sharedPaymentView(sql,id,now,{owner=false,force=false,alternateEnabled=false,alternateDestinations={}}={}){
  const row=sql.exec('SELECT record FROM booking_state WHERE id=?',id).toArray()[0];if(!row)return null;
  const b=JSON.parse(row.record);
  if(!force&&!b.sharedPaymentVersion&&b.reservationRequiredCents===undefined&&!sql.exec('SELECT attempt_id FROM shared_square_checkouts WHERE booking_id=? LIMIT 1',id).toArray().length)return null;
  const h=readCoordinatorPaymentHistory(sql,id,now);if(!h?.tracked)return null;
- const alternatePayment=alternatePaymentProjection(readAlternatePaymentApproval(sql,id),alternateEnabled?h:null,now,{owner});
+ const alternatePayment=alternatePaymentProjection(readAlternatePaymentApproval(sql,id),alternateEnabled?h:null,now,{owner,destinations:alternateDestinations});
  const s=h.summary,standard=b.kind==='standard';
  const receipts=[...h.legacyReceipts,...h.receipts],methods=[...new Set(receipts.filter(r=>r.purpose!=='tip').map(r=>r.method))];
  const refundDueCents=b.refundDueCents??0;
