@@ -1,6 +1,6 @@
 // Authenticated same-origin receipt and checkout operations. No card details.
 import {safeHostedCheckoutLink} from './square-hosted-checkout.mjs';
-import {appendAlternatePaymentChoices} from './rider-payment-options.mjs';
+import {appendAlternatePaymentChoices,appendApprovedAlternatePayment} from './rider-payment-options.mjs';
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,200}$/.test(v);
 export function createStandardRiderPaymentClient({fetcher=fetch}={}){
  async function request(path,options={}){
@@ -17,6 +17,7 @@ export async function showStandardRiderPayment(container,bookingId,{client=creat
  const doc=container.ownerDocument,status=doc.createElement('p');status.setAttribute('role','status');status.textContent='Checking payment…';container.replaceChildren(status);
  try{
   const v=await client.receipt(bookingId);
+  if(v.alternatePayment){status.textContent='Alternate payment arrangement';appendApprovedAlternatePayment(container,v.alternatePayment,{readLatest:async()=>(await client.receipt(bookingId)).alternatePayment});return}
   if(v.refundDueCents>0){status.textContent='Refund pending · '+money(v.refundDueCents);return}
   if(v.status==='refunded'){status.textContent='Refunded · '+money(v.refundedCents);return}
   if(v.status==='not_due'&&!v.sharedCheckoutAvailable){status.textContent='No payment due right now.';return}

@@ -8,3 +8,6 @@ export function sharedLedgerEnabled(env){
 export function sharedLedgerOwnerAuthorized(env,actor){
  return sharedLedgerEnabled(env)&&actor?.role==='owner'&&typeof actor.id==='string'&&actor.id.trim().length>0&&(env.EXCURSION_ENVIRONMENT!=='production'||manualExcursionActorAuthorized(actor,env));
 }
+
+// Disable new approvals and rider links without removing unresolved fences.
+export function alternateApprovalEnabled(env){return sharedLedgerEnabled(env)&&env.EXCURSION_ALTERNATE_APPROVAL_ENABLED==='true'}

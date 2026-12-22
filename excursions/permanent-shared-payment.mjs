@@ -56,12 +56,14 @@ export async function openSharedDriverPayment(bookingId,{doc=document,fetcher=fe
    if(a.state==='submitted')content.append(button('Recover existing checkout',()=>execute({action:'square_recover',attemptId:a.attemptId})));
    if(['prepared','created','closing'].includes(a.state))content.append(button('Close unused checkout',()=>{if(globalThis.confirm('Close this checkout only if the rider no longer needs it?'))execute({action:'square_close',attemptId:a.attemptId})}));
   }
+  const alternate=v.alternatePayment;
+  if(alternate){const label={cash:'Cash',venmo:'Venmo',cash_app:'Cash App'}[alternate.method]??'Alternate payment';content.append(el('p',label+' '+money(alternate.amountCents)+' · '+(alternate.state==='approved'?'Approved — awaiting receipt':'Requires reconciliation')),button('Reconcile — no payment received',()=>{if(globalThis.confirm('Confirm you checked the transfer account, no additional unrecorded payment was received, and the rider has been told not to transfer before reopening card collection.'))execute({action:'alternate_no_transfer',...cmd(),confirmedNoTransfer:true})}));}
   if(!a&&!v.reviewRequired){
-   if(v.rideKind==='standard'&&v.rideStatus==='confirmed'&&v.receivedCents===0){
+   if(!alternate&&v.rideKind==='standard'&&v.rideStatus==='confirmed'&&v.receivedCents===0){
     const reservation=el('input');reservation.type='number';reservation.min='0';reservation.step='.01';
     content.append(field('Reservation amount ($)',reservation),button('Set reservation amount',()=>{const n=cents(reservation.value);if(n!==null&&globalThis.confirm('Set reservation to '+money(n)+'?'))execute({action:'reservation_terms',...cmd(),reservationRequiredCents:n})}));
    }
-   if(['completed','awaiting_balance'].includes(v.rideStatus)){
+   if(!alternate&&['completed','awaiting_balance'].includes(v.rideStatus)){
     const tip=el('input');tip.type='number';tip.min='.01';tip.step='.01';
     const method=el('select');for(const [key,label] of [['cash','Cash'],['venmo','Venmo'],['cash_app','Cash App']]){const o=el('option',label);o.value=key;method.append(o)}
     const reference=el('input');reference.placeholder='Transfer reference (digital tips)';
@@ -70,15 +72,18 @@ export async function openSharedDriverPayment(bookingId,{doc=document,fetcher=fe
    const due=v.reservationDueCents||v.balanceDueCents,purpose=v.reservationDueCents?'reservation':'balance';
    if(due>0){
     const value=el('input');value.type='number';value.min='.01';value.max=String(due/100);value.step='.01';value.value=(due/100).toFixed(2);
-    content.append(field('Amount to collect ($)',value),button('Create Square checkout',()=>{const n=cents(value.value);if(n>0&&n<=due)execute({action:'square_begin',...rev,attemptId:crypto.randomUUID(),purpose,amountCents:n})}));
+    content.append(field('Amount to collect ($)',value));if(!alternate)content.append(button('Create Square checkout',()=>{const n=cents(value.value);if(n>0&&n<=due)execute({action:'square_begin',...rev,attemptId:crypto.randomUUID(),purpose,amountCents:n})}));
     const method=el('select');for(const [key,label] of [['cash','Cash'],['venmo','Venmo'],['cash_app','Cash App']]){const o=el('option',label);o.value=key;method.append(o)}
+    if(alternate){value.value=(alternate.amountCents/100).toFixed(2);value.max=String(alternate.amountCents/100);method.value=alternate.method;method.disabled=true;}
+    else if(v.alternateApprovalAvailable===true)content.append(field('Alternate payment method / received via',method),button('Approve alternate payment',()=>{const n=cents(value.value);if(n!==due){notify?.('Approve the full current amount due.');return}const reviewed=purpose==='reservation'&&v.rideKind==='excursion'&&method.value!=='cash';if(reviewed&&!globalThis.confirm('Confirm established rider and good payment standing?'))return;if(!globalThis.confirm('Approve '+money(n)+' via '+method.options[method.selectedIndex].text+'? Card collection stays blocked until receipt or reconciliation.'))return;execute({action:'alternate_approve',...cmd(),purpose,method:method.value,amountCents:n,establishedCustomer:reviewed,goodPaymentStanding:reviewed})}));
     const reference=el('input');reference.placeholder='Transfer reference (digital payments)';
-    content.append(field('Money already received via',method),transferField(method,reference),button('Record received payment',()=>{
+    if(alternate||v.alternateApprovalAvailable!==true)content.append(field(alternate?'Approved method':'Money already received via',method));content.append(transferField(method,reference),button('Record received payment',()=>{
      const n=cents(value.value),ref=method.value==='cash'?'cash-'+crypto.randomUUID():reference.value.trim();
+     if(alternate&&(alternate.purpose!==purpose||n>alternate.amountCents||method.value!==alternate.method))return;
      if(!(n>0&&n<=due&&ref)||!globalThis.confirm('Confirm '+money(n)+' has already been received, not merely promised?'))return;
-     const alternate=purpose==='reservation'&&method.value!=='cash';
-     if(alternate&&!globalThis.confirm('Confirm established customer, good payment standing and approved alternate tender?'))return;
-     execute({action:'manual',...cmd(),purpose,method:method.value,reference:ref,amountCents:n,confirmedReceived:true,alternateApproved:alternate,establishedCustomer:alternate,goodPaymentStanding:alternate});
+     const reservationAlternate=purpose==='reservation'&&method.value!=='cash';
+     if(reservationAlternate&&!globalThis.confirm('Confirm established customer, good payment standing and approved alternate tender?'))return;
+     execute({action:'manual',...cmd(),purpose,method:method.value,reference:ref,amountCents:n,confirmedReceived:true,alternateApproved:reservationAlternate,establishedCustomer:reservationAlternate,goodPaymentStanding:reservationAlternate});
     }));
    }
   }

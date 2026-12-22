@@ -3,7 +3,7 @@
 import {renderExcursionCard} from './command-center-card.mjs';
 import {riderTerms} from './rider-request.mjs';
 import {POLICY} from './domain.mjs';
-import {appendAlternatePaymentChoices,verifyOnCheckoutReturn} from './rider-payment-options.mjs';
+import {appendAlternatePaymentChoices,appendApprovedAlternatePayment,verifyOnCheckoutReturn} from './rider-payment-options.mjs';
 
 // Reuse the public browser key already used by the
 // standard ride-request page. This is NOT the private server routing key.
@@ -256,7 +256,7 @@ export function mountRiderExcursions(container,{fetcher=fetch,allowRequest=false
  let disposed=false,cleanups=[];
  async function refresh(){
   try{
-   const board=await get('/secure-rider/excursions',fetcher);
+   const board=await get('/secure-rider/excursions',fetcher);const renderedAt=Date.now();
    if(disposed||!board||(!board.bookings.length&&!(allowRequest&&board.requestsEnabled))){container.hidden=true;return}
    for(const cleanup of cleanups)cleanup();cleanups=[];
    const doc=container.ownerDocument,nodes=[],style=doc.createElement('style');style.textContent=riderStyles;nodes.push(style);container.classList.add('brc-rider-excursions');if(board.bookings.length){const heading=doc.createElement('h2');heading.textContent='Private excursions';nodes.push(heading)}
@@ -276,7 +276,8 @@ export function mountRiderExcursions(container,{fetcher=fetch,allowRequest=false
     else if(!['cancelled','expired'].includes(view.status))row('Estimated remaining fare',fare.balanceCents);
     section.append(title,state,detail,prices);
     const itinerary=doc.createElement('details'),summary=doc.createElement('summary');summary.textContent='View itinerary';itinerary.append(summary);for(const [name,value] of [['Pickup',view.itinerary.pickup],['Event / stops',view.itinerary.description],['Final destination',view.itinerary.dropoff]]){const p=doc.createElement('p');p.textContent=name+': '+value;itinerary.append(p)}section.append(itinerary);
-    if(board.paymentsEnabled===true&&['awaiting_payment','awaiting_balance','expired','cancelled'].includes(view.status)){
+    if(view.alternatePayment){appendApprovedAlternatePayment(section,view.alternatePayment,{now:()=>board.serverNowMs+Math.max(0,Date.now()-renderedAt),readLatest:async()=>{const latest=await get('/secure-rider/excursions',fetcher);return latest.bookings.find(v=>v.id===view.id)?.alternatePayment}})}
+    else if(board.paymentsEnabled===true&&['awaiting_payment','awaiting_balance','expired','cancelled'].includes(view.status)){
      const purpose=view.status==='awaiting_balance'?'balance':'reservation',open=doc.createElement('button'),verify=doc.createElement('button'),status=doc.createElement('p'),link=doc.createElement('a');
      open.type=verify.type='button';open.className=link.className='brc-rider-pay';open.textContent=purpose==='balance'?'Pay '+currency(fare.balanceCents)+' final balance':'Pay '+currency(reservation)+' reservation';verify.textContent='Verify payment';status.setAttribute('role','status');link.hidden=true;link.textContent='Continue to secure Square checkout';link.target='_blank';link.rel='noopener noreferrer';
      const canOpen=purpose==='balance'||(view.status==='awaiting_payment'&&board.serverNowMs<view.holdExpiresMs);open.hidden=!canOpen;

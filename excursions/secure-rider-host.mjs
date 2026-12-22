@@ -19,7 +19,13 @@ export function createSecureRiderHost({sessions,origin}={}){
    if(!res.ok)throw Error('Unavailable');
    const v=await res.json();
    if(v?.bookingId!==id||!Number.isSafeInteger(v.revision)||v.revision<0||typeof v.receiptAvailable!=='boolean'||fields.some(k=>!Object.hasOwn(v,k)))throw Error('Invalid view');
-   return json(Object.fromEntries([...fields,...['tipCents','reservationPaidCents'].filter(k=>Number.isSafeInteger(v[k])&&v[k]>=0),...(typeof v.sharedCheckoutAvailable==='boolean'?['sharedCheckoutAvailable']:[])].map(k=>[k,v[k]])),200);
+   const result=Object.fromEntries([...fields,...['tipCents','reservationPaidCents'].filter(k=>Number.isSafeInteger(v[k])&&v[k]>=0),...(typeof v.sharedCheckoutAvailable==='boolean'?['sharedCheckoutAvailable']:[])].map(k=>[k,v[k]]));
+   if(v.alternatePayment){
+    const p=v.alternatePayment;
+    if(!['approved','review_required'].includes(p.state)||!['reservation','balance'].includes(p.purpose)||!['cash','cash_app','venmo'].includes(p.method)||!Number.isSafeInteger(p.amountCents)||p.amountCents<=0||!Number.isSafeInteger(p.expiresMs)||!Number.isSafeInteger(p.revision))throw Error('Invalid alternate approval');
+    result.alternatePayment={state:p.state,purpose:p.purpose,method:p.method,amountCents:p.amountCents,expiresMs:p.expiresMs,revision:p.revision,...(p.state==='approved'&&p.method!=='cash'&&typeof p.url==='string'?{url:p.url}:{})};
+   }
+   return json(result,200);
   }catch{return json({error:'service unavailable'},503)}
  };
 }

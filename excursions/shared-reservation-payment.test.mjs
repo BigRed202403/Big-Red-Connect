@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {BookingCoordinator} from './booking-coordinator.mjs';
 import {reconcilePaymentHistory} from './shared-payment-reconciliation.mjs';
 const owner={role:'owner',id:'owner-a'},m=60000,pickup=1000*m,now=pickup-120*m;
-function fixture(t,env={EXCURSION_ENVIRONMENT:'staging',EXCURSION_SHARED_LEDGER_ENABLED:'true'}){
+function fixture(t,env={EXCURSION_ENVIRONMENT:'staging',EXCURSION_SHARED_LEDGER_ENABLED:'true',EXCURSION_ALTERNATE_APPROVAL_ENABLED:'true'}){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  const storage={sql:{exec(q,...args){const s=db.prepare(q);if(/^SELECT/i.test(q))return {toArray:()=>s.all(...args)};s.run(...args);return {toArray:()=>[]}}},transactionSync(fn){db.exec('BEGIN IMMEDIATE');try{const v=fn();db.exec('COMMIT');return v}catch(e){db.exec('ROLLBACK');throw e}}};
  const c=new BookingCoordinator({storage},env);
@@ -89,4 +89,69 @@ test('received full deposit stays recorded and refundable when the dispatch lock
  const result=f.receipt({bookingId:'e',amountCents:6000});
  assert.equal(result.booking.status,'cancelled');assert.equal(result.booking.refundDueCents,6000);assert.equal(f.h('e').summary.farePaidCents,6000);assert.equal(f.h('e').collectibleCents,0);
  assert.equal(f.db.prepare('SELECT state FROM reservations WHERE id=?').get('conflicting').state,'confirmed');
+});
+
+const approveInput=(over={})=>({bookingId:'e',commandId:'approve-alt',expectedRevision:2,purpose:'reservation',method:'venmo',amountCents:6000,establishedCustomer:true,goodPaymentStanding:true,actor:owner,...over});
+const squareInput=(over={})=>({bookingId:'e',attemptId:'attempt-1',expectedRevision:2,purpose:'reservation',amountCents:6000,bookingReference:'booking-1',idempotencyKey:'key-1',actor:owner,...over});
+test('alternate approval is not receipt, is owned and blocks Square until exact receipt',async t=>{
+ const f=fixture(t);f.excursion();
+ f.db.prepare('INSERT INTO booking_rider_owners VALUES (?,?)').run('e','rider-a');
+ assert.throws(()=>f.c.approveAlternatePayment(approveInput({establishedCustomer:false}),now),/Reviewed alternate/);
+ assert.throws(()=>f.c.approveAlternatePayment(approveInput({amountCents:5999}),now),/unavailable/);
+ assert.throws(()=>f.c.approveAlternatePayment(approveInput({actor:{role:'rider',id:'rider-a'}}),now),/owner/);
+ const a=f.c.approveAlternatePayment(approveInput(),now);assert.equal(a.revision,3);assert.equal(a.booking.status,'awaiting_payment');assert.equal(a.booking.paidCents,0);assert.deepEqual(f.c.approveAlternatePayment(approveInput(),now),a);
+ assert.throws(()=>f.c.approveAlternatePayment(approveInput({commandId:'other',expectedRevision:3}),now),/unavailable/);
+ const rider={role:'rider',id:'rider-a'},other={role:'rider',id:'rider-b'};
+ const v=f.c.readSharedRiderPayment('e',rider,now);assert.equal(v.alternatePayment.state,'approved');assert.equal(v.alternatePayment.url,'https://venmo.com/u/BigRedConnect');assert.equal(v.sharedCheckoutAvailable,false);assert.equal(v.alternatePayment.approvedBy,undefined);
+ assert.equal(f.c.readSharedRiderPayment('e',other,now),null);
+ assert.equal(f.c.readOwnedExcursions(rider,now).bookings[0].alternatePayment.url,v.alternatePayment.url);
+ assert.equal(f.c.readOwnedExcursions(other,now).bookings.length,0);
+ assert.equal(f.c.readSharedOwnerPayment('e',owner,now).alternatePayment.url,undefined);
+ assert.throws(()=>f.c.beginSharedSquareCheckout(squareInput({expectedRevision:3}),now),/Alternate payment/);
+ await assert.rejects(f.c.beginHostedReservation({bookingId:'e',actor:rider},now),/Alternate payment/);
+ const r={bookingId:'e',commandId:'alt-receipt',expectedRevision:3,method:'venmo',reference:'venmo-paid',amountCents:6000,alternateApproved:true,establishedCustomer:true,goodPaymentStanding:true};
+ assert.throws(()=>f.receipt({...r,method:'cash'}),/does not match/);
+ assert.throws(()=>f.receipt({...r,amountCents:6001}),/unavailable/);
+ const paid=f.receipt(r);assert.equal(paid.booking.status,'confirmed');assert.equal(paid.booking.paidCents,6000);assert.equal(f.c.readSharedRiderPayment('e',rider,now).alternatePayment,undefined);assert.deepEqual(f.receipt(r),paid);
+});
+test('unresolved Square claim blocks alternate approval; expiry never releases approval fence',t=>{
+ const f=fixture(t);f.excursion();f.c.beginSharedSquareCheckout(squareInput(),now);
+ assert.throws(()=>f.c.approveAlternatePayment(approveInput(),now),/unavailable/);
+ f.c.sharedSquare.abandonPrepared('attempt-1');
+ const a=f.c.approveAlternatePayment(approveInput(),now);assert.equal(a.revision,3);const expired=now+30*m;
+ const v=f.c.readSharedOwnerPayment('e',owner,expired);assert.equal(v.alternatePayment.state,'review_required');
+ assert.throws(()=>f.c.beginSharedSquareCheckout(squareInput({attemptId:'attempt-2',expectedRevision:3,bookingReference:'booking-2',idempotencyKey:'key-2'}),expired),/Alternate payment/);
+ const cmd={bookingId:'e',commandId:'reconcile-alt',expectedRevision:3,confirmedNoTransfer:true,actor:owner};
+ assert.throws(()=>f.c.reconcileAlternateNoTransfer({...cmd,confirmedNoTransfer:false},expired),/Explicit/);
+ assert.throws(()=>f.c.reconcileAlternateNoTransfer({...cmd,expectedRevision:2},expired),/stale/);
+ assert.equal(f.c.reconcileAlternateNoTransfer(cmd,expired).revision,4);assert.equal(f.h('e',expired).summary.farePaidCents,0);
+ assert.equal(f.c.beginSharedSquareCheckout(squareInput({attemptId:'attempt-2',expectedRevision:4,bookingReference:'booking-2',idempotencyKey:'key-2'}),expired).state,'prepared');
+});
+test('cancelled booking hides transfer destination but keeps reconciliation fence',t=>{
+ const f=fixture(t);f.excursion();f.db.prepare('INSERT INTO booking_rider_owners VALUES (?,?)').run('e','rider-a');
+ f.c.approveAlternatePayment(approveInput(),now);const rider={role:'rider',id:'rider-a'};
+ assert.ok(f.c.executeExcursionCancellation({id:'e',commandId:'cancel-alt',expectedRevision:3},rider,now+m).ok);
+ const v=f.c.readOwnedExcursions(rider,now+m).bookings[0].alternatePayment;assert.equal(v.state,'review_required');assert.equal(v.url,undefined);
+ assert.equal(f.c.readSharedOwnerPayment('e',owner,now+m).alternatePayment.state,'review_required');
+});
+test('standard final balance alternate approval is bound to full amount and receipt',t=>{
+ const f=fixture(t);f.standard();assert.ok(f.command('s','standard_start',1,{},pickup).ok);assert.ok(f.command('s','standard_finish',2,{},pickup+20*m).ok);
+ const at=pickup+21*m,a=f.c.approveAlternatePayment(approveInput({bookingId:'s',expectedRevision:3,purpose:'balance',method:'cash_app',amountCents:3500,establishedCustomer:false,goodPaymentStanding:false}),at);
+ assert.equal(a.revision,4);assert.equal(a.booking.paymentStatus,'awaiting_payment');
+ assert.throws(()=>f.c.recordSharedBalance({bookingId:'s',commandId:'balance-alt',expectedRevision:4,method:'cash',reference:'cash-2',amountCents:3500,actor:owner},at),/does not match/);
+ const p=f.c.recordSharedBalance({bookingId:'s',commandId:'balance-alt',expectedRevision:4,method:'cash_app',reference:'cashapp-paid',amountCents:3500,actor:owner},at);assert.equal(p.booking.paymentStatus,'paid');assert.equal(f.c.readSharedOwnerPayment('s',owner,at).alternatePayment,undefined);
+});
+
+test('partial approved receipts retain fence and hide stale link; disable flag never removes fence',t=>{
+ const f=fixture(t);f.excursion();f.db.prepare('INSERT INTO booking_rider_owners VALUES (?,?)').run('e','rider-a');
+ const rider={role:'rider',id:'rider-a'};
+ f.c.approveAlternatePayment(approveInput(),now);
+ const part={bookingId:'e',commandId:'partial-alt',expectedRevision:3,method:'venmo',reference:'venmo-part',amountCents:2000,alternateApproved:true,establishedCustomer:true,goodPaymentStanding:true};
+ assert.equal(f.receipt(part).booking.status,'awaiting_payment');
+ const v=f.c.readSharedRiderPayment('e',rider,now+m);assert.equal(v.alternatePayment.amountCents,4000);assert.equal(v.alternatePayment.state,'review_required');assert.equal(v.alternatePayment.url,undefined);
+ assert.throws(()=>f.c.beginSharedSquareCheckout(squareInput({expectedRevision:4,amountCents:4000}),now+m),/Alternate payment/);
+ f.c.env.EXCURSION_ALTERNATE_APPROVAL_ENABLED='false';
+ assert.equal(f.c.readSharedRiderPayment('e',rider,now+m).sharedCheckoutAvailable,false);
+ assert.equal(f.receipt({...part,commandId:'rest',reference:'venmo-rest',expectedRevision:4,amountCents:4000}).booking.status,'confirmed');
+ assert.throws(()=>f.c.approveAlternatePayment(approveInput({commandId:'new-alt',expectedRevision:5}),now+m),/disabled/);
 });
