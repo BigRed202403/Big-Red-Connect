@@ -176,7 +176,7 @@
         <p><strong>Base Rate:</strong> $${base.toFixed(2)}</p>
         <p><strong>Mileage Subtotal:</strong> $${mileageSubtotal.toFixed(2)}</p>
         <p><strong>Travel Fairness Fee:</strong> $${fairnessFee.toFixed(2)}</p>
-        <p><strong>Payment:</strong> ${pay==="card"?"Card (includes fees)":"Cash / Venmo / Cash App"}</p>
+        <p><strong>Payment:</strong> ${pay==="card"?"Card":"Cash / Venmo / Cash App"}</p>
         <p style="margin-top:10px;color:#777;">${document.getElementById("source-note").textContent}</p>`;
       document.getElementById("result").style.display="block";
     };
