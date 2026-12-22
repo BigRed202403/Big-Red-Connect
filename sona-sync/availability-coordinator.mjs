@@ -3,6 +3,12 @@ const KEY='sona-availability-state-v1';
 const initial=()=>({status:'offline',mode:null,shiftStartedAt:null,eventAt:0,reservationOverride:null,overrideAt:0,lastSync:'pending'});
 const retryMs=300000;
 const validTime=x=>Number.isSafeInteger(x)&&x>0;
+function view(s,plan){
+  const routing=plan.reason==='on-duty'||plan.reason==='reservation-override'?'on-duty':'off-duty';
+  const verified=['updated','unchanged'].includes(s.lastSync);
+  const lastSync=verified&&s.lastAppliedHours!==JSON.stringify(plan.businessHours)?'pending':s.lastSync;
+  return {manualStatus:s.status,operatingMode:s.mode,effectiveStatus:routing==='on-duty'?'online':plan.reason==='limited-availability'?'away':'offline',lastSync,reason:plan.reason,expiresAt:plan.expiresAt,shiftExpiresAt:plan.shiftExpiresAt,routing};
+}
 // One instance per inbox. All status and alarm operations pass through the same serial queue.
 export class AvailabilityCoordinator {
   #tail=Promise.resolve();
@@ -23,12 +29,13 @@ export class AvailabilityCoordinator {
     await this.#save(state,Math.min(now+retryMs,boundary));
     let result;
     try{result=await this.sync(plan);if(!['updated','unchanged','dry-run'].includes(result?.status))throw Error('invalid result')}
-    catch{state.lastSync='retry-pending';await this.#save(state,Math.min(this.now()+retryMs,boundary>this.now()?boundary:Infinity));return {status:'retry-pending',reason:plan.reason}}
+    catch{state.lastSync='retry-pending';await this.#save(state,Math.min(this.now()+retryMs,boundary>this.now()?boundary:Infinity));return {status:'retry-pending',...view(state,plan)}}
     state.lastSync=result.status;
+    state.lastAppliedHours=['updated','unchanged'].includes(result.status)?JSON.stringify(plan.businessHours):null;
     await this.storage.put(KEY,state);
     if(Number.isFinite(boundary))await this.storage.setAlarm(Math.max(boundary,this.now()+1));
     else await this.storage.deleteAlarm();
-    return {status:result.status,reason:plan.reason,expiresAt:plan.expiresAt,shiftExpiresAt:plan.shiftExpiresAt};
+    return {status:result.status,...view(state,planAvailability({...state,now:this.now()}))};
   }
   recordStatus(event){return this.#serial(async()=>{
     const now=this.now(),{status,mode,eventAt}=event??{};
@@ -67,5 +74,5 @@ export class AvailabilityCoordinator {
     return this.#reconcile(s);
   })}
   alarm(){return this.#serial(async()=>this.#reconcile(await this.#read()))}
-  inspect(){return this.#serial(async()=>{const s=await this.#read();const plan=planAvailability({...s,now:this.now()});return {status:s.status,manualStatus:s.status,operatingMode:s.mode,effectiveStatus:plan.reason==='off-duty'?'offline':plan.reason==='limited-availability'?'away':plan.reason==='reservation-override'?(s.status==='away'?'away':'online'):'online',lastSync:s.lastSync,reason:plan.reason,expiresAt:plan.expiresAt,shiftExpiresAt:plan.shiftExpiresAt,routing:plan.reason==='on-duty'||plan.reason==='reservation-override'?'on-duty':'off-duty'}})}
+  inspect(){return this.#serial(async()=>{const s=await this.#read();const plan=planAvailability({...s,now:this.now()});return {status:s.status,...view(s,plan)}})}
 }

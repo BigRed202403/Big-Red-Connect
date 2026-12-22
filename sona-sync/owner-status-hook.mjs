@@ -12,6 +12,7 @@ export async function attachSonaStatusReceipt({request,upstream,responseHeaders,
   try{result=await env.SONA_AVAILABILITY_RPC.recordStatus({status,...(mode!==null?{mode}:{}),eventAt})}catch{result={status:'unavailable'}}
   const sync=['updated','unchanged','dry-run','retry-pending','stale','unavailable'].includes(result?.status)?result.status:'unavailable';
   responseHeaders.set('X-BRC-Sona-Sync',sync);
+  const intake=['on-duty','off-duty'].includes(result?.routing)&&['online','away','offline'].includes(result?.effectiveStatus)?{routing:result.routing,effectiveStatus:result.effectiveStatus,expiresAt:Number.isFinite(result.expiresAt)?result.expiresAt:null,shiftExpiresAt:Number.isFinite(result.shiftExpiresAt)?result.shiftExpiresAt:null}:null;
   // Return legacy status receipt fields unchanged; clients can display the independent synchronization result.
-  return new Response(JSON.stringify({...receipt,sonaSync:sync}),{status:upstream.status,headers:responseHeaders});
+  return new Response(JSON.stringify({...receipt,sonaSync:sync,...(intake?{sonaIntake:intake}:{})}),{status:upstream.status,headers:responseHeaders});
 }

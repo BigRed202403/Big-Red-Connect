@@ -1,0 +1,15 @@
+# Stage 5 — protected Command Center controls and synchronization health
+
+Staged on feature/sona-availability-sync. No production deployment, calls, messages, or new services.
+
+- Existing owner-authenticated status selector remains Online / Limited Availability / Offline. Add operating-mode selection (keep current/automatic, driving, non-driving) only when BRC_SONA_SYNC_ENABLED is true and identity is the human owner. Offline disables the mode selector. A selection is submitted using the existing protected status PUT and optional mode header; no new write endpoint.
+- Add protected Sona health readout showing operating mode, shift cutoff in Central time, effective status, desired intake, last verified sync state, and a warning if the website status differs. It reads the already staged owner-only health endpoint on initial status load, save and once per minute while visible. Dry-run, pending and failed synchronization are not reported as live. Save prevents duplicate concurrent clicks, and only a verified, on-duty, unexpired Online receipt permits the existing transition-to-Online rider push in the enhanced Command Center. Existing receipt fields preserved.
+- Persist the last verified business-hours fingerprint. If a cutoff arrives before reconciliation, the health endpoint reports pending rather than incorrectly claiming the new desired routing has already synced.
+- Feature-gated enhancement uses strict unique HTML anchors; the exact repository Command Center version passed browser-script compilation and isolated save-function tests. The current deployed gateway differs from repository source; rebase against the deployed source, validate all anchors on that exact version before enabling, and retain unchanged behavior when feature disabled.
+- 34 Node unit/mock tests pass (including real embedded HTML transformation, syntax, protected status receipt, simulated UI save, broadcast suppression, and delayed alarm health). No actual device/browser acceptance or Cloudflare runtime verification yet.
+
+Remaining:
+1. Automatically publish cutoff to the public status system. Current Sona coordinator closes intake and reports effective Offline; existing website status may still show Online/Away, clearly flagged in Command Center. Do not blindly overwrite a newer manual status. Inspect and design a conditional authoritative status write or serialized control path using existing Workers; preserve GPS and status metadata, avoid loops and public legacy write authority.
+2. Confirm booking-authorized exceptions with existing reservation source; do not open general intake while Away/Offline. The override RPC is intentionally not exposed yet.
+3. Verify real Cloudflare runtime and actual Quo API credential/closed-day/overnight behavior, verify subscription cost implications, and perform a separately approved controlled activation with rollback.
+4. Failure warnings appear in Command Center (persistent readout and toast), not yet proactive push/email when Command Center is closed.

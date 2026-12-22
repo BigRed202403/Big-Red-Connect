@@ -1,3 +1,4 @@
+import {enhanceSonaCommandCenter} from './sona-sync/command-center-availability.mjs';
 import {attachSonaStatusReceipt} from './sona-sync/owner-status-hook.mjs';
 import {createOperationalAdminHost} from './excursions/operational-app-host.mjs';
 import {createDriverSettlementGateway,resolveReceiptThroughCoordinator,settleThroughCoordinator} from './excursions/driver-settlement.mjs';
@@ -104,7 +105,8 @@ export default {
       return new Response(driverHTML, {headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'strict-origin-when-cross-origin'}});
     }
     if (url.pathname === '/secure-admin/command-center' && request.method === 'GET') {
-      return new Response(env.EXCURSION_ENVIRONMENT==='production' && env.EXCURSION_SHARED_DISPATCH_READY==='true' && env.EXCURSION_OPERATIONAL_TIMING_ENABLED==='true' && env.EXCURSION_ACCESS_AUD && ctx.access.aud===env.EXCURSION_ACCESS_AUD && env.RESERVATION_LOCK ? commandCenterReadableHTML : commandCenterReadableHTML.replace("<section id=\"brc-excursion-driver\" class=\"panel\" hidden></section>\n<script type=\"module\">import {mountDriverExcursions} from '/excursions/permanent-excursion-panel.mjs';mountDriverExcursions(document.getElementById('brc-excursion-driver'));</script>",''), {headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'strict-origin-when-cross-origin'}});
+      const sonaCommandCenterHTML=env.BRC_SONA_SYNC_ENABLED==='true'&&!identity.service_token_id&&!identity.service_token_name&&identity.service_token_status!==true?enhanceSonaCommandCenter(commandCenterReadableHTML):commandCenterReadableHTML;
+      return new Response(env.EXCURSION_ENVIRONMENT==='production' && env.EXCURSION_SHARED_DISPATCH_READY==='true' && env.EXCURSION_OPERATIONAL_TIMING_ENABLED==='true' && env.EXCURSION_ACCESS_AUD && ctx.access.aud===env.EXCURSION_ACCESS_AUD && env.RESERVATION_LOCK ? sonaCommandCenterHTML : sonaCommandCenterHTML.replace("<section id=\"brc-excursion-driver\" class=\"panel\" hidden></section>\n<script type=\"module\">import {mountDriverExcursions} from '/excursions/permanent-excursion-panel.mjs';mountDriverExcursions(document.getElementById('brc-excursion-driver'));</script>",''), {headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'strict-origin-when-cross-origin'}});
     }
     if (url.pathname === '/secure-admin/music/request' && request.method === 'GET') {
       if (!env.MUSIC_KV) return Response.json({ ok: false, error: 'Music storage unavailable' }, { status: 503 });
