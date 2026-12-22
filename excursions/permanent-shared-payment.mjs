@@ -60,9 +60,17 @@ export async function openSharedDriverPayment(bookingId,{doc=document,fetcher=fe
     }));
    }
   }
-  if(v.refundDueCents>0&&Array.isArray(v.receipts)){
+  if(data.refundAttempt){
+   const r=data.refundAttempt;content.append(el('p','Square refund '+money(r.amountCents)+' · '+r.state.toLowerCase()));
+   if(!['FAILED','REJECTED'].includes(r.state))content.append(button('Resume or verify existing refund',()=>execute({action:'square_refund_submit',...cmd(),paymentReference:r.paymentReference,confirmed:true})));
+  }else if(data.lateReceipt){
+   const r=data.lateReceipt;content.append(el('p','Late card payment requires return.'),button('Refund late payment',()=>{if(globalThis.confirm('Refund the remaining amount of this late card payment?'))execute({action:'square_refund_submit',...cmd(),paymentReference:r.paymentReference,confirmed:true})}));
+  }
+  if(!data.refundAttempt&&v.refundDueCents>0&&Array.isArray(v.receipts)){
+
    const receipts=v.receipts.filter(r=>r.purpose==='reservation'&&r.amountCents>r.refundedCents);
    for(const r of receipts){
+    if(r.method==='square')content.append(button('Refund remaining eligible amount to original card',()=>{if(globalThis.confirm('Return '+money(Math.min(v.refundDueCents,r.amountCents-r.refundedCents))+' to the original card?'))execute({action:'square_refund_submit',...cmd(),paymentReference:r.reference,confirmed:true})}));
     const amount=el('input');amount.type='number';amount.step='.01';amount.value=(Math.min(v.refundDueCents,r.amountCents-r.refundedCents)/100).toFixed(2);
     const reference=el('input');reference.placeholder=r.method==='square'?'Completed Square refund ID':'Returned payment reference';
     content.append(el('p','Refund original '+r.method+' receipt'),field('Refund amount ($)',amount),reference,button(r.method==='square'?'Verify completed Square refund':'Record returned payment',()=>{

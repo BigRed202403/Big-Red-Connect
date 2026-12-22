@@ -156,3 +156,16 @@ test('integrated finance and rider views preserve actual partial and mixed recei
  const a=adapter(f);a.begin();page=readFinancialPage(f.c.sql,{shared:true,now:now+m});assert.equal(page.items.find(v=>v.bookingId==='s').reviewRequired,true);assert.equal(page.pageTotals.reservationDueCents,0);
  await a.create();await a.verify();page=readFinancialPage(f.c.sql,{shared:true,now:now+m});assert.equal(page.items.find(v=>v.bookingId==='s').paymentMethod,'mixed');assert.equal(page.pageTotals.recordedReceiptsCents,1000);assert.equal(page.pageTotals.missingFeeCount,1);
 });
+
+test('shared live refund execution derives amount, restores same provider claim after lost response and never refunds twice',async t=>{
+ const {runSharedRefund}=await import('./production-refunds.mjs');
+ const f=fixture(t);f.standard();f.terms('s',600);const a=adapter(f,'reservation','card','s',600,2);a.begin();await a.create();await a.verify();f.command('s','standard_cancel',3,{},now+3*m);
+ const gates='ADMIN_ENABLED SHARED_DISPATCH_READY STANDARD_BOOKINGS_READY LEGACY_BOOKINGS_FENCED TRANSACTIONAL_PROFILE_READY LEGACY_PROFILE_FENCED GENERAL_REQUEST_ENABLED OWNER_REVIEW_READY OPERATIONAL_TIMING_ENABLED LIVE_PAYMENT_ENABLED LIVE_PAYMENTS_READY STANDARD_MANUAL_READY MANUAL_OWNER_ENABLED MANUAL_OWNER_READY SHARED_LEDGER_ENABLED SHARED_LEDGER_READY LIVE_REFUNDS_ENABLED STANDARD_SETTLEMENT_ENABLED STANDARD_SETTLEMENT_READY STANDARD_HOSTED_PAYMENT_ENABLED'.split(' ').map(k=>'EXCURSION_'+k);
+ const env={EXCURSION_ENVIRONMENT:'production',EXCURSION_OWNER_EMAIL:'owner@example.test',SQUARE_LIVE_LOCATION_ID:'sandbox-location',...Object.fromEntries(gates.map(k=>[k,'true']))},actor={role:'owner',id:env.EXCURSION_OWNER_EMAIL};f.c.env=env;
+ const submitted=[];const squareFactory=()=>({refundShared:async b=>{submitted.push(b);assert.equal(b.amountCents,600);if(submitted.length===1)throw Error('lost response');return {reference:'refund-live',paymentId:a.reference,amountCents:600,status:'COMPLETED',verified:true}},readSharedRefund:()=>assert.fail('unexpected provider read')});
+ const run=()=>runSharedRefund({env,coordinator:f.c,actor,bookingId:'s',paymentReference:a.reference,expectedRevision:4,clock:()=>now+4*m,squareFactory});
+ await assert.rejects(run(),/lost response/);assert.equal(f.db.prepare('SELECT state FROM shared_refund_attempts').get().state,'SUBMITTED');
+ assert.deepEqual(await run(),{status:'completed'});assert.deepEqual(submitted[0],submitted[1]);
+ assert.equal(f.h().summary.refundedCents,600);assert.equal(f.db.prepare('SELECT state FROM shared_refund_attempts').get().state,'APPLIED');
+ await assert.rejects(run(),/stale|qualifying|refundable/);assert.equal(submitted.length,2);
+});

@@ -1,3 +1,4 @@
+import {runSharedRefund} from './production-refunds.mjs';
 import {readCoordinatorPaymentHistory} from './coordinator-payment-history.mjs';
 import {safeHostedCheckoutLink} from './square-hosted-checkout.mjs';
 import {sharedLedgerEnabled,sharedLedgerOwnerAuthorized} from './shared-payment-production-gate.mjs';
@@ -21,6 +22,7 @@ export function validSharedPaymentCommand(b){
  case 'square_begin':return exact(b,[...base,'attemptId','expectedRevision','purpose','amountCents'])&&attempt(b.attemptId)&&whole(b.expectedRevision)&&['reservation','balance'].includes(b.purpose)&&amount(b.amountCents);
  case 'square_inspect':case 'square_recover':case 'square_close':return exact(b,[...base,'attemptId'])&&attempt(b.attemptId);
  case 'manual_refund':return exact(b,[...revision,'paymentReference','reference','amountCents','confirmedReturned'])&&rev&&ref(b.paymentReference)&&ref(b.reference)&&amount(b.amountCents)&&b.confirmedReturned===true;
+ case 'square_refund_submit':return exact(b,[...revision,'paymentReference','confirmed'])&&rev&&ref(b.paymentReference)&&b.confirmed===true;
  case 'square_refund_verify':return exact(b,[...revision,'paymentReference','reference','amountCents'])&&rev&&ref(b.paymentReference)&&ref(b.reference)&&amount(b.amountCents);
  default:return false;
  }
@@ -50,7 +52,9 @@ export async function runProductionSharedPayment({env,coordinator:c,actor,b,cloc
   const payment=c.storage.transactionSync(()=>sharedPaymentView(c.sql,bookingId,clock(),{owner:true,force:true}));
   if(!payment)throw Error('Booking unavailable');
   const active=c.sql.exec("SELECT attempt_id,state,checkout FROM shared_square_checkouts WHERE booking_id=? AND state IN ('prepared','submitted','created','closing','late') LIMIT 1",bookingId).toArray()[0];
-  return {payment,legacyRecoveryRequired:!active&&payment.issues.includes('provider_requires_reconciliation'),checkout:active?{attemptId:active.attempt_id,state:active.state,...(active.state==='created'&&active.checkout?{url:JSON.parse(active.checkout).url}:{})}:null};
+  const refund=c.sql.exec("SELECT payment_id,amount_cents,state FROM shared_refund_attempts WHERE booking_id=? AND state!='APPLIED'",bookingId).toArray()[0];
+  const late=c.sql.exec("SELECT reference,intent FROM shared_square_checkouts WHERE booking_id=? AND state='late' LIMIT 1",bookingId).toArray()[0];
+  return {payment,refundAttempt:refund?{paymentReference:refund.payment_id,amountCents:refund.amount_cents,state:refund.state}:null,lateReceipt:late?{paymentReference:late.reference,amountCents:JSON.parse(late.intent).amountCents}:null,legacyRecoveryRequired:!active&&payment.issues.includes('provider_requires_reconciliation'),checkout:active?{attemptId:active.attempt_id,state:active.state,...(active.state==='created'&&active.checkout?{url:JSON.parse(active.checkout).url}:{})}:null};
  };
  if(b.action==='read')return view();
  // Every write is subject to the coordinator's existing durable claim, revision,
@@ -63,6 +67,7 @@ export async function runProductionSharedPayment({env,coordinator:c,actor,b,cloc
   else if(b.purpose==='balance')c.recordAcknowledgedSharedBalance(input,clock());
   else c.recordSharedTip(input,clock());
  }else if(b.action==='manual_refund')c.recordSharedManualRefund(input,clock());
+ else if(b.action==='square_refund_submit')await runSharedRefund({env,coordinator:c,actor,bookingId,paymentReference:b.paymentReference,expectedRevision:b.expectedRevision,clock});
  else if(b.action==='square_refund_verify')await c.verifySharedSquareRefund(input,clock());
  else{
   const attemptId=b.attemptId;

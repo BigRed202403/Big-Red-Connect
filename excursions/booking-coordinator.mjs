@@ -40,6 +40,8 @@ export class BookingCoordinator extends ReservationLock {
    if(this.sql.exec('SELECT booking_id FROM '+table+' WHERE link_id=? OR order_id=?',linkId,orderId).toArray().length||this.sql.exec("SELECT booking_id FROM shared_square_checkouts WHERE json_extract(checkout,'$.linkId')=? OR json_extract(checkout,'$.orderId')=?",linkId,orderId).toArray().length)throw Error('Checkout identity belongs to another intent');
   };
   this.sharedSquare=new SharedSquareCheckout(this.sql,this.env.EXCURSION_ENVIRONMENT==='production'?'production':'sandbox');
+  this.sql.exec('CREATE TABLE IF NOT EXISTS shared_refund_attempts (refund_key TEXT PRIMARY KEY, booking_id TEXT NOT NULL, payment_id TEXT NOT NULL, amount_cents INTEGER NOT NULL, receipt_state TEXT NOT NULL, state TEXT NOT NULL, refund_ref TEXT UNIQUE)');
+  this.sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS shared_refund_active ON shared_refund_attempts(booking_id) WHERE state!='APPLIED'");
   this.sql.exec('CREATE TABLE IF NOT EXISTS shared_payment_refunds (reference TEXT PRIMARY KEY, booking_id TEXT NOT NULL, payment_reference TEXT NOT NULL, payload TEXT NOT NULL)');
   const legacyOnly=id=>{if(this.sql.exec('SELECT booking_id FROM shared_square_checkouts WHERE booking_id=? LIMIT 1',id).toArray().length)throw Error('Shared checkout requires reconciliation');if(this.sql.exec('SELECT booking_id FROM shared_payment_receipts WHERE booking_id=? LIMIT 1',id).toArray().length)throw Error('Shared payment requires reconciliation')};
   const checkoutEnvironment=env.EXCURSION_ENVIRONMENT==='production'?'production':'sandbox';
@@ -660,6 +662,7 @@ export class BookingCoordinator extends ReservationLock {
  // an identifiable shared reservation receipt; no money is sent by this method.
  recordSharedManualRefund({bookingId,commandId,expectedRevision,paymentReference,reference,amountCents,confirmedReturned,actor},now){
   if(confirmedReturned!==true)throw Error('Confirmed refund required');
+  if(this.sql.exec("SELECT refund_key FROM shared_refund_attempts WHERE booking_id=? AND state!='APPLIED'",bookingId).toArray().length)throw Error('Resolve pending shared Square refund first');
   return this.applySharedReservationRefund({bookingId,commandId,expectedRevision,paymentReference,reference,amountCents,actor,providerVerified:false},now);
  }
  applySharedReservationRefund({bookingId,commandId,expectedRevision,paymentReference,reference,amountCents,actor,providerVerified},now){
@@ -684,6 +687,7 @@ export class BookingCoordinator extends ReservationLock {
  // Read-only sandbox refund verification. No POST/automatic refund capability.
  async verifySharedSquareRefund({bookingId,commandId,expectedRevision,paymentReference,reference,amountCents,actor},now,{accessToken,locationId,apiVersion,fetcher=fetch,clock=Date.now}={}){
   this.assertSharedManual(actor,bookingId,commandId,expectedRevision,now);
+  if(this.sql.exec("SELECT refund_key FROM shared_refund_attempts WHERE booking_id=? AND state!='APPLIED'",bookingId).toArray().length)throw Error('Resolve pending shared Square refund first');
   const live=this.env.EXCURSION_ENVIRONMENT==='production';
   if(live)locationId=this.env.SQUARE_LIVE_LOCATION_ID;
   if(![locationId,reference,paymentReference,...(live?[]:[accessToken,apiVersion])].every(nonempty)||!whole(amountCents)||amountCents===0)throw Error('Invalid refund verification');

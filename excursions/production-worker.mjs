@@ -29,7 +29,7 @@ import {createProductionExcursionPricing,createProductionExcursionDuration,revie
 import {createOwnerExcursionReviewHost} from './owner-excursion-review-host.mjs';
 import {runOwnedHostedPayment,createOwnedHostedPaymentHost} from './production-hosted-payment.mjs';
 import {createExcursionCancellationHost} from './excursion-cancellation-host.mjs';
-import {runLiveRefundQueue,createOwnerRefundHost} from './production-refunds.mjs';
+import {runLiveRefundQueue,drainSharedRefundQueue,createOwnerRefundHost} from './production-refunds.mjs';
 import {runLiveCheckoutMaintenance} from './production-checkout-maintenance.mjs';
 import {createManualStandardBookingHost,createManualStandardBookingService} from './manual-standard-booking.mjs';
 import {createManualExcursionHost,createManualExcursionService} from './manual-excursion-booking.mjs';
@@ -130,7 +130,8 @@ export class ProductionBookingCoordinator extends DurableObject{
   await this.impl.scheduleNotices();
   const closure=await runLiveCheckoutMaintenance({env:this.bindings,coordinator:this.impl,actor});
   const refunds=await runLiveRefundQueue({env:this.bindings,coordinator:this.impl,actor});
-  return {...refunds,review:refunds.review+closure.review}
+  const shared=await drainSharedRefundQueue({env:this.bindings,coordinator:this.impl,actor});
+  return {completed:refunds.completed+shared.completed,pending:refunds.pending+shared.pending,review:refunds.review+shared.review+closure.review}
  }
  #ops(){if(!production(this.bindings)||this.bindings.EXCURSION_SHARED_DISPATCH_READY!=='true'||this.bindings.EXCURSION_OPERATIONAL_TIMING_ENABLED!=='true')throw Error('Excursion operations unavailable')}
  readOwnedExcursions(actor){this.#ops();return this.impl.readOwnedExcursions(actor)}

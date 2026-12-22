@@ -34,3 +34,9 @@ test('Rider Hub verification of an already paid shared booking cannot start anot
  const rider={role:'rider',id:'rider-one'},c={readOwnedContext:()=>({booking:{kind:'standard'}}),readSharedRiderPayment:()=>({status:'paid',balanceDueCents:0,reservationDueCents:0}),sql:{exec:()=>({toArray:()=>[]})},beginSharedSquareCheckout:()=>assert.fail('unexpected checkout')};
  assert.deepEqual(await runOwnedSharedCheckout({env,coordinator:c,actor:rider,bookingId:'booking',kind:'standard',action:'verify'}),{status:'paid_in_full'});
 });
+
+test('Square refund initiation requires explicit owner confirmation and accepts no browser amount or provider ID',()=>{
+ const b={action:'square_refund_submit',bookingId:'booking',commandId:'refund',expectedRevision:4,paymentReference:'payment',confirmed:true};
+ assert.equal(validSharedPaymentCommand(b),true);assert.equal(validSharedPaymentCommand({...b,confirmed:false}),false);
+ assert.equal(validSharedPaymentCommand({...b,amountCents:1}),false);
+});
