@@ -60,6 +60,7 @@ export class BookingCoordinator extends ReservationLock {
   this.sql.exec('CREATE TABLE IF NOT EXISTS hosted_verification_limit (booking_id TEXT NOT NULL, purpose TEXT NOT NULL, last_ms INTEGER NOT NULL, PRIMARY KEY(booking_id,purpose))');
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_state (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, record TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_rider_owners (booking_id TEXT PRIMARY KEY, rider_id TEXT NOT NULL)');
+  this.sql.exec('CREATE TABLE IF NOT EXISTS owner_excursion_closed_attempts (booking_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS owner_excursion_requests (booking_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, rider_id TEXT NOT NULL, request_hash TEXT NOT NULL, consent TEXT NOT NULL, created_ms INTEGER NOT NULL, result TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_commands (command_id TEXT PRIMARY KEY, payload TEXT NOT NULL, result TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_projection (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, record TEXT NOT NULL)');
@@ -836,9 +837,25 @@ export class BookingCoordinator extends ReservationLock {
   const record=this.sql.exec('SELECT * FROM owner_excursion_requests WHERE booking_id=?',id).toArray()[0];
   const booking=this.sql.exec('SELECT id FROM booking_state WHERE id=?',id).toArray()[0];
   const link=this.sql.exec('SELECT rider_id FROM booking_rider_owners WHERE booking_id=?',id).toArray()[0];
-  if(!record)return booking||link||this.standardRiders.isManaged(id)?{status:'conflict'}:null;
+  if(!record)return booking||link||this.standardRiders.isManaged(id)||this.sql.exec('SELECT booking_id FROM owner_excursion_closed_attempts WHERE booking_id=?',id).toArray().length?{status:'conflict'}:null;
   if(record.owner_id!==actor.id||record.request_hash!==hash||link?.rider_id!==record.rider_id||!booking||this.standardRiders.isManaged(id))return {status:'conflict'};
   return JSON.parse(record.result);
+ }
+ // Resolve an interrupted owner request without storing the itinerary or phone in the browser.
+ // If no booking exists, fence this exact request before allowing a fresh submission.
+ recoverManualExcursion(actor,id){
+  if(!manualExcursionActorAuthorized(actor,this.env)||!/^excursion-manual-[a-f0-9]{64}$/.test(id))throw Error('Manual excursion unavailable');
+  return this.storage.transactionSync(()=>{
+   const record=this.sql.exec('SELECT * FROM owner_excursion_requests WHERE booking_id=?',id).toArray()[0];
+   const booking=this.sql.exec('SELECT id FROM booking_state WHERE id=?',id).toArray()[0];
+   const link=this.sql.exec('SELECT rider_id FROM booking_rider_owners WHERE booking_id=?',id).toArray()[0];
+   if(record){if(record.owner_id!==actor.id||!booking||link?.rider_id!==record.rider_id||this.standardRiders.isManaged(id))return {status:'conflict'};return JSON.parse(record.result)}
+   if(booking||link||this.standardRiders.isManaged(id))return {status:'conflict'};
+   const closed=this.sql.exec('SELECT owner_id FROM owner_excursion_closed_attempts WHERE booking_id=?',id).toArray()[0];
+   if(closed&&closed.owner_id!==actor.id)return {status:'conflict'};
+   if(!closed)this.sql.exec('INSERT INTO owner_excursion_closed_attempts VALUES (?,?)',id,actor.id);
+   return {status:'closed_uncreated'};
+  });
  }
  createManualExcursion(actor,riderId,hash,c,consent,now=Date.now()){
   this.assertManualExcursionActor(actor,c?.id,hash);

@@ -4,7 +4,7 @@ import {createManualExcursionClient} from './manual-excursion-client.mjs';
 export function manualExcursionDraft({phone,pickup,dropoff,stops,time,passengers,eventName,eventAddress,duration,venueId}){
  return {phone:phone.replace(/\D/g,'').replace(/^1(?=\d{10}$)/,''),pickup:pickup.trim(),dropoff:dropoff.trim(),stops:stops.map(s=>s.trim()).filter(Boolean),pickupMs:new Date(time).getTime(),passengers:Number(passengers),eventName:eventName.trim(),eventAddress:eventAddress.trim(),durationMinutes:Number(duration),venueId};
 }
-export function mountPermanentManualExcursion({doc=document,venues=[],client=createManualExcursionClient(),onCreated=()=>{}}={}){
+export function mountPermanentManualExcursion({doc=document,venues=[],client=createManualExcursionClient({recoveryStore:globalThis.sessionStorage}),onCreated=()=>{}}={}){
  const by=id=>doc.getElementById(id),fallback=!!by('btnCreateManualRide');
  const create=by(fallback?'btnCreateManualRide':'createRideBtn'),estimate=by(fallback?'btnEstimateManual':'estimateBtn'),phone=by(fallback?'manualRiderPhone':'manualPhone'),time=by('manualTime'),pickup=by('manualPickup'),dropoff=by('manualDropoff'),party=by(fallback?'manualPassengers':'manualParty');
  if(![create,estimate,phone,time,pickup,dropoff,party].every(Boolean))return;
@@ -40,7 +40,7 @@ export function mountPermanentManualExcursion({doc=document,venues=[],client=cre
   busy=true;const recovery=client.view().needsRecovery;
   if(!recovery)freeze(true);else create.disabled=true;
   try{
-   if(recovery){const r=await client.retry();show();if(r.status==='requested')onCreated(r);return}
+   if(recovery){const r=await client.retry();show();if(r.status==='requested')onCreated(r);else if(r.status==='closed_uncreated')status.textContent='Previous request was not created. Enter trip details to start again.';return}
    const d=draft();if(!d.pickup||!d.dropoff||!d.eventName||!Number.isSafeInteger(d.pickupMs)||d.pickupMs<=Date.now()||d.passengers<1||d.passengers>4)throw Error('Enter pickup, event, drop-off, future time and up to four passengers.');
    client.setDraft(d);
    if(action==='quote'){consent.value='';await client.refreshQuote();}
@@ -50,5 +50,7 @@ export function mountPermanentManualExcursion({doc=document,venues=[],client=cre
   finally{busy=false;freeze(false)}
  },true);
  if(clear)clear.addEventListener('click',e=>{if(!inExcursion())return;if(client.view().needsRecovery||busy){e.preventDefault();e.stopImmediatePropagation();return}client.reset();eventName.value=eventAddress.value=consent.value='';venue.value='custom';duration.value='60';show()},true);
+ // Recover the opaque attempt ID retained across same-tab reload/navigation.
+ if(client.view().needsRecovery){selector.value='excursion';panel.hidden=false;if(standardSummary)standardSummary.hidden=true;estimate.textContent='Estimate excursion';freeze(false);show()}
  return {selector,panel};
 }

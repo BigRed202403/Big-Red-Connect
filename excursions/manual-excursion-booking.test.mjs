@@ -11,7 +11,7 @@ function fixture(t,{env={EXCURSION_ENVIRONMENT:'staging',EXCURSION_MANUAL_OWNER_
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  const storage={sql:{exec(q,...args){const s=db.prepare(q);if(/^SELECT/i.test(q))return {toArray:()=>s.all(...args)};s.run(...args);return {toArray:()=>[]}}},transactionSync(fn){db.exec('BEGIN IMMEDIATE');try{const v=fn();db.exec('COMMIT');return v}catch(e){db.exec('ROLLBACK');throw e}}};
  const c=new BookingCoordinator({storage},env);let prices=0,identities=0;
- const service=createManualExcursionService({clock:()=>now,resolvePricing:async({actor})=>{assert.equal(actor.role,'owner');prices++;return pricing},resolveReviewedRider:async(actor,phone)=>{assert.equal(actor.role,'owner');assert.equal(phone,'+14055550100');identities++;return identity},coordinator:{findManualExcursion:(...a)=>c.findManualExcursion(...a),createManualExcursion:(...a)=>c.createManualExcursion(...a,now)}});
+ const service=createManualExcursionService({clock:()=>now,resolvePricing:async({actor})=>{assert.equal(actor.role,'owner');prices++;return pricing},resolveReviewedRider:async(actor,phone)=>{assert.equal(actor.role,'owner');assert.equal(phone,'+14055550100');identities++;return identity},coordinator:{findManualExcursion:(...a)=>c.findManualExcursion(...a),createManualExcursion:(...a)=>c.createManualExcursion(...a,now),recoverManualExcursion:(...a)=>c.recoverManualExcursion(...a)}});
  return {db,c,service,counts:()=>({prices,identities}),count:table=>db.prepare('SELECT count(*) AS n FROM '+table).get().n};
 }
 test('owner creates one requested excursion, with atomic owner provenance and reviewed rider ownership',async t=>{
@@ -68,4 +68,24 @@ test('production-ready coordinator still requires explicit complete gates and th
  await assert.rejects(paused.service(configured,input),/Manual excursion unavailable/);
  const res=await f.service(configured,input);assert.equal(res.status,'requested');
  assert.equal(f.count('booking_state'),1);assert.equal(f.count('payment_references'),0);
+});
+
+test('interrupted owner request recovery returns original booking or fences an uncreated request before replacement',async t=>{
+ const f=fixture(t),r=await f.service(owner,input);
+ assert.deepEqual(await f.service(owner,{action:'recover',requestId:input.requestId}),r);
+ assert.deepEqual(await f.service(owner,{action:'recover',requestId:'lost'}),{status:'closed_uncreated'});
+ assert.deepEqual(await f.service(owner,{...input,requestId:'lost'}),{status:'conflict'});
+ assert.equal(f.count('booking_state'),1);
+ assert.equal(f.count('owner_excursion_closed_attempts'),1);
+ assert.equal((await f.service(owner,{...input,requestId:'new'})).status,'requested');
+});
+test('same-tab recovery stores only opaque request ID and no rider data',async()=>{
+ const {createManualExcursionClient}=await import('./manual-excursion-client.mjs');
+ const entries=new Map(),recoveryStore={getItem:k=>entries.get(k),setItem:(k,v)=>entries.set(k,v),removeItem:k=>entries.delete(k)};
+ const quote={...input.estimate,reservationCents:6000,hourlyCents:6000,estimatedAfterReservationCents:6000};
+ const first=createManualExcursionClient({randomId:()=>input.requestId,recoveryStore,fetcher:async(_p,init)=>{const b=JSON.parse(init.body);if(b.action==='quote')return Response.json({status:'quote',estimate:quote});throw Error('network lost')}});
+ first.setDraft(draft);await first.refreshQuote();first.acceptConsent('written');await assert.rejects(first.submit());
+ assert.deepEqual([...entries.values()],['one']);
+ const restored=createManualExcursionClient({recoveryStore,fetcher:async(_p,init)=>{assert.deepEqual(JSON.parse(init.body),{action:'recover',requestId:'one'});return Response.json({status:'closed_uncreated'})}});
+ assert.equal(restored.view().needsRecovery,true);assert.equal((await restored.retry()).status,'closed_uncreated');assert.equal(restored.view().needsRecovery,false);assert.equal(entries.size,0);
 });

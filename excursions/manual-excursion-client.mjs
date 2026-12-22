@@ -7,8 +7,11 @@ const snapshot=v=>JSON.parse(JSON.stringify(v));
 const key=d=>JSON.stringify(draftKeys.map(k=>d[k]));
 const whole=v=>Number.isSafeInteger(v)&&v>=0;
 function validQuote(e){return e&&whole(e.estimatedTotalCents)&&whole(e.pickupFeeCents)&&[60,120].includes(e.minimumMinutes)&&typeof e.policyVersion==='string'&&e.policyVersion.length>0&&e.reservationCents===6000&&e.hourlyCents===6000&&e.estimatedAfterReservationCents===e.estimatedTotalCents-e.reservationCents&&e.estimatedAfterReservationCents>=0}
-export function createManualExcursionClient({fetcher=fetch,randomId=()=>crypto.randomUUID()}={}){
- let draft=null,draftKey=null,quote=null,consent=null,sequence=0,attempt=null,busy=false,completed=null;
+export function createManualExcursionClient({fetcher=fetch,randomId=()=>crypto.randomUUID(),recoveryStore}={}){
+ const storageKey='brc-owner-manual-excursion-request';
+ let restored;try{restored=recoveryStore?.getItem(storageKey)}catch{}
+ let draft=null,draftKey=null,quote=null,consent=null,sequence=0,attempt=typeof restored==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(restored)?{action:'recover',requestId:restored}:null,busy=false,completed=null;
+ const clearRecovery=()=>{try{recoveryStore?.removeItem(storageKey)}catch{}};
  const view=()=>({estimate:quote?snapshot(quote):null,consentAccepted:!!consent,canCreate:!!quote&&!!consent&&!busy&&!attempt&&!completed,submitting:busy,needsRecovery:!!attempt&&!busy,completed:completed?snapshot(completed):null});
  function setDraft(next){
   const copy=Object.fromEntries(draftKeys.map(k=>[k,snapshot(next[k])])),nextKey=key(copy);
@@ -38,9 +41,10 @@ export function createManualExcursionClient({fetcher=fetch,randomId=()=>crypto.r
   busy=true;
   try{
    const {code,body}=await call(attempt);
-   if(code===200&&body?.status==='requested'&&typeof body.bookingId==='string'&&body.bookingId.startsWith('excursion-manual-')&&Number.isSafeInteger(body.revision)&&body.revision>=1){completed=snapshot(body);attempt=null;return snapshot(body)}
-   if(code===409&&body?.status==='quote_changed'&&validQuote(body.estimate)){attempt=null;quote=snapshot(body.estimate);consent=null;return snapshot(body)}
-   if(code===409&&body?.status==='identity_review_required'){attempt=null;consent=null;return snapshot(body)}
+   if(code===200&&body?.status==='requested'&&typeof body.bookingId==='string'&&body.bookingId.startsWith('excursion-manual-')&&Number.isSafeInteger(body.revision)&&body.revision>=1){completed=snapshot(body);attempt=null;clearRecovery();return snapshot(body)}
+   if(code===409&&body?.status==='quote_changed'&&validQuote(body.estimate)){attempt=null;clearRecovery();quote=snapshot(body.estimate);consent=null;return snapshot(body)}
+   if(code===409&&body?.status==='identity_review_required'){attempt=null;clearRecovery();consent=null;return snapshot(body)}
+   if(code===200&&attempt.action==='recover'&&body?.status==='closed_uncreated'){attempt=null;clearRecovery();return snapshot(body)}
    // Conflict or ambiguous delivery stays locked to the exact attempt ID and payload.
    throw Error('Request needs review; retry the same request, not a new one');
   }finally{busy=false}
@@ -48,6 +52,7 @@ export function createManualExcursionClient({fetcher=fetch,randomId=()=>crypto.r
  async function submit(){
   if(!view().canCreate)throw Error('Current quote and customer consent required');
   const requestId=randomId();if(typeof requestId!=='string'||!/^[A-Za-z0-9_-]{1,80}$/.test(requestId))throw Error('Invalid request identity');
+  if(recoveryStore)recoveryStore.setItem(storageKey,requestId);
   attempt={action:'create',draft:snapshot(draft),requestId,estimate:Object.fromEntries(estimateKeys.map(k=>[k,quote[k]])),consent:snapshot(consent)};
   sequence++;
   return sendAttempt();

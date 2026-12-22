@@ -21,6 +21,7 @@ function normalizeDraft(d,quoteOnly){
 }
 const estimate=(q)=>Object.fromEntries(estimateKeys.map(k=>[k,k==='policyVersion'?POLICY.version:q[k]]));
 function validate(input){
+ if(input?.action==='recover'&&exact(input,['action','requestId'])&&id(input.requestId))return null;
  if(input?.action==='quote'&&exact(input,['action','draft']))return normalizeDraft(input.draft,true);
  if(input?.action==='create'&&exact(input,['action','draft','requestId','estimate','consent'])&&id(input.requestId)&&validEstimate(input.estimate)&&validConsent(input.consent))return normalizeDraft(input.draft,false);
  throw Error('Invalid manual excursion command');
@@ -29,7 +30,12 @@ export function createManualExcursionService({coordinator,resolvePricing,resolve
  if(!['findManualExcursion','createManualExcursion'].every(k=>typeof coordinator?.[k]==='function')||[resolvePricing,resolveReviewedRider,clock].some(f=>typeof f!=='function'))throw Error('Trusted owner excursion services required');
  return async(actor,input)=>{
   if(actor?.role!=='owner'||!str(actor.id,200))throw Error('Owner required');
-  const normalized=validate(input),{draft,phone}=normalized,now=clock();
+  const normalized=validate(input);
+  if(input.action==='recover'){
+   if(typeof coordinator.recoverManualExcursion!=='function')throw Error('Recovery unavailable');
+   return coordinator.recoverManualExcursion(actor,'excursion-manual-'+await hash([actor.id,input.requestId]));
+  }
+  const {draft,phone}=normalized,now=clock();
   if(!whole(now))throw Error('Trusted clock required');
   let bookingId,requestHash;
   if(input.action==='create'){
@@ -69,6 +75,6 @@ export function createManualExcursionHost({origin,authenticate,service,isReady}=
    try{while(true){const {done,value}=await r.read();if(done)break;n+=value.byteLength;if(n>4096){await r.cancel();throw Error()}s+=decoder.decode(value,{stream:true})}s+=decoder.decode()}finally{r.releaseLock()}
    b=JSON.parse(s);validate(b);
   }catch{return json({error:'invalid manual excursion request'},400)}
-  try{const result=await service(actor,b);if(!['quote','requested','quote_changed','identity_review_required','conflict'].includes(result?.status))throw Error();return json(result,['quote','requested'].includes(result.status)?200:409)}catch{return json({error:'manual excursion unavailable'},503)}
+  try{const result=await service(actor,b);if(!['quote','requested','quote_changed','identity_review_required','conflict','closed_uncreated'].includes(result?.status))throw Error();return json(result,['quote','requested','closed_uncreated'].includes(result.status)?200:409)}catch{return json({error:'manual excursion unavailable'},503)}
  };
 }
