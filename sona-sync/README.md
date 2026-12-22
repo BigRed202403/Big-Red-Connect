@@ -1,0 +1,18 @@
+# Sona availability synchronization — staging handoff
+
+Status: isolated prototype, no production wiring or deployment. The inactive **Sona availability routing** flow was saved in Quo; the original remains live. Both Sona steps share approved knowledge and separate jobs.
+
+## Adapter
+- Server-only `sona-availability.mjs`, using the documented Quo API version 2026-03-30: GET /phone-numbers/{id}?include=businessHours, PATCH /phone-numbers/{id}.
+- Sources: https://www.quo.com/docs/2026-03-30/phone-numbers/update-a-phone-number and https://www.quo.com/docs/2026-03-30/authentication.
+- Use trusted authenticated shift-start and operating mode, not browser storage or public status writes. Online driving expires at 04:00 America/Chicago; non-driving at 23:00; offline, away (conservative proposed default), unknown or stale shift closes all days. A confirmed reservation opens a temporary window only with explicit owner approval, including start/end, because business-hours routing is global and cannot restrict the caller to that reservation.
+- The adapter defaults to dry run; explicit enable and expiry-cleanup readiness are required before any API call. It compares current hours, sends only businessHours, verifies response, and reports failures without printing secrets. Weekly windows recur, so expiry cleanup must be durable and tested before activation; never simply leave a weekly schedule set from a prior shift. Scheduling crosses midnight with a conservative 23:59–00:00 closed gap while exact Quo midnight semantics are unverified. Confirm null day / all-closed schedule behavior before activating.
+- Ten Node test cases with mock fetch; no live Quo API call. Run `node --test sona-sync/sona-availability.test.mjs`.
+
+## Website project integration gates
+1. Inspect the deployed, owner-authenticated Command Center gateway and status Worker. The repo has legacy client-side shared-secret status calls; do not use this public/legacy write path as authority for changing phone settings. Keep shift start/mode and override in protected server state, isolated from rider-facing status. Confirm actual deployed bindings and whether an existing Quo outbound API secret is compatible; inbound webhook signing secret is not an outbound API key. Do not retrieve or log secret values; keep the key server-side in Worker secrets.
+2. Wire authenticated status changes and confirmed owner-approved reservation windows to a serialized reconciliation and expiry handler using the existing backend and durable scheduler if available. Recompute plan from trusted state at every transition/expiry, clear before weekly recurrence, avoid stale concurrent updates, and reconcile cancellations. Display synchronization failures; never claim Quo changed on failure. An API outage cannot guarantee remote fail-closed on its own, so keep cutoff schedules bounded and retain a documented manual Quo fallback.
+3. Run full relevant Worker runtime and integration tests, including expired shifts, cancellation, offline, midnight and DST, race conditions, scheduler recovery, and exact Quo API serialization. No new paid services. Confirm existing credential, current business-hours schedule, and any other Quo automations that depend on hours. Stage mock tests before any live write.
+4. With separate production approval, validate all-closed/overnight routing safely, enable schedule and publish inactive availability flow, verify on-duty/off-duty test calls, rollback to original flow if any discrepancy. Do not expose private schedule in Sona knowledge. No pricing, payments or booking policy changes.
+
+Current limitation: this branch is not connected to the production gateway or scheduler and has not been tested against the live Quo API. No production release is inferred.
