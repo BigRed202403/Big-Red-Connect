@@ -16,6 +16,9 @@ export class BookingNotifications{
   for(const row of this.sql.exec("SELECT state,COUNT(*) AS count FROM booking_notifications WHERE created_ms>=? OR state='pending' GROUP BY state",now-86400000).toArray())if(Object.hasOwn(result,row.state))result[row.state]=row.count;
   return result;
  }
+ recentCancellations(now=Date.now()){
+  return this.sql.exec("SELECT event_key,state,created_ms FROM booking_notifications WHERE (event_key LIKE 'excursion:%:cancel' OR event_key LIKE 'excursion:%:rider-cancel') AND created_ms>=? ORDER BY created_ms DESC,event_key LIMIT 10",now-86400000).toArray().map(r=>({bookingId:r.event_key.split(':')[1],recipient:r.event_key.endsWith(':rider-cancel')?'driver':'rider',state:r.state,createdMs:r.created_ms}));
+ }
  async drain({send,canPush,clock=Date.now}){
   const now=clock();
   // Expire obsolete alerts rather than unexpectedly delivering yesterday's request.

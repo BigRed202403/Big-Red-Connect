@@ -61,3 +61,18 @@ test('private notification binding receives only the fixed kind, recipient and r
  assert.deepEqual(calls,[{kind:row.kind,recipient:row.recipient,uuid:row.uuid}]);
  assert.equal(await oneSignalSender({...e,EXCURSION_NOTIFICATIONS_ENABLED:'false'},()=>assert.fail())(row,'ignored'),'review');assert.equal(calls.length,1);
 });
+
+test('owner cancellation queues rider notice once and exposes only owner-side cancellation diagnostics',async t=>{
+ const {storage,rows}=fixture(t),lock=new BookingCoordinator({storage},env),now=2000000,owner={role:'owner',id:'owner'},rider={role:'rider',id:'rider-a'};
+ const input={pickupMs:now+7200000,durationMinutes:60,passengers:1,itinerary:{type:'neighborhood',pickup:'A',dropoff:'A',description:'Lights'},acknowledged:true};
+ assert.equal(lock.executeGeneralRiderRequest({id:'tour',action:'request',commandId:'request-tour',expectedRevision:0,input},rider,now).ok,true);
+ const cancel={id:'tour',commandId:'cancel-tour',expectedRevision:1};
+ assert.equal(lock.executeExcursionCancellation(cancel,owner,now+1).ok,true);
+ assert.equal(lock.executeExcursionCancellation(cancel,owner,now+2).ok,true);
+ assert.equal(rows().filter(r=>r.kind==='rider_update').length,1);
+ const notices=lock.readOperationalBoard(owner,now+2).cancellationNotices;
+ assert.deepEqual(notices,[{bookingId:'tour',recipient:'rider',state:'pending',createdMs:now+1}]);
+ assert.equal(lock.readOwnedExcursions(rider,now+2).cancellationNotices,undefined);
+ await lock.notices.drain({send:async r=>{assert.equal(r.kind,'driver_request');return 'accepted'},canPush:async()=>false,clock:()=>now+3});
+ assert.equal(lock.readOperationalBoard(owner,now+3).cancellationNotices[0].state,'suppressed');
+});

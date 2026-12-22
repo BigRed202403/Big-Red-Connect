@@ -62,6 +62,7 @@ export async function runProductionSharedPayment({env,coordinator:c,actor,b,cloc
  // Every write is subject to the coordinator's existing durable claim, revision,
  // provider verification, and reference uniqueness checks.
  await c.scheduleNotices();await c.scheduleProjection();
+ let verificationResult=null;
  const input={...b,commandId:'shared-owner:'+b.commandId,actor};
  if(b.action==='reservation_terms')c.configureStandardReservation(input,clock());
  else if(b.action==='alternate_approve')c.approveAlternatePayment(input,clock());
@@ -84,11 +85,12 @@ export async function runProductionSharedPayment({env,coordinator:c,actor,b,cloc
   else if(b.action==='square_inspect'&&['created','closing'].includes(row.state)){
    const inspect=row.purpose==='reservation'?transport.inspectReservation:transport.inspectBalance;
    const result=await inspect(row.intent,row.checkout);
-   if(result.status==='paid')c.applyVerifiedSharedSquareReceipt({attemptId,payment:result.payment,actor},clock());
+   if(result.status==='paid'){const applied=c.applyVerifiedSharedSquareReceipt({attemptId,payment:result.payment,actor},clock());verificationResult=applied.applied?'receipt_verified':'review_required'}
+   else verificationResult=result.status==='cancelled_no_tender'?'closed_no_tender':'unpaid_or_pending';
   }
  }
  try{await c.flushProjection()}catch{}
- return view();
+ return {...view(),...(verificationResult?{verificationResult}:{})};
 }
 
 // Existing Rider Hub routes delegate only bookings with actual shared ledger evidence.

@@ -29,7 +29,7 @@ export async function openSharedDriverPayment(bookingId,{doc=document,fetcher=fe
  };
  const el=(tag,t)=>{const n=doc.createElement(tag);if(t!==undefined)n.textContent=t;return n};
  const dialog=el('dialog'),content=el('div'),heading=el('h2','Review payment'),close=el('button','Close'),status=el('p');
- dialog.className='brc-payment-dialog';content.className='brc-payment-content';status.className='brc-payment-status';close.className='brc-payment-close';const style=el('style',dialogStyles);
+ dialog.className='brc-payment-dialog';content.className='brc-payment-content';status.className='brc-payment-status';status.setAttribute?.('role','status');close.className='brc-payment-close';const style=el('style',dialogStyles);
  close.type='button';close.addEventListener('click',()=>dialog.close());dialog.append(style,heading,status,content,close);doc.body.append(dialog);dialog.addEventListener('close',()=>dialog.remove(),{once:true});dialog.showModal();
  let busy=false,pending=null;
  function button(label,fn){const b=el('button',label);b.type='button';b.className='btn';b.addEventListener('click',fn);return b}
@@ -41,10 +41,11 @@ export async function openSharedDriverPayment(bookingId,{doc=document,fetcher=fe
   content.replaceChildren();
   const summary=el('div');summary.className='brc-payment-summary';
   for(const [label,n] of driverPaymentSummary(v)){const row=el('p');row.append(el('span',label),el('strong',money(n)));summary.append(row)}content.append(summary);
-  status.textContent=v.reviewRequired?'Payment requires review. Do not collect twice.':'Payment status: '+v.status.replaceAll('_',' ');
+  status.textContent=v.reviewRequired?'Payment requires review. Do not collect twice.':v.holdExpired?'Reservation hold expired — no deposit due now.':'Payment status: '+v.status.replaceAll('_',' ');
   const execute=async cmd=>{
    if(busy)return;busy=true;pending=cmd;for(const b of content.querySelectorAll('button'))b.disabled=true;close.disabled=true;
-   try{const result=await call(cmd);pending=null;draw(result)}
+   status.textContent=cmd.action==='square_inspect'?'Verifying Square payment…':'Updating payment…';
+   try{const result=await call(cmd);pending=null;draw(result);if(cmd.action==='square_inspect'){const message={receipt_verified:'Square receipt verified and recorded. Review the updated balance.',closed_no_tender:'Square reports this checkout cancelled with no tender. Close or reconcile the checkout before collecting again.',unpaid_or_pending:'No completed Square payment verified yet. If the rider paid, wait and verify again.',review_required:'Square payment needs reconciliation. Do not collect again.'}[result.verificationResult]??'Verification completed; no confirmed result returned. Review payment before collecting again.';status.textContent=message}}
    catch{status.textContent='Action unconfirmed. Retry the same command or close and review payment history.';content.replaceChildren(button('Retry same command',()=>execute(pending)),button('Read payment status',refresh))}
    finally{busy=false;close.disabled=false}
   };
@@ -75,7 +76,7 @@ export async function openSharedDriverPayment(bookingId,{doc=document,fetcher=fe
     content.append(field('Amount to collect ($)',value));if(!alternate)content.append(button('Create Square checkout',()=>{const n=cents(value.value);if(n>0&&n<=due)execute({action:'square_begin',...rev,attemptId:crypto.randomUUID(),purpose,amountCents:n})}));
     const method=el('select');for(const [key,label] of [['cash','Cash'],['venmo','Venmo'],['cash_app','Cash App']]){const o=el('option',label);o.value=key;method.append(o)}
     if(alternate){value.value=(alternate.amountCents/100).toFixed(2);value.max=String(alternate.amountCents/100);method.value=alternate.method;method.disabled=true;}
-    else if(v.alternateApprovalAvailable===true)content.append(field('Alternate payment method / received via',method),button('Approve alternate payment',()=>{const n=cents(value.value);if(n!==due){notify?.('Approve the full current amount due.');return}const reviewed=purpose==='reservation'&&v.rideKind==='excursion'&&method.value!=='cash';if(reviewed&&!globalThis.confirm('Confirm established rider and good payment standing?'))return;if(!globalThis.confirm('Approve '+money(n)+' via '+method.options[method.selectedIndex].text+'? Card collection stays blocked until receipt or reconciliation.'))return;execute({action:'alternate_approve',...cmd(),purpose,method:method.value,amountCents:n,establishedCustomer:reviewed,goodPaymentStanding:reviewed})}));
+    else if(v.alternateApprovalAvailable===true)content.append(field('Alternate payment method / received via',method),button('Approve alternate payment',()=>{const n=cents(value.value);if(n!==due){notify?.('Approve the full current amount due.');return}const reviewed=purpose==='reservation'&&v.rideKind==='excursion'&&method.value!=='cash';if(!globalThis.confirm((reviewed?'Confirm this is an established rider in good payment standing. ':'')+'Approve '+money(n)+' via '+method.options[method.selectedIndex].text+'? Card collection stays blocked until receipt or reconciliation.'))return;execute({action:'alternate_approve',...cmd(),purpose,method:method.value,amountCents:n,establishedCustomer:reviewed,goodPaymentStanding:reviewed})}));
     const reference=el('input');reference.placeholder='Transfer reference (digital payments)';
     if(alternate||v.alternateApprovalAvailable!==true)content.append(field(alternate?'Approved method':'Money already received via',method));content.append(transferField(method,reference),button('Record received payment',()=>{
      const n=cents(value.value),ref=method.value==='cash'?'cash-'+crypto.randomUUID():reference.value.trim();

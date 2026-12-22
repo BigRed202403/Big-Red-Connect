@@ -566,3 +566,37 @@ test('production cancellation creates the policy refund obligation, verified ref
  assert.deepEqual(await runLiveCheckoutMaintenance({env,coordinator:lock,actor:owner,now:()=>now,squareFactory:()=>({inspectReservation:()=>assert.fail()})}),{closed:0,refundPending:0,review:0});
 });
 
+
+test('expired hold renewal is owner only, atomic, replay safe and preserves original fare/window',t=>{
+ const {lock,db,cmd}=fixture(t),owner={role:'owner',id:'owner'},rider={role:'rider',id:'rider-a'},terms={holdMinutes:60,bufferMinutes:15};
+ const create=id=>lock.executeGeneralRiderRequest({id,action:'request',commandId:id+'-request',expectedRevision:0,input:{...request,acknowledged:true}},rider,now);
+ assert.equal(create('a').ok,true);
+ const initial=lock.executeOwnerExcursionReview({id:'a',action:'approve',commandId:'a-approve',expectedRevision:1,reviewed:true,repositionMinutes:15},owner,terms,now);
+ const at=now+61*m,renew={id:'a',action:'renew',commandId:'a-renew',expectedRevision:2};
+ assert.equal(lock.readOperationalBoard(owner,now).bookings[0].renewalAvailable,undefined);
+ assert.equal(lock.readOperationalBoard(owner,at).bookings[0].renewalAvailable,true);
+ assert.equal(lock.executeOwnerExcursionReview(renew,rider,terms,at).ok,false);
+ assert.equal(lock.execute({...renew,input:{holdMinutes:60}},at).ok,false);
+ assert.equal(lock.executeOwnerExcursionReview(renew,owner,terms,now).ok,false);
+ const result=lock.executeOwnerExcursionReview(renew,owner,terms,at);
+ assert.equal(result.ok,true);assert.equal(result.booking.paidCents,0);assert.equal(result.booking.holdExpiresMs,pickup);
+ assert.deepEqual(result.booking.window,initial.booking.window);
+ assert.deepEqual(lock.executeOwnerExcursionReview(renew,owner,terms,at+1),result);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM reservations').get().n,1);
+});
+test('expired renewal fails when another booking claimed the slot or a prior payment is unresolved',async t=>{
+ const {lock,cmd}=fixture(t),owner={role:'owner',id:'owner'},rider={role:'rider',id:'rider-a'},terms={holdMinutes:60,bufferMinutes:15},at=now+61*m;
+ const create=id=>lock.executeGeneralRiderRequest({id,action:'request',commandId:id+'-request',expectedRevision:0,input:{...request,acknowledged:true}},rider,now);
+ assert.equal(create('a').ok,true);
+ assert.equal(lock.executeOwnerExcursionReview({id:'a',action:'approve',commandId:'a-approve',expectedRevision:1,reviewed:true,repositionMinutes:15},owner,terms,now).ok,true);
+ assert.equal(cmd('standard','standard_reserve',0,{startMs:pickup,endMs:pickup+30*m,bufferMs:5*m},at).ok,true);
+ const renew={id:'a',action:'renew',commandId:'a-renew',expectedRevision:2};
+ assert.equal(lock.executeOwnerExcursionReview(renew,owner,terms,at).ok,false);
+ assert.equal(cmd('standard','standard_cancel',1,{},at).ok,true);
+ // A separate booking with any unresolved provider attempt cannot be renewed.
+ const b=fixture(t).lock;
+ assert.equal(b.executeGeneralRiderRequest({id:'a',action:'request',commandId:'a-request',expectedRevision:0,input:{...request,acknowledged:true}},rider,now).ok,true);
+ assert.equal(b.executeOwnerExcursionReview({id:'a',action:'approve',commandId:'a-approve',expectedRevision:1,reviewed:true,repositionMinutes:15},owner,terms,now).ok,true);
+ await b.beginHostedReservation({bookingId:'a',actor:rider},now+1);
+ assert.equal(b.executeOwnerExcursionReview(renew,owner,terms,at).ok,false);
+});

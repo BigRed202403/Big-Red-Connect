@@ -20,7 +20,7 @@ export function createOwnerExcursionReviewHost({origin,authenticate,dispatch,isR
   if(actor?.role!=='owner'||typeof actor.id!=='string'||!actor.id)return json({error:'unauthorized'},401);
   let b;try{
    b=await bounded(req);const approval=b?.action==='approve';const keys=approval?['id','commandId','expectedRevision','action','reviewed','repositionMinutes']:['id','commandId','expectedRevision','action'];
-   if(!b||!['approve','decline'].includes(b.action)||!validId(b.id)||!validId(b.commandId)||!whole(b.expectedRevision)||Object.keys(b).length!==keys.length||!keys.every(k=>Object.hasOwn(b,k))||(approval&&(b.reviewed!==true||!whole(b.repositionMinutes)||b.repositionMinutes>180)))throw Error();
+   if(!b||!['approve','decline','renew'].includes(b.action)||!validId(b.id)||!validId(b.commandId)||!whole(b.expectedRevision)||Object.keys(b).length!==keys.length||!keys.every(k=>Object.hasOwn(b,k))||(approval&&(b.reviewed!==true||!whole(b.repositionMinutes)||b.repositionMinutes>180)))throw Error();
   }catch{return json({error:'invalid review'},400)}
   try{const result=await dispatch({id:actor.id,role:'owner'},b);return result?.ok===true?json({ok:true,revision:result.revision},200):json({error:'request or dispatch conflict'},409)}catch{return json({error:'review unavailable'},503)}
  };
