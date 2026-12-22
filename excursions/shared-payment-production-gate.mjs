@@ -14,8 +14,8 @@ export function alternatePaymentDestinations(env){
  try{
   const d=JSON.parse(env.EXCURSION_ALTERNATE_DESTINATIONS);
   const cash=new URL(d.cash_app),venmo=new URL(d.venmo);
-  if(Object.keys(d).length!==2||cash.origin!=='https://cash.app'||venmo.origin!=='https://venmo.com'||cash.username||cash.password||cash.search||cash.hash||venmo.username||venmo.password||venmo.search||venmo.hash||!/^\/\$[A-Za-z0-9_]+$/.test(cash.pathname)||!/^\/u\/[A-Za-z0-9_-]+$/.test(venmo.pathname))return null;
-  return {cash_app:cash.href,venmo:venmo.href};
+  if(Object.keys(d).length!==3||typeof d.enabled!=='boolean'||cash.origin!=='https://cash.app'||venmo.origin!=='https://venmo.com'||cash.username||cash.password||cash.search||cash.hash||venmo.username||venmo.password||venmo.search||venmo.hash||!/^\/\$[A-Za-z0-9_]+$/.test(cash.pathname)||!/^\/u\/[A-Za-z0-9_-]+$/.test(venmo.pathname))return null;
+  return {enabled:d.enabled,cash_app:cash.href,venmo:venmo.href};
  }catch{return null}
 }
-export function alternateApprovalEnabled(env){return sharedLedgerEnabled(env)&&env.EXCURSION_ALTERNATE_APPROVAL_ENABLED==='true'&&!!alternatePaymentDestinations(env)}
+export function alternateApprovalEnabled(env){return sharedLedgerEnabled(env)&&alternatePaymentDestinations(env)?.enabled===true}

@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {BookingCoordinator} from './booking-coordinator.mjs';
 import {reconcilePaymentHistory} from './shared-payment-reconciliation.mjs';
 const owner={role:'owner',id:'owner-a'},m=60000,pickup=1000*m,now=pickup-120*m;
-function fixture(t,env={EXCURSION_ENVIRONMENT:'staging',EXCURSION_SHARED_LEDGER_ENABLED:'true',EXCURSION_ALTERNATE_APPROVAL_ENABLED:'true',EXCURSION_ALTERNATE_DESTINATIONS:JSON.stringify({cash_app:'https://cash.app/$TestBusiness',venmo:'https://venmo.com/u/TestBusiness'})}){
+function fixture(t,env={EXCURSION_ENVIRONMENT:'staging',EXCURSION_SHARED_LEDGER_ENABLED:'true',EXCURSION_ALTERNATE_DESTINATIONS:JSON.stringify({enabled:true,cash_app:'https://cash.app/$TestBusiness',venmo:'https://venmo.com/u/TestBusiness'})}){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  const storage={sql:{exec(q,...args){const s=db.prepare(q);if(/^SELECT/i.test(q))return {toArray:()=>s.all(...args)};s.run(...args);return {toArray:()=>[]}}},transactionSync(fn){db.exec('BEGIN IMMEDIATE');try{const v=fn();db.exec('COMMIT');return v}catch(e){db.exec('ROLLBACK');throw e}}};
  const c=new BookingCoordinator({storage},env);
@@ -150,7 +150,7 @@ test('partial approved receipts retain fence and hide stale link; disable flag n
  assert.equal(f.receipt(part).booking.status,'awaiting_payment');
  const v=f.c.readSharedRiderPayment('e',rider,now+m);assert.equal(v.alternatePayment.amountCents,4000);assert.equal(v.alternatePayment.state,'review_required');assert.equal(v.alternatePayment.url,undefined);
  assert.throws(()=>f.c.beginSharedSquareCheckout(squareInput({expectedRevision:4,amountCents:4000}),now+m),/Alternate payment/);
- f.c.env.EXCURSION_ALTERNATE_APPROVAL_ENABLED='false';
+ f.c.env.EXCURSION_ALTERNATE_DESTINATIONS=JSON.stringify({...JSON.parse(f.c.env.EXCURSION_ALTERNATE_DESTINATIONS),enabled:false});
  assert.equal(f.c.readSharedRiderPayment('e',rider,now+m).sharedCheckoutAvailable,false);
  assert.equal(f.receipt({...part,commandId:'rest',reference:'venmo-rest',expectedRevision:4,amountCents:4000}).booking.status,'confirmed');
  assert.throws(()=>f.c.approveAlternatePayment(approveInput({commandId:'new-alt',expectedRevision:5}),now+m),/disabled/);
@@ -158,6 +158,6 @@ test('partial approved receipts retain fence and hide stale link; disable flag n
 
 test('misconfigured destinations fail closed and cannot approve a transfer',t=>{
  const f=fixture(t);f.excursion();
- f.c.env.EXCURSION_ALTERNATE_DESTINATIONS=JSON.stringify({cash_app:'https://cash.app.evil.test/$TestBusiness',venmo:'https://venmo.com/u/TestBusiness'});
+ f.c.env.EXCURSION_ALTERNATE_DESTINATIONS=JSON.stringify({enabled:true,cash_app:'https://cash.app.evil.test/$TestBusiness',venmo:'https://venmo.com/u/TestBusiness'});
  assert.throws(()=>f.c.approveAlternatePayment(approveInput(),now),/disabled/);assert.equal(f.h('e').summary.farePaidCents,0);
 });
