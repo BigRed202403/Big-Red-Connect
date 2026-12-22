@@ -51,3 +51,14 @@ test('expired unpaid hold displays no collection action or amount due and remain
  const fields=container.children[0].children.find(x=>x.tag==='dl').children;
  assert.equal(fields.find(x=>x.children[0].textContent==='Deposit due now').children[1].textContent,'$0.00');
 });
+
+test('cancelled history never presents original quote as collectible balance',()=>{
+ const node=tag=>({tag,children:[],append(...nodes){this.children.push(...nodes)},addEventListener(){}});
+ const container={ownerDocument:{createElement:node},replaceChildren(...nodes){this.children=nodes}};
+ const cancelled={...view,status:'cancelled',paidCents:0,estimate:{totalCents:12000,balanceCents:12000},accrued:null};
+ const read=()=>Object.fromEntries(container.children[0].children.find(x=>x.tag==='dl').children.map(x=>x.children.map(v=>v.textContent)));
+ renderExcursionCard(container,{...cancelled,paymentReviewRequired:false},{nowMs:now,compact:true});
+ assert.deepEqual(read(),{'Original estimated fare':'$120.00','Payment recorded':'$0.00','Amount due now':'$0.00'});
+ renderExcursionCard(container,{...cancelled,paymentReviewRequired:true,refundDueCents:6000},{nowMs:now,compact:true});
+ assert.equal(read()['Amount due now'],undefined);assert.equal(read()['Payment status'],'Review required');assert.equal(read()['Refund pending'],'$60.00');assert.equal(read()['Remaining balance'],undefined);
+});

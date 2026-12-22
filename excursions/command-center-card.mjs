@@ -37,6 +37,8 @@ export function renderExcursionCard(container,view,{nowMs=Date.now(),onCommand,e
  const rows=compact&&model.status==='requested'?[['Estimated fare',model.estimated],['Deposit due',money(Math.max(0,POLICY.reservationCents-view.paidCents))],['After deposit',money(Math.max(0,view.estimate.totalCents-POLICY.reservationCents))]]:
  compact&&model.status==='awaiting_payment'?[['Hold remaining',model.remaining],['Estimated fare',model.estimated],['Deposit due',money(Math.max(0,POLICY.reservationCents-view.paidCents))]]:
  compact&&model.status==='expired'?[['Estimated fare',model.estimated],['Deposit due now',money(0)],['Payment received',model.paid]]:
+ compact&&model.status==='cancelled'?[['Original estimated fare',model.estimated],['Payment recorded',model.paid],...(view.paymentReviewRequired===false?[['Amount due now',money(0)]]:[['Payment status','Review required']]),...(view.refundDueCents>0?[['Refund pending',money(view.refundDueCents)]]:[])]: 
+ compact&&model.status==='completed'?[['Final fare',model.current],['Payment recorded',model.paid],['Final balance',model.balance]]:
  compact&&model.status==='confirmed'?[['Estimated fare',model.estimated],['Deposit paid',model.paid],['Remaining balance',model.balance]]:
  [...(!compact||model.status==='active'?[['Elapsed time',model.elapsed],['Time remaining',model.remaining]]:[]),['Estimated fare',model.estimated],['Reservation payment',model.paid],['Current fare',model.current],['Remaining balance',model.balance]];
  for(const [label,value] of rows){
