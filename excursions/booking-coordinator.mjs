@@ -1,7 +1,7 @@
 import {createLiveRefundAdapter} from './production-refunds.mjs';
-import {sharedPaymentView} from './shared-payment-view.mjs';
+import {sharedPaymentView,readAlternatePaymentApproval,alternatePaymentProjection} from './shared-payment-view.mjs';
 import {SharedSquareCheckout} from './shared-square-checkout.mjs';
-import {sharedLedgerEnabled,sharedLedgerOwnerAuthorized} from './shared-payment-production-gate.mjs';
+import {sharedLedgerEnabled,sharedLedgerOwnerAuthorized,alternateApprovalEnabled,alternatePaymentDestinations} from './shared-payment-production-gate.mjs';
 import {createSquareHostedCheckout,createLiveSquareHostedCheckout} from './square-hosted-checkout.mjs';
 import {manualExcursionActorAuthorized} from './manual-excursion-gate.mjs';
 import {riderPreview} from './rider-request.mjs';
@@ -43,7 +43,8 @@ export class BookingCoordinator extends ReservationLock {
   this.sql.exec('CREATE TABLE IF NOT EXISTS shared_refund_attempts (refund_key TEXT PRIMARY KEY, booking_id TEXT NOT NULL, payment_id TEXT NOT NULL, amount_cents INTEGER NOT NULL, receipt_state TEXT NOT NULL, state TEXT NOT NULL, refund_ref TEXT UNIQUE)');
   this.sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS shared_refund_active ON shared_refund_attempts(booking_id) WHERE state!='APPLIED'");
   this.sql.exec('CREATE TABLE IF NOT EXISTS shared_payment_refunds (reference TEXT PRIMARY KEY, booking_id TEXT NOT NULL, payment_reference TEXT NOT NULL, payload TEXT NOT NULL)');
-  const legacyOnly=id=>{if(this.sql.exec('SELECT booking_id FROM shared_square_checkouts WHERE booking_id=? LIMIT 1',id).toArray().length)throw Error('Shared checkout requires reconciliation');if(this.sql.exec('SELECT booking_id FROM shared_payment_receipts WHERE booking_id=? LIMIT 1',id).toArray().length)throw Error('Shared payment requires reconciliation')};
+  this.sql.exec('CREATE TABLE IF NOT EXISTS alternate_payment_approvals (booking_id TEXT PRIMARY KEY, approval TEXT NOT NULL)');
+  const legacyOnly=id=>{if(readAlternatePaymentApproval(this.sql,id))throw Error('Alternate payment requires reconciliation');if(this.sql.exec('SELECT booking_id FROM shared_square_checkouts WHERE booking_id=? LIMIT 1',id).toArray().length)throw Error('Shared checkout requires reconciliation');if(this.sql.exec('SELECT booking_id FROM shared_payment_receipts WHERE booking_id=? LIMIT 1',id).toArray().length)throw Error('Shared payment requires reconciliation')};
   const checkoutEnvironment=env.EXCURSION_ENVIRONMENT==='production'?'production':'sandbox';
   this.hostedCheckout=new HostedCheckoutIntents(this.storage,{
    environment:checkoutEnvironment,prepareGuard:id=>{legacyOnly(id);if(this.paymentAttempts.get(id)||this.paymentIntents.get(id,'reservation'))throw Error('Saved-card attempt requires reconciliation')},
@@ -416,6 +417,7 @@ export class BookingCoordinator extends ReservationLock {
    if(!h?.tracked||h.revision!==expectedRevision||h.reviewRequired||h.terminal||!h.balanceOpen||amountCents>h.collectibleCents)throw Error('Balance unavailable or stale');
    const b=JSON.parse(this.sql.exec('SELECT record FROM booking_state WHERE id=?',bookingId).toArray()[0].record);
    const shared=this.sharedPayments.read(bookingId);
+   this.#consumeAlternateReceipt(bookingId,'balance',method,amountCents);
    const receipt={method,reference,purpose:'fare',amountCents,verified:true};
    const r=this.sharedPayments.recordInTransaction({bookingId,commandId,expectedRevision:shared.revision,terms:h.terms,receipt,actorId:actor.id,nowMs:now},{legacyReceipts:h.legacyReceipts,refunds:h.refunds});
    if(r.replayed)throw Error('Inconsistent payment command history');
@@ -437,11 +439,11 @@ export class BookingCoordinator extends ReservationLock {
  // Existing projections stay in use until the separately gated ledger is ready.
  readSharedRiderPayment(id,actor,now){
   if(!sharedLedgerEnabled(this.env)||!this.readOwnedContext(id,actor))return null;
-  return this.storage.transactionSync(()=>sharedPaymentView(this.sql,id,now));
+  return this.storage.transactionSync(()=>sharedPaymentView(this.sql,id,now,{alternateEnabled:alternateApprovalEnabled(this.env),alternateDestinations:alternatePaymentDestinations(this.env)??{}}));
  }
  readSharedOwnerPayment(id,actor,now){
   this.assertSharedManual(actor,id,'read-payment',0,now);
-  return this.storage.transactionSync(()=>sharedPaymentView(this.sql,id,now,{owner:true}));
+  return this.storage.transactionSync(()=>sharedPaymentView(this.sql,id,now,{owner:true,alternateEnabled:alternateApprovalEnabled(this.env),alternateDestinations:alternatePaymentDestinations(this.env)??{}}));
  }
  recordAcknowledgedSharedBalance(input,now){
   if(input?.confirmedReceived!==true)throw Error('Confirmed manual balance receipt required');
@@ -475,6 +477,54 @@ export class BookingCoordinator extends ReservationLock {
   this.sql.exec('INSERT INTO booking_commands VALUES (?,?,?)',commandId,payload,JSON.stringify(result));
   return result;
  }
+ // Approval is a durable collection fence, not a financial receipt. Stale and
+ // expired links are hidden, but the fence survives until owner reconciliation.
+ approveAlternatePayment({bookingId,commandId,expectedRevision,purpose,method,amountCents,establishedCustomer,goodPaymentStanding,actor},now){
+  this.assertSharedManual(actor,bookingId,commandId,expectedRevision,now);
+  if(!alternateApprovalEnabled(this.env))throw Error('Alternate approval disabled');
+  if(!['reservation','balance'].includes(purpose)||!['cash','cash_app','venmo'].includes(method)||!whole(amountCents)||amountCents===0||typeof establishedCustomer!=='boolean'||typeof goodPaymentStanding!=='boolean')throw Error('Invalid alternate approval');
+  const payload=JSON.stringify({type:'alternate-approval',bookingId,commandId,expectedRevision,purpose,method,amountCents,establishedCustomer,goodPaymentStanding,actorId:actor.id});
+  return this.storage.transactionSync(()=>{
+   const previous=this.sharedCommandReplay(commandId,payload);if(previous)return previous;
+   const h=readCoordinatorPaymentHistory(this.sql,bookingId,now);
+   if(!h?.tracked||h.revision!==expectedRevision||h.reviewRequired||h.terminal||amountCents!==h.collectibleCents||!(purpose==='reservation'?h.reservationOpen:h.balanceOpen)||readAlternatePaymentApproval(this.sql,bookingId))throw Error('Alternate payment unavailable or stale');
+   const b=JSON.parse(this.sql.exec('SELECT record FROM booking_state WHERE id=?',bookingId).toArray()[0].record);
+   if(b.kind!=='standard'&&purpose==='reservation'&&method!=='cash'&&!(establishedCustomer&&goodPaymentStanding))throw Error('Reviewed alternate reservation tender required');
+   const saved=this.paymentAttempts.get(bookingId);
+   if(saved&&saved.state!=='confirmed')throw Error('Existing card attempt requires reconciliation');
+   // Unified history rejects unresolved card intents; this transaction
+   // serializes approval with the existing provider claim.
+   const lock=purpose==='reservation'?this.sql.exec('SELECT * FROM reservations WHERE id=?',bookingId).toArray()[0]:null;
+   const cutoff=purpose==='reservation'?(b.kind==='standard'?lock?.start_ms:b.holdExpiresMs):now+30*60000;
+   const expiresMs=Math.min(now+30*60000,cutoff);
+   if(!whole(expiresMs)||expiresMs<=now||!whole(h.revision+1))throw Error('Approval expired');
+   const approval={bookingId,purpose,method,amountCents,revision:h.revision+1,approvedMs:now,expiresMs,approvedBy:actor.id};
+   this.sql.exec('INSERT INTO alternate_payment_approvals VALUES (?,?)',bookingId,JSON.stringify(approval));
+   return this.saveSharedCommand(bookingId,commandId,payload,h,{...b,sharedPaymentVersion:1},now);
+  });
+ }
+ reconcileAlternateNoTransfer({bookingId,commandId,expectedRevision,confirmedNoTransfer,actor},now){
+  this.assertSharedManual(actor,bookingId,commandId,expectedRevision,now);
+  if(confirmedNoTransfer!==true)throw Error('Explicit no-transfer reconciliation required');
+  const payload=JSON.stringify({type:'alternate-no-transfer',bookingId,commandId,expectedRevision,confirmedNoTransfer,actorId:actor.id});
+  return this.storage.transactionSync(()=>{
+   const previous=this.sharedCommandReplay(commandId,payload);if(previous)return previous;
+   const h=readCoordinatorPaymentHistory(this.sql,bookingId,now);
+   if(!h?.tracked||h.revision!==expectedRevision||!readAlternatePaymentApproval(this.sql,bookingId))throw Error('Alternate payment unavailable or stale');
+   const b=JSON.parse(this.sql.exec('SELECT record FROM booking_state WHERE id=?',bookingId).toArray()[0].record);
+   this.sql.exec('DELETE FROM alternate_payment_approvals WHERE booking_id=?',bookingId);
+   return this.saveSharedCommand(bookingId,commandId,payload,h,b,now);
+  });
+ }
+ // Actual partial receipts reduce the unresolved amount but keep the fence;
+ // a changed ledger revision hides the old approval link until reconciliation.
+ #consumeAlternateReceipt(bookingId,purpose,method,amountCents){
+  const approval=readAlternatePaymentApproval(this.sql,bookingId);
+  if(!approval)return;
+  if(approval.purpose!==purpose||approval.method!==method||amountCents>approval.amountCents)throw Error('Alternate approval does not match received payment');
+  if(amountCents===approval.amountCents)this.sql.exec('DELETE FROM alternate_payment_approvals WHERE booking_id=?',bookingId);
+  else this.sql.exec('UPDATE alternate_payment_approvals SET approval=? WHERE booking_id=?',JSON.stringify({...approval,originalAmountCents:approval.originalAmountCents??approval.amountCents,amountCents:approval.amountCents-amountCents}),bookingId);
+ }
  configureStandardReservation({bookingId,commandId,expectedRevision,reservationRequiredCents,actor},now){
   this.assertSharedManual(actor,bookingId,commandId,expectedRevision,now);
   if(!whole(reservationRequiredCents))throw Error('Invalid reservation amount');
@@ -482,7 +532,7 @@ export class BookingCoordinator extends ReservationLock {
   return this.storage.transactionSync(()=>{
    const previous=this.sharedCommandReplay(commandId,payload);if(previous)return previous;
    const h=readCoordinatorPaymentHistory(this.sql,bookingId,now);
-   if(!h?.tracked||h.revision!==expectedRevision||h.reviewRequired||h.terminal||reservationRequiredCents>h.terms.fareCents||h.summary.farePaidCents>0)throw Error('Reservation terms unavailable or stale');
+   if(readAlternatePaymentApproval(this.sql,bookingId)||!h?.tracked||h.revision!==expectedRevision||h.reviewRequired||h.terminal||reservationRequiredCents>h.terms.fareCents||h.summary.farePaidCents>0)throw Error('Reservation terms unavailable or stale');
    const b=JSON.parse(this.sql.exec('SELECT record FROM booking_state WHERE id=?',bookingId).toArray()[0].record);
    const lock=this.sql.exec('SELECT * FROM reservations WHERE id=?',bookingId).toArray()[0];
    if(b.kind!=='standard'||b.status!=='confirmed'||lock?.state!=='confirmed'||(reservationRequiredCents>0&&now>=lock.start_ms))throw Error('Reservation terms unavailable');
@@ -500,6 +550,7 @@ export class BookingCoordinator extends ReservationLock {
    const b=JSON.parse(this.sql.exec('SELECT record FROM booking_state WHERE id=?',bookingId).toArray()[0].record),standard=b.kind==='standard';
    if(!standard&&method!=='cash'&&!(alternateApproved&&establishedCustomer&&goodPaymentStanding))throw Error('Reviewed alternate reservation tender required');
    const shared=this.sharedPayments.read(bookingId);
+   this.#consumeAlternateReceipt(bookingId,'reservation',method,amountCents);
    const receipt={method,reference,purpose:'reservation',amountCents,verified:true};
    const r=this.sharedPayments.recordInTransaction({bookingId,commandId,expectedRevision:shared.revision,terms:h.terms,receipt,actorId:actor.id,nowMs:now},{legacyReceipts:h.legacyReceipts,refunds:h.refunds});
    if(r.replayed)throw Error('Inconsistent payment command history');
@@ -538,6 +589,7 @@ export class BookingCoordinator extends ReservationLock {
  beginSharedSquareCheckout({bookingId,attemptId,expectedRevision,purpose,amountCents,bookingReference,idempotencyKey,actor},now){
   this.assertSharedSquareActor(actor,bookingId,attemptId,expectedRevision,now);
   return this.storage.transactionSync(()=>{
+   if(readAlternatePaymentApproval(this.sql,bookingId))throw Error('Alternate payment requires reconciliation');
    const input={bookingId,attemptId,purpose,amountCents,bookingReference,idempotencyKey};
    const existing=this.sharedSquare.get(attemptId);
    if(existing)return this.sharedSquare.prepare(input);
@@ -914,8 +966,8 @@ export class BookingCoordinator extends ReservationLock {
  }
  readOwnedExcursions(actor,now=Date.now()){
   if(actor?.role!=='rider'||!nonempty(actor.id)||!whole(now))return null;
-  const rows=this.sql.exec("SELECT b.revision,b.record FROM booking_rider_owners o JOIN booking_state b ON b.id=o.booking_id WHERE o.rider_id=? AND COALESCE(json_extract(b.record,'$.kind'),'excursion')<>'standard' ORDER BY json_extract(b.record,'$.pickupMs') DESC,b.id LIMIT 50",actor.id).toArray();
-  return {serverNowMs:now,bookings:rows.map(row=>excursionView(JSON.parse(row.record),row.revision,now))};
+  const rows=this.sql.exec("SELECT b.id,b.revision,b.record FROM booking_rider_owners o JOIN booking_state b ON b.id=o.booking_id WHERE o.rider_id=? AND COALESCE(json_extract(b.record,'$.kind'),'excursion')<>'standard' ORDER BY json_extract(b.record,'$.pickupMs') DESC,b.id LIMIT 50",actor.id).toArray();
+  return {serverNowMs:now,bookings:rows.map(row=>{const view=excursionView(JSON.parse(row.record),row.revision,now);const approval=readAlternatePaymentApproval(this.sql,row.id);if(!approval)return view;return {...view,alternatePayment:alternatePaymentProjection(approval,alternateApprovalEnabled(this.env)?readCoordinatorPaymentHistory(this.sql,row.id,now):null,now,{destinations:alternatePaymentDestinations(this.env)??{}})};})};
  }
  // Private operational timing boundary. Upstream must authenticate the operator
  // and authorize this exact booking; no browser-provided timestamps are accepted.

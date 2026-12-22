@@ -40,3 +40,15 @@ test('Square refund initiation requires explicit owner confirmation and accepts 
  assert.equal(validSharedPaymentCommand(b),true);assert.equal(validSharedPaymentCommand({...b,confirmed:false}),false);
  assert.equal(validSharedPaymentCommand({...b,amountCents:1}),false);
 });
+
+test('alternate approval commands accept no provider or receipt evidence and require explicit reconciliation',()=>{
+ const b={action:'alternate_approve',bookingId:'b',commandId:'alt',expectedRevision:2,purpose:'reservation',method:'venmo',amountCents:6000,establishedCustomer:true,goodPaymentStanding:true};
+ assert.equal(validSharedPaymentCommand(b),true);assert.equal(validSharedPaymentCommand({...b,url:'https://example.test'}),false);assert.equal(validSharedPaymentCommand({...b,confirmedReceived:true}),false);
+ const clear={action:'alternate_no_transfer',bookingId:'b',commandId:'clear',expectedRevision:3,confirmedNoTransfer:true};
+ assert.equal(validSharedPaymentCommand(clear),true);assert.equal(validSharedPaymentCommand({...clear,confirmedNoTransfer:false}),false);
+});
+test('rider cannot start or verify Square while alternate transfer is outstanding',async()=>{
+ const rider={role:'rider',id:'rider-one'},args={env,actor:rider,bookingId:'booking',kind:'standard'};
+ const c={readOwnedContext:()=>({booking:{kind:'standard'}}),readSharedRiderPayment:()=>({alternatePayment:{state:'review_required'}}),beginSharedSquareCheckout:()=>assert.fail('unexpected checkout')};
+ for(const action of ['open','verify'])assert.deepEqual(await runOwnedSharedCheckout({...args,coordinator:c,action}),{status:'review_required'});
+});

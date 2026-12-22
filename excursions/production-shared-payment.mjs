@@ -1,7 +1,7 @@
 import {runSharedRefund} from './production-refunds.mjs';
 import {readCoordinatorPaymentHistory} from './coordinator-payment-history.mjs';
 import {safeHostedCheckoutLink} from './square-hosted-checkout.mjs';
-import {sharedLedgerEnabled,sharedLedgerOwnerAuthorized} from './shared-payment-production-gate.mjs';
+import {sharedLedgerEnabled,sharedLedgerOwnerAuthorized,alternateApprovalEnabled,alternatePaymentDestinations} from './shared-payment-production-gate.mjs';
 import {sharedPaymentView} from './shared-payment-view.mjs';
 export const SHARED_PAYMENT_PATH='/secure-admin/driver/shared-payment';
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,200}$/.test(v);
@@ -18,6 +18,8 @@ export function validSharedPaymentCommand(b){
  switch(b.action){
  case 'read':return exact(b,base);
  case 'reservation_terms':return exact(b,[...revision,'reservationRequiredCents'])&&rev&&whole(b.reservationRequiredCents);
+ case 'alternate_approve':return exact(b,[...revision,'purpose','method','amountCents','establishedCustomer','goodPaymentStanding'])&&rev&&['reservation','balance'].includes(b.purpose)&&['cash','venmo','cash_app'].includes(b.method)&&amount(b.amountCents)&&typeof b.establishedCustomer==='boolean'&&typeof b.goodPaymentStanding==='boolean';
+ case 'alternate_no_transfer':return exact(b,[...revision,'confirmedNoTransfer'])&&rev&&b.confirmedNoTransfer===true;
  case 'manual':return exact(b,[...revision,'purpose','method','reference','amountCents','confirmedReceived','alternateApproved','establishedCustomer','goodPaymentStanding'])&&rev&&['reservation','balance','tip'].includes(b.purpose)&&['cash','venmo','cash_app'].includes(b.method)&&ref(b.reference)&&amount(b.amountCents)&&b.confirmedReceived===true&&['alternateApproved','establishedCustomer','goodPaymentStanding'].every(k=>typeof b[k]==='boolean');
  case 'square_begin':return exact(b,[...base,'attemptId','expectedRevision','purpose','amountCents'])&&attempt(b.attemptId)&&whole(b.expectedRevision)&&['reservation','balance'].includes(b.purpose)&&amount(b.amountCents);
  case 'square_inspect':case 'square_recover':case 'square_close':return exact(b,[...base,'attemptId'])&&attempt(b.attemptId);
@@ -49,7 +51,7 @@ export async function runProductionSharedPayment({env,coordinator:c,actor,b,cloc
  if(env?.EXCURSION_ENVIRONMENT!=='production'||!sharedLedgerOwnerAuthorized(env,actor)||!validSharedPaymentCommand(b))throw Error('Unavailable');
  const bookingId=b.bookingId;
  const view=()=>{
-  const payment=c.storage.transactionSync(()=>sharedPaymentView(c.sql,bookingId,clock(),{owner:true,force:true}));
+  const payment=c.storage.transactionSync(()=>sharedPaymentView(c.sql,bookingId,clock(),{owner:true,force:true,alternateEnabled:alternateApprovalEnabled(env),alternateDestinations:alternatePaymentDestinations(env)??{}}));
   if(!payment)throw Error('Booking unavailable');
   const active=c.sql.exec("SELECT attempt_id,state,checkout FROM shared_square_checkouts WHERE booking_id=? AND state IN ('prepared','submitted','created','closing','late') LIMIT 1",bookingId).toArray()[0];
   const refund=c.sql.exec("SELECT payment_id,amount_cents,state FROM shared_refund_attempts WHERE booking_id=? AND state!='APPLIED'",bookingId).toArray()[0];
@@ -62,6 +64,8 @@ export async function runProductionSharedPayment({env,coordinator:c,actor,b,cloc
  await c.scheduleNotices();await c.scheduleProjection();
  const input={...b,commandId:'shared-owner:'+b.commandId,actor};
  if(b.action==='reservation_terms')c.configureStandardReservation(input,clock());
+ else if(b.action==='alternate_approve')c.approveAlternatePayment(input,clock());
+ else if(b.action==='alternate_no_transfer')c.reconcileAlternateNoTransfer(input,clock());
  else if(b.action==='manual'){
   if(b.purpose==='reservation')c.recordSharedReservation(input,clock());
   else if(b.purpose==='balance')c.recordAcknowledgedSharedBalance(input,clock());
@@ -94,6 +98,7 @@ export async function runOwnedSharedCheckout({env,coordinator:c,actor,bookingId,
  const context=c.readOwnedContext(bookingId,actor);
  if(!context||(kind==='standard')!==(context.booking.kind==='standard'))return {status:'unavailable'};
  const payment=c.readSharedRiderPayment(bookingId,actor,clock());if(!payment)return null;
+ if(payment.alternatePayment)return {status:'review_required'};
  try{
   const active=c.sql.exec("SELECT attempt_id,purpose,state FROM shared_square_checkouts WHERE booking_id=? AND state IN ('prepared','submitted','created','closing','late') LIMIT 1",bookingId).toArray()[0];
   let attemptId=active?.attempt_id;

@@ -32,3 +32,13 @@ test('production receipt host passes only safe shared payment metadata',async()=
  const env={EXCURSION_RIDER_ENABLED:'true',RESERVATION_LOCK:{getByName:()=>({fetch:async()=>Response.json(v)})}};
  const result=await(await host(new Request(origin+'/secure-rider/payment?id=owned'),env)).json();assert.equal(result.sharedCheckoutAvailable,true);assert.equal(result.reservationPaidCents,400);assert.equal(result.reference,undefined);
 });
+
+test('secure receipt forwards only approved alternate projection, never private approval metadata',async()=>{
+ const p={state:'approved',purpose:'balance',method:'venmo',amountCents:1000,expiresMs:60000,revision:2,url:'https://venmo.com/u/TestBusiness',approvedBy:'private'};
+ const v={bookingId:'owned',revision:2,rideKind:'standard',status:'balance_due',paymentMethod:null,finalFareCents:1000,receivedCents:0,refundedCents:0,balanceDueCents:1000,reservationDueCents:0,refundDueCents:0,receiptAvailable:false,sharedCheckoutAvailable:false,alternatePayment:p};
+ const host=createSecureRiderHost({origin,sessions:{authenticate:async()=>({role:'rider',id:'alice'})}});
+ const env={EXCURSION_RIDER_ENABLED:'true',RESERVATION_LOCK:{getByName:()=>({fetch:async()=>Response.json(v)})}};
+ const req=()=>new Request(origin+'/secure-rider/payment?id=owned');
+ const a=await(await host(req(),env)).json();assert.equal(a.alternatePayment.url,p.url);assert.equal(a.alternatePayment.approvedBy,undefined);
+ p.state='review_required';const b=await(await host(req(),env)).json();assert.equal(b.alternatePayment.url,undefined);
+});
