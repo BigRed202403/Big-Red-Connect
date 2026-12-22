@@ -28,3 +28,17 @@ test('production router forwards only approved routes and never private namespac
 
 
 test('duration path reaches only rider-auth handler and remains gated',async()=>{const {run,calls}=fixture();assert.equal((await run('/secure-rider/excursions/duration')).status,200);assert.deepEqual(calls,[['auth','/secure-rider/excursions/duration']]);assert.equal((await run('/secure-rider/excursions/duration',{...ready,EXCURSION_QUO_INBOUND_ENABLED:'false'})).status,404)});
+
+test('shared gate adds active ride payment action to existing Rider Hub without altering legacy release',async()=>{
+ const {createRiderPageRelease}=await import('./production-rider-page-release.mjs');
+ const {releasePages}=await import('./production-static-page-content.mjs');
+ const ext='ADMIN_ENABLED GENERAL_REQUEST_ENABLED OWNER_REVIEW_READY OPERATIONAL_TIMING_ENABLED MANUAL_OWNER_ENABLED MANUAL_OWNER_READY SHARED_LEDGER_ENABLED SHARED_LEDGER_READY LIVE_REFUNDS_ENABLED'.split(' ').map(k=>'EXCURSION_'+k);
+ const env={...ready,EXCURSION_OWNER_EMAIL:'owner@example.test',...Object.fromEntries(ext.map(k=>[k,'true']))};
+ const host=createRiderPageRelease({origin,loadPage:async p=>new Response(releasePages[p],{headers:{'Content-Type':'text/html'}})});
+ const req=new Request(origin+'/rider/myride.html');
+ const normal=await(await host(req,{...env,EXCURSION_SHARED_LEDGER_READY:'false'})).text();
+ const active=html=>html.slice(html.indexOf('function renderActive(r){'),html.indexOf('async function cancelRide(id)'));
+ assert.doesNotMatch(active(normal),/data-payment-booking/);
+ const shared=await(await host(req,env)).text();assert.match(active(shared),/data-payment-booking/);assert.match(active(shared),/showStandardRiderPayment/);
+ assert.match(shared,/\["COMPLETED","CANCELLED"\].includes\(r.status\)/);
+});

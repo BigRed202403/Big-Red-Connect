@@ -1,3 +1,4 @@
+import {sharedLedgerEnabled} from './shared-payment-production-gate.mjs';
 // Controlled same-origin production page release. Legacy static pages are not
 // edited at runtime until ALL dependent production services are ready.
 import {productionRiderAuthReady} from './production-rider-auth.mjs';
@@ -21,7 +22,19 @@ export function createRiderPageRelease({origin,loadPage}={}){
    const html=await upstream.text(),head=/<head(?:\s[^>]*)?>/i.exec(html);
    if(!head||html.includes('__brcSecurePageRelease = true;'))throw Error('Unexpected rider page');
    const marker='<script>window.__brcSecurePageRelease = true;</script>';
-   const next=html.slice(0,head.index+head[0].length)+marker+html.slice(head.index+head[0].length);
+   let next=html.slice(0,head.index+head[0].length)+marker+html.slice(head.index+head[0].length);
+   if(u.pathname==='/rider/myride.html'&&sharedLedgerEnabled(env)){
+    const activeButton='<div class="ride-payment"><button type="button" class="btn btn-secondary" data-payment-booking="${encodeURIComponent(r.id)}">Review payment</button><div aria-live="polite"></div></div>';
+    const activeStart=next.indexOf('function renderActive(r){'),activeEnd=next.indexOf('async function cancelRide(id)',activeStart);
+    if(activeStart>=0&&activeEnd>activeStart){
+     let active=next.slice(activeStart,activeEnd);
+     active=active.replace('${estimateLineHtml(r)}','${estimateLineHtml(r)}\n      '+activeButton);
+     active=active.replace('  drawMap(r);',`  box.onclick=async e=>{const b=e.target.closest('[data-payment-booking]');if(!b||b.disabled)return;b.disabled=true;try{const {showStandardRiderPayment}=await import('/excursions/standard-rider-payment-client.mjs');await showStandardRiderPayment(b.nextElementSibling,decodeURIComponent(b.dataset.paymentBooking))}catch{b.nextElementSibling.textContent='Payment status unavailable. Please try again or text RED.'}finally{b.disabled=false}};
+  drawMap(r);`);
+     next=next.slice(0,activeStart)+active+next.slice(activeEnd);
+    }
+    next=next.replace('window.__brcSecurePageRelease === true&&r.status==="COMPLETED"?','window.__brcSecurePageRelease === true&&["COMPLETED","CANCELLED"].includes(r.status)?');
+   }
    const h=new Headers(upstream.headers);
    for(const key of ['Content-Length','Content-Encoding','ETag','Last-Modified','Age'])h.delete(key);
    h.set('Cache-Control','no-store, private');h.set('X-Content-Type-Options','nosniff');

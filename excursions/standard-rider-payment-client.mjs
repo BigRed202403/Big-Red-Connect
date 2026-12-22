@@ -16,7 +16,10 @@ export async function showStandardRiderPayment(container,bookingId,{client=creat
  const doc=container.ownerDocument,status=doc.createElement('p');status.setAttribute('role','status');status.textContent='Checking payment…';container.replaceChildren(status);
  try{
   const v=await client.receipt(bookingId);
-  if(v.receiptAvailable&&v.status==='paid'){status.textContent='Paid in full · '+money(v.receivedCents)+' · '+(v.paymentMethod==='square'?'Card':v.paymentMethod==='cash_app'?'Cash App':v.paymentMethod==='venmo'?'Venmo':v.paymentMethod==='mixed'?'Mixed methods':'Cash');return}
+  if(v.refundDueCents>0){status.textContent='Refund pending · '+money(v.refundDueCents);return}
+  if(v.status==='refunded'){status.textContent='Refunded · '+money(v.refundedCents);return}
+  if(v.status==='not_due'&&!v.sharedCheckoutAvailable){status.textContent='No payment due right now.';return}
+  if(v.receiptAvailable&&v.status==='paid'){status.textContent='Paid in full · '+money(v.receivedCents)+' · '+(v.paymentMethod==='square'?'Card':v.paymentMethod==='cash_app'?'Cash App':v.paymentMethod==='venmo'?'Venmo':v.paymentMethod==='mixed'?'Mixed methods':'Cash')+(v.tipCents>0?' · Tip '+money(v.tipCents):'');return}
   if(v.paymentMethod!=='square'&&!v.sharedCheckoutAvailable){status.textContent=v.status==='balance_due'?'Amount due: '+money(v.balanceDueCents)+' · Pay your driver.':v.status==='reservation_due'?'Reservation remaining: '+money(v.reservationDueCents)+' · Contact your driver.':v.status==='deposit_received'?'Reservation received · '+money(v.reservationPaidCents??v.receivedCents):'Payment status requires driver review.';return}
   if(!['balance_due','reservation_due','review_required'].includes(v.status)){status.textContent='Payment not available yet.';return}
   status.textContent=v.status==='balance_due'?'Amount due: '+money(v.balanceDueCents):v.status==='reservation_due'?'Reservation remaining: '+money(v.reservationDueCents):'Check or resume your existing card payment.';
