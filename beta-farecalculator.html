@@ -94,7 +94,7 @@
     <label for="payment">Payment Method</label>
     <select id="payment">
       <option value="cash">Cash / Venmo / Cash App (no fees)</option>
-      <option value="card">Card (+3.3% booking + 2.4% fuel)</option>
+      <option value="card">Card (Secure Square Checkout)</option>
     </select>
 
     <button class="btn primary" id="calcBtn" style="display:block;margin:20px auto;">💲 Calculate Fare</button>
@@ -417,7 +417,6 @@
 
     let fare=base+milesSub+fair;
     const pay=document.getElementById("payment").value;
-    if(pay==="card") fare += fare*0.033 + fare*0.024;
 
     const total=parseFloat(fare.toFixed(2));
     log("fare breakdown → base:$"+base.toFixed(2)+" miles:$"+milesSub.toFixed(2)+" fairness:$"+fair.toFixed(2)+" pay:"+pay+" total:$"+total.toFixed(2));
@@ -456,7 +455,7 @@
       '<p><strong>Base:</strong> $'+base.toFixed(2)+'</p>' +
       '<p><strong>Mileage:</strong> $'+milesSub.toFixed(2)+'</p>' +
       fairnessHtml +
-      '<p><strong>Payment:</strong> '+(pay==="card" ? "Card (incl. fees)" : "Cash / Venmo / Cash App")+'</p>' +
+      '<p><strong>Payment:</strong> '+(pay==="card" ? "Card" : "Cash / Venmo / Cash App")+'</p>' +
       '<p>📏 '+miles+' mi  ⏱️ '+Math.round(duration)+' min</p>' +
 
       '<p style="text-align:center;margin-top:15px;">' +
