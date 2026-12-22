@@ -77,10 +77,10 @@ export class BookingCoordinator extends ReservationLock {
   this.standardRiders=new StandardRiderBookingStore({storage:this.storage,commitDispatch:(c,now)=>this.commit(c,now),notice:(...args)=>this.notice(...args),requireFinancialTerms:env.EXCURSION_ENVIRONMENT==='production'&&env.EXCURSION_STANDARD_SETTLEMENT_ENABLED==='true'});
  }
  notice(...args){if(notificationsEnabled(this.env))this.notices.enqueue(...args)}
- noticeOwnedExcursion(id,revision,now){
+ noticeOwnedExcursion(id,revision,now,kind='update'){
   if(!notificationsEnabled(this.env))return;
   const owner=this.sql.exec("SELECT rider_id FROM booking_rider_owners WHERE booking_id=?",id).toArray()[0];
-  if(owner)this.notice("excursion:"+id+":"+revision,owner.rider_id,"rider_update",now);
+  if(owner)this.notice("excursion:"+id+":"+revision+(kind==="cancel"?":cancel":""),owner.rider_id,"rider_update",now);
  }
  async scheduleNotices(){
   if(!notificationsEnabled(this.env))return;
@@ -937,16 +937,20 @@ export class BookingCoordinator extends ReservationLock {
   return this.executeForRider(c,actor,now);
  }
  executeOwnerExcursionReview(c,actor,{holdMinutes,bufferMinutes}={},now=Date.now()){
-  if(actor?.role!=='owner'||!nonempty(actor.id)||!nonempty(c?.id)||!nonempty(c.commandId)||!whole(c.expectedRevision)||!['approve','decline'].includes(c.action)||!whole(now)||!whole(holdMinutes)||holdMinutes<1||holdMinutes>180||!whole(bufferMinutes)||bufferMinutes>120||(c.action==='approve'&&(c.reviewed!==true||!whole(c.repositionMinutes)||c.repositionMinutes>180)))return {ok:false,error:'invalid review'};
-  const command={id:c.id,action:c.action==='approve'?'approve':'cancel',commandId:c.commandId,expectedRevision:c.expectedRevision,input:c.action==='approve'?{holdMinutes,repositionMinutes:c.repositionMinutes,bufferMinutes}:{reason:'driver'}};
+  if(actor?.role!=='owner'||!nonempty(actor.id)||!nonempty(c?.id)||!nonempty(c.commandId)||!whole(c.expectedRevision)||!['approve','decline','renew'].includes(c.action)||!whole(now)||!whole(holdMinutes)||holdMinutes<1||holdMinutes>180||!whole(bufferMinutes)||bufferMinutes>120||(c.action==='approve'&&(c.reviewed!==true||!whole(c.repositionMinutes)||c.repositionMinutes>180)))return {ok:false,error:'invalid review'};
+  const command={id:c.id,action:c.action==='renew'?'renew':c.action==='approve'?'approve':'cancel',commandId:c.commandId,expectedRevision:c.expectedRevision,input:c.action==='renew'?{holdMinutes}:c.action==='approve'?{holdMinutes,repositionMinutes:c.repositionMinutes,bufferMinutes}:{reason:'driver'}};
   return this.storage.transactionSync(()=>{
    if(this.standardRiders.isManaged(c.id))return {ok:false,error:'review unavailable'};
    const previous=this.sql.exec('SELECT * FROM booking_commands WHERE command_id=?',c.commandId).toArray()[0];
    if(previous)return this.commit(command,now);
    const row=this.sql.exec('SELECT record FROM booking_state WHERE id=?',c.id).toArray()[0],old=row?JSON.parse(row.record):null;
-   if(!old||old.kind==='standard'||old.status!=='requested'||!whole(old.termsAcknowledgedMs))return {ok:false,error:'request unavailable'};
+   if(!old||old.kind==='standard'||(c.action==='renew'?!this.renewalEligible(old,now):old.status!=='requested')||!whole(old.termsAcknowledgedMs))return {ok:false,error:'request unavailable'};
    return this.commit(command,now);
   });
+ }
+ renewalEligible(b,now){
+  if(!b||b.kind==='standard'||!['awaiting_payment','expired'].includes(b.status)||b.driverApproved!==true||!whole(b.holdExpiresMs)||now<b.holdExpiresMs||now>=b.pickupMs||b.paidCents!==0||!b.window||!whole(b.window.startMs)||!whole(b.window.endMs)||b.window.startMs<now||readAlternatePaymentApproval(this.sql,b.id))return false;
+  try{const h=readCoordinatorPaymentHistory(this.sql,b.id,now);return !!h?.tracked&&!h.reviewRequired&&h.summary.grossCollectedCents===0&&h.unappliedSquareCents===0&&h.refunds.length===0&&h.lateRefunds.length===0}catch{return false}
  }
  // Cancellation uses the authenticated actor and canonical clock; no client refund amount.
  executeExcursionCancellation(c,actor,now=Date.now()){
@@ -961,8 +965,8 @@ export class BookingCoordinator extends ReservationLock {
  }
  readOperationalBoard(actor,now=Date.now()){
   if(actor?.role!=='owner'||!nonempty(actor.id)||!whole(now))return null;
-  const rows=this.sql.exec("SELECT revision,record FROM booking_state WHERE COALESCE(json_extract(record,'$.kind'),'excursion')<>'standard' AND json_extract(record,'$.status') IN ('requested','awaiting_payment','confirmed','active','awaiting_balance') ORDER BY json_extract(record,'$.pickupMs'),id LIMIT 50").toArray();
-  return {serverNowMs:now,bookings:rows.map(row=>excursionView(JSON.parse(row.record),row.revision,now)),...(notificationsEnabled(this.env)?{notificationSummary:this.notices.summary(now)}:{})};
+  const rows=this.sql.exec("SELECT revision,record FROM booking_state WHERE COALESCE(json_extract(record,'$.kind'),'excursion')<>'standard' AND json_extract(record,'$.status') IN ('requested','awaiting_payment','confirmed','active','awaiting_balance','expired') AND (json_extract(record,'$.status')<>'expired' OR json_extract(record,'$.pickupMs')>?) ORDER BY json_extract(record,'$.pickupMs'),id LIMIT 50",now).toArray();
+  return {serverNowMs:now,bookings:rows.map(row=>{const b=JSON.parse(row.record);return {...excursionView(b,row.revision,now),...(this.renewalEligible(b,now)?{renewalAvailable:true}:{})}}),...(notificationsEnabled(this.env)?{notificationSummary:this.notices.summary(now),cancellationNotices:this.notices.recentCancellations(now)}:{})};
  }
  readOwnedExcursions(actor,now=Date.now()){
   if(actor?.role!=='rider'||!nonempty(actor.id)||!whole(now))return null;
@@ -976,7 +980,7 @@ export class BookingCoordinator extends ReservationLock {
   return this.storage.transactionSync(()=>this.commit({id:c.id,action:'operational_'+c.action,commandId:c.commandId,expectedRevision:c.expectedRevision,input:{operatorId:actor.id}},now));
  }
  execute(c,now){
-  if(!c||String(c.action).startsWith('operational_')||!nonempty(c.id)||!nonempty(c.commandId)||!Number.isSafeInteger(c.expectedRevision)||c.expectedRevision<0)return {ok:false,error:'invalid command'};
+  if(!c||c.action==='renew'||String(c.action).startsWith('operational_')||!nonempty(c.id)||!nonempty(c.commandId)||!Number.isSafeInteger(c.expectedRevision)||c.expectedRevision<0)return {ok:false,error:'invalid command'};
   return this.storage.transactionSync(()=>{
    if(this.standardRiders.isManaged(c.id))return {ok:false,error:'dedicated standard booking transition required'};
    if(c.action==='confirm'&&(c.input?.payment?.hostedCheckoutVerified===true||this.hostedCheckout.get(c.id)||this.paymentAttempts.get(c.id)||this.paymentIntents.get(c.id,'reservation')))return {ok:false,error:'dedicated financial operation required'};
@@ -1037,6 +1041,12 @@ export class BookingCoordinator extends ReservationLock {
     if(c.action==='approve'){
      next=lifecycle.approve(old,{...input,nowMs:now,dispatchClear:true});
      lock={action:'hold',id:c.id,startMs:next.window.startMs,endMs:next.window.endMs,expiresMs:next.holdExpiresMs,bufferMs:input.bufferMinutes*60000};
+    }else if(c.action==='renew'){
+     if(!this.renewalEligible(old,now)||!whole(input.holdMinutes)||input.holdMinutes<1||input.holdMinutes>180)return fail('renewal requires review');
+     const bufferMs=old.window.endMs-old.pickupMs-old.durationMinutes*60000;
+     if(!whole(bufferMs))return fail('invalid existing window');
+     next={...old,status:'awaiting_payment',holdExpiresMs:Math.min(old.pickupMs,now+input.holdMinutes*60000)};
+     lock={action:'hold',id:c.id,startMs:old.window.startMs,endMs:old.window.endMs,expiresMs:next.holdExpiresMs,bufferMs};
     }else if(c.action==='confirm'){
      if(old.sharedPaymentVersion||this.sql.exec('SELECT attempt_id FROM shared_square_checkouts WHERE booking_id=? LIMIT 1',c.id).toArray().length)return fail('shared reservation requires reconciliation');
      next=lifecycle.confirm(old,{nowMs:now,dispatchClear:true,payment:input.payment});
@@ -1093,8 +1103,8 @@ export class BookingCoordinator extends ReservationLock {
   const revision=c.expectedRevision+1, record=JSON.stringify(next);
   sql.exec('INSERT INTO booking_state VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record',c.id,revision,record);
   sql.exec('INSERT INTO booking_projection VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record',c.id,revision,record);
-  if(old&&next.kind!=='standard'&&['approve','confirm','operational_arrive','operational_start','operational_finish','settle','cancel','expire','operational_no_show'].includes(c.action)){
-   this.noticeOwnedExcursion(c.id,revision,now);
+  if(old&&next.kind!=='standard'&&['approve','renew','confirm','operational_arrive','operational_start','operational_finish','settle','cancel','expire','operational_no_show'].includes(c.action)){
+   this.noticeOwnedExcursion(c.id,revision,now,c.action==='cancel'?'cancel':'update');
    if(c.action==='cancel'&&input.reason==='rider')this.notice('excursion:'+c.id+':rider-cancel','admin_driver_live','driver_cancel',now);
   }
   if(c.action==='cancel'){

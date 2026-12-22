@@ -10,3 +10,11 @@ test('reservation balance shows current due separately from estimate and hides c
  assert.ok(reference.hidden);assert.ok(reference.children[0].disabled);method.value='venmo';method.events.change();assert.equal(reference.hidden,false);assert.equal(reference.children[0].disabled,false);method.value='cash';method.events.change();assert.equal(reference.hidden,true);
  assert.ok(!driverPaymentSummary({...payment,estimatedAfterReservationCents:null}).some(([label])=>label.startsWith('Estimated')));
 });
+
+test('Square verification shows explicit pending status without implying payment receipt',async()=>{
+ const payment={bookingId:'booking',revision:1,rideKind:'excursion',rideStatus:'awaiting_payment',status:'reservation_due',receivedCents:0,reservationDueCents:6000,balanceDueCents:0,tipCents:0,refundDueCents:0,reviewRequired:false};
+ const doc={body:new El('body'),createElement:t=>new El(t)},calls=[];
+ await openSharedDriverPayment('booking',{doc,fetcher:async(url,opt)=>{const b=JSON.parse(opt.body);calls.push(b);return Response.json({payment,checkout:{attemptId:'a',state:'created'},...(b.action==='square_inspect'?{verificationResult:'unpaid_or_pending'}:{})})}});
+ await all(doc.body).find(e=>e.textContent==='Verify Square payment').events.click();
+ assert.equal(calls.at(-1).action,'square_inspect');assert.ok(all(doc.body).some(e=>/No completed Square payment verified yet/.test(e.textContent)));
+});

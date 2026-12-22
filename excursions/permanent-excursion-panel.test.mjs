@@ -127,3 +127,16 @@ test('rider sees correct reservation and estimate, alternate contact options, an
  const pay=button(c,'Pay $60.00 reservation');assert.ok(pay);assert.equal(calls.length,1);for(const method of ['Cash App','Venmo','Cash']){const link=all(c).find(e=>e.textContent==='Arrange '+method);assert.match(link.href,/^sms:\+14053784024/)}
  await pay.fire('click');assert.equal(pay.hidden,true);const link=all(c).find(e=>e.textContent==='Continue to secure Square checkout');assert.equal(link.hidden,false);assert.equal(link.href,'https://square.link/u/valid');assert.equal(JSON.parse(calls.at(-1)[1]).action,'open');
 });
+
+test('scenic tour submits an area without inventing a fixed event address and itemizes fare',async()=>{
+ const container=new El('div',doc),calls=[];
+ const board={serverNowMs:Date.now(),bookings:[],requestsEnabled:true,venues:[]};
+ mountRiderExcursions(container,{allowRequest:true,fetcher:async(path,opts)=>{calls.push([path,opts?.body]);return Response.json(path.endsWith('/quote')?{minimumMinutes:60,policyVersion:'v1',estimatedTotalCents:16000,pickupFeeCents:1000,reservationCents:6000,estimatedAfterReservationCents:10000}:board)}});await tick();
+ await all(container).find(e=>e.className==='brc-excursion-entry').fire('click');
+ const form=all(container).find(e=>e.tag==='form'),tour=named(form,'tourType'),area=named(form,'tourArea');
+ tour.value='neighborhood';await tour.fire('change');assert.equal(area.required,true);assert.equal(area.disabled,false);area.value='Norman neighborhoods';
+ named(form,'description').value='Lights';named(form,'pickup').value='A';named(form,'pickupMs').value=new Date(Date.now()+86400000).toISOString();
+ named(form,'durationMinutes').value='150';await button(form,'Calculate estimate').fire('click');
+ const d=JSON.parse(calls.at(-1)[1]).draft;assert.equal(d.itinerary.type,'neighborhood');assert.equal(d.itinerary.description,'Lights · Tour area: Norman neighborhoods');assert.equal(d.itinerary.dropoff,'A');
+ assert.ok(all(form).some(e=>e.textContent==='Hourly fare'));assert.ok(all(form).some(e=>e.textContent==='$150.00'));assert.ok(all(form).some(e=>e.textContent==='$10.00'));
+});

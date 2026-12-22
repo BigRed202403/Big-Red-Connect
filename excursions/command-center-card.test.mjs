@@ -42,3 +42,12 @@ test('operational driver card exposes arrival, scheduled start and elapsed no-sh
  assert.deepEqual(excursionCardModel(early,now+15*m,options).actions,['cancel','start','no_show']);
  assert.deepEqual(excursionCardModel(confirmed,now).actions,['start','cancel']);
 });
+
+test('expired unpaid hold displays no collection action or amount due and remains cancellable',()=>{
+ const node=tag=>({tag,children:[],append(...nodes){this.children.push(...nodes)},addEventListener(){}});
+ const container={ownerDocument:{createElement:node},replaceChildren(...nodes){this.children=nodes}};
+ const model=renderExcursionCard(container,{...view,status:'awaiting_payment',paidCents:0,holdExpiresMs:now},{nowMs:now,compact:true,enabledActions:['cancel']});
+ assert.equal(model.status,'expired');assert.deepEqual(model.actions,['cancel']);
+ const fields=container.children[0].children.find(x=>x.tag==='dl').children;
+ assert.equal(fields.find(x=>x.children[0].textContent==='Deposit due now').children[1].textContent,'$0.00');
+});
