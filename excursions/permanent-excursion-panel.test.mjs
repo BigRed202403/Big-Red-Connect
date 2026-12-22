@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mountRiderExcursions,mountDriverExcursions,attachExcursionAddressAutocomplete} from './permanent-excursion-panel.mjs';
 class El{
- constructor(tag,doc){this.tag=tag;this.ownerDocument=doc;this.children=[];this.events={};this.attrs={};this.value='';this.textContent='';this.classList={add:()=>{}}}
+ constructor(tag,doc){this.tag=tag;this.ownerDocument=doc;this.children=[];this.dataset={};this.tagName=tag.toUpperCase();this.events={};this.attrs={};this.value='';this.textContent='';this.classList={add:()=>{}}}
  append(...children){this.children.push(...children)}
+ prepend(...children){this.children.unshift(...children)}
+ querySelectorAll(selector){return all(this).slice(1).filter(e=>selector==='details'?e.tag==='details':selector==='[data-excursion-id]'?!!e.dataset?.excursionId:false)}
+ contains(e){return all(this).includes(e)}
  replaceChildren(...children){this.children=children}
  get childElementCount(){return this.children.length}
  get options(){return this.children}
@@ -13,7 +16,7 @@ class El{
  checkValidity(){return true}
  reportValidity(){return true}
 }
-const doc={createElement:t=>new El(t,doc),createTextNode:t=>({textContent:t,children:[]})};
+const doc={getElementById:()=>null,createElement:t=>new El(t,doc),createTextNode:t=>({textContent:t,children:[]})};
 const all=e=>[e,...(e.children??[]).flatMap(all)];
 const named=(e,name)=>all(e).find(x=>x.name===name);
 const button=(e,name)=>all(e).find(x=>x.tag==='button'&&x.textContent===name);

@@ -28,3 +28,5 @@ test('shared ledger marker and existing review action are gated separately from 
  const old=await(await host(req,{...gates,EXCURSION_SHARED_LEDGER_READY:'false'})).text();assert.doesNotMatch(old,/__brcSharedPaymentRelease/);assert.doesNotMatch(old,/createFinanceLoader/);assert.match(old,/b.status==="COMPLETED"/);
  const live=await(await host(req,gates)).text();assert.match(live,/__brcSharedPaymentRelease = true/);assert.match(live,/createFinanceLoader/);assert.match(live,/\["ACCEPTED".*\].includes\(b.status\)/);
 });
+
+test('authenticated deep links strip query strings without loading a page',async()=>{const host=createDriverPageRelease({origin,authenticate:async()=>({role:'owner',id:'owner'}),loadPage:()=>assert.fail()});const r=await host(new Request(origin+'/secure-admin/command-center?utm_source=chatgpt.com'),env);assert.equal(r.status,303);assert.equal(r.headers.get('Location'),'/secure-admin/command-center');assert.equal((await host(new Request(origin+'/secure-admin/command-center-other?utm_source=x'),env)).status,404)});

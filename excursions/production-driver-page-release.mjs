@@ -12,13 +12,24 @@ export function createDriverPageRelease({origin,loadPage,authenticate}={}){
  if(!origin?.startsWith('https://')||new URL(origin).origin!==origin||typeof loadPage!=='function'||typeof authenticate!=='function')throw Error('Trusted driver page required');
  return async(req,env)=>{
   const u=new URL(req.url);
-  if(!productionDriverPageReady(env)||u.origin!==origin||!pages.has(u.pathname)||u.search||req.method!=='GET')return hidden();
+  if(!productionDriverPageReady(env)||u.origin!==origin||!pages.has(u.pathname)||req.method!=='GET')return hidden();
   try{
    const actor=await authenticate(req,env);if(actor?.role!=='owner'||!actor.id)return hidden();
+   if(u.search)return new Response(null,{status:303,headers:{Location:u.pathname,'Cache-Control':'no-store, private'}});
    const res=await loadPage(pages.get(u.pathname));if(!res?.ok||!res.headers.get('Content-Type')?.includes('text/html'))throw Error();
    const html=await res.text(),head=/<head(?:\s[^>]*)?>/i.exec(html);
    if(!head||!html.includes('window.__brcSecureDriverRelease===true')||html.includes('window.__brcSecureDriverRelease = true;'))throw Error('Verified Command Center source required');
    const marker='<script>window.__brcSecureDriverRelease = true;</script>';let next=html.slice(0,head.index+head[0].length)+marker+html.slice(head.index+head[0].length);
+   // Dispatch integration is presentation-only; standard and excursion commands remain isolated.
+   if(u.pathname==='/secure-admin/command-center'){
+    next=next.replace('<article class="ride-card ${b.status', '<article data-brc-start="${Date.parse(b.scheduledFor||b.createdAt)||0}" class="ride-card ${b.status');
+    next=next.replace("renderDispatch();renderRideGlance()", "renderDispatch();window.__brcPlaceExcursions?.();renderRideGlance()");
+    next=next.replace("renderDispatch();\n", "renderDispatch();window.__brcPlaceExcursions?.();\n");
+   }else{
+    next=next.replace('<div class="card" data-id="${id}" data-action="cardTap">','<div class="card" data-brc-start="${Date.parse(b.scheduledFor||b.createdAt)||0}" data-id="${id}" data-action="cardTap">');
+    next=next.replace('  rescheduleGpsForRideStatus();\n}\nasync function fetchBookings','  window.__brcPlaceExcursions?.();\n  rescheduleGpsForRideStatus();\n}\nasync function fetchBookings');
+    next=next.replace('<h3>Standard rides</h3>','');
+   }
    if(sharedLedgerOwnerAuthorized(env,actor)){
     next=next.replace(marker,marker+'<script>window.__brcSharedPaymentRelease = true;</script>');
     next=next.replace('secureDriverRelease&&b.status==="COMPLETED"?`<button type="button" class="chip" data-action="reviewPayment"','secureDriverRelease&&["ACCEPTED","ENROUTE","ARRIVED","PICKED_UP","COMPLETED","CANCELLED"].includes(b.status)?`<button type="button" class="chip" data-action="reviewPayment"');
