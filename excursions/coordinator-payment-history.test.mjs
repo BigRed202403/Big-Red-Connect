@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {BookingCoordinator} from './booking-coordinator.mjs';
+import {sharedPaymentView} from './shared-payment-view.mjs';
 import {reconcilePaymentHistory} from './shared-payment-reconciliation.mjs';
 const owner={role:'owner',id:'owner-a'},m=60000,pickup=1000*m,now=pickup-120*m;
 function fixture(t,env={EXCURSION_ENVIRONMENT:'staging',EXCURSION_SHARED_LEDGER_ENABLED:'true'}){
@@ -101,4 +102,12 @@ test('legacy standard settlement requires its authoritative raw reference claim'
  f.c.recordStandardTender({bookingId:'standard',reference:'legacy-cash',method:'cash',amountCents:3500,confirmedBy:owner.id,expectedRevision:3},pickup+25*m);
  const h=f.history('standard');assert.equal(h.summary.farePaidCents,3500);assert.equal(h.collectibleCents,0);assert.equal(h.legacyReceipts.length,1);
  f.db.exec('DELETE FROM payment_references');assert.throws(()=>f.history('standard'),/reference claim/);
+});
+
+test('owner pre-trip estimated fare after reservation is separate from collection limits',t=>{
+ const f=fixture(t),id='planning';assert.equal(f.command(id,'request',0,{pickupMs:pickup,durationMinutes:120,passengers:1,itinerary:{type:'destination',pickup:'A',dropoff:'B',description:'Tour'}}).ok,true);
+ assert.equal(f.command(id,'approve',1,{repositionMinutes:0,bufferMinutes:0}).ok,true);
+ const ownerView=sharedPaymentView(f.c.sql,id,now,{owner:true,force:true});assert.equal(ownerView.estimatedAfterReservationCents,6000);assert.equal(ownerView.reservationDueCents,6000);assert.equal(ownerView.balanceDueCents,0);assert.equal(ownerView.collectibleCents,6000);
+ const riderView=sharedPaymentView(f.c.sql,id,now,{force:true});assert.equal(Object.hasOwn(riderView,'estimatedAfterReservationCents'),false);
+ f.excursion('finished');const final=sharedPaymentView(f.c.sql,'finished',pickup+121*m,{owner:true,force:true});assert.equal(final.estimatedAfterReservationCents,null);assert.equal(final.balanceDueCents,6000);
 });

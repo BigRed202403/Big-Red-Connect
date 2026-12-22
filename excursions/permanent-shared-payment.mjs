@@ -1,6 +1,26 @@
 import {safeHostedCheckoutLink} from './square-hosted-checkout.mjs';
 const money=c=>Number.isSafeInteger(c)?'$'+(c/100).toFixed(2):'—';
 const cents=s=>/^\d+(?:\.\d{1,2})?$/.test(s??'')?Math.round(Number(s)*100):null;
+// Pre-trip estimate is informational, never used as an amount to collect.
+export function driverPaymentSummary(v){
+ const rows=[['Received',v.receivedCents],['Reservation due now',v.reservationDueCents],['Ride balance due now',v.balanceDueCents]];
+ if(Number.isSafeInteger(v.estimatedAfterReservationCents)&&v.estimatedAfterReservationCents>=0)rows.push(['Estimated remaining fare after reservation',v.estimatedAfterReservationCents]);
+ return [...rows,['Tips',v.tipCents],['Refund due',v.refundDueCents]];
+}
+const dialogStyles=`
+.brc-payment-dialog{box-sizing:border-box;width:min(calc(100vw - 24px),560px);max-width:100%;max-height:85vh;max-height:85dvh;margin:auto;overflow:auto;padding:clamp(12px,3vw,22px);background:#181818;color:#fff;border:1px solid #555;border-radius:12px}
+.brc-payment-dialog::backdrop{background:rgba(0,0,0,.65)}
+.brc-payment-dialog h2,.brc-payment-dialog p{margin:0;line-height:1.4;overflow-wrap:anywhere}
+.brc-payment-dialog h2{margin-bottom:10px}.brc-payment-dialog .brc-payment-status{margin-bottom:12px;color:#ddd}
+.brc-payment-dialog .brc-payment-content{display:grid;gap:10px;min-width:0}
+.brc-payment-dialog .brc-payment-summary{display:grid;gap:6px;padding:12px;background:#101010;border-radius:8px}
+.brc-payment-dialog .brc-payment-summary p{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+.brc-payment-dialog .brc-payment-summary strong{text-align:right;white-space:nowrap}
+.brc-payment-dialog label{display:grid;gap:6px;min-width:0}
+.brc-payment-dialog input,.brc-payment-dialog select,.brc-payment-dialog button,.brc-payment-dialog a{box-sizing:border-box;width:100%;min-width:0;min-height:44px;font:inherit;white-space:normal;padding:10px 12px;border:1px solid #666;border-radius:8px;background:#202020;color:#fff}
+.brc-payment-dialog a{display:block;text-align:center}.brc-payment-dialog button{cursor:pointer;font-weight:650}.brc-payment-dialog button:disabled{opacity:.5;cursor:default}
+.brc-payment-dialog [hidden]{display:none!important}.brc-payment-dialog .brc-payment-close{margin-top:14px}
+`;
 // Existing review actions open this single owner-only payment panel, not a new page.
 export async function openSharedDriverPayment(bookingId,{doc=document,fetcher=fetch,notify=globalThis.alert,onLegacyRecovery}={}){
  const call=async b=>{
@@ -9,16 +29,18 @@ export async function openSharedDriverPayment(bookingId,{doc=document,fetcher=fe
  };
  const el=(tag,t)=>{const n=doc.createElement(tag);if(t!==undefined)n.textContent=t;return n};
  const dialog=el('dialog'),content=el('div'),heading=el('h2','Review payment'),close=el('button','Close'),status=el('p');
- dialog.style.cssText='background:#181818;color:#fff;border:1px solid #777;border-radius:8px;width:min(90vw,420px);max-height:85vh;overflow:auto;padding:16px';
- close.type='button';close.addEventListener('click',()=>dialog.close());dialog.append(heading,status,content,close);doc.body.append(dialog);dialog.addEventListener('close',()=>dialog.remove(),{once:true});dialog.showModal();
+ dialog.className='brc-payment-dialog';content.className='brc-payment-content';status.className='brc-payment-status';close.className='brc-payment-close';const style=el('style',dialogStyles);
+ close.type='button';close.addEventListener('click',()=>dialog.close());dialog.append(style,heading,status,content,close);doc.body.append(dialog);dialog.addEventListener('close',()=>dialog.remove(),{once:true});dialog.showModal();
  let busy=false,pending=null;
  function button(label,fn){const b=el('button',label);b.type='button';b.className='btn';b.addEventListener('click',fn);return b}
- function field(label,node){const l=el('label',label+' ');l.style.display='block';l.append(node);return l}
+ function field(label,node){const l=el('label',label);l.append(node);return l}
+ function transferField(method,reference){const l=field('Transfer reference',reference);const sync=()=>{l.hidden=method.value==='cash';reference.disabled=l.hidden};method.addEventListener('change',sync);sync();return l}
  function draw(data){
   const v=data?.payment,a=data?.checkout;if(v?.bookingId!==bookingId||!Number.isSafeInteger(v.revision))throw Error();
   if(data.legacyRecoveryRequired&&typeof onLegacyRecovery==='function'){dialog.close();Promise.resolve(onLegacyRecovery()).catch(()=>notify?.('Existing payment requires review.'));return}
   content.replaceChildren();
-  for(const [label,n] of [['Received',v.receivedCents],['Reservation remaining',v.reservationDueCents],['Balance remaining',v.balanceDueCents],['Tips',v.tipCents],['Refund due',v.refundDueCents]])content.append(el('p',label+': '+money(n)));
+  const summary=el('div');summary.className='brc-payment-summary';
+  for(const [label,n] of driverPaymentSummary(v)){const row=el('p');row.append(el('span',label),el('strong',money(n)));summary.append(row)}content.append(summary);
   status.textContent=v.reviewRequired?'Payment requires review. Do not collect twice.':'Payment status: '+v.status.replaceAll('_',' ');
   const execute=async cmd=>{
    if(busy)return;busy=true;pending=cmd;for(const b of content.querySelectorAll('button'))b.disabled=true;close.disabled=true;
@@ -43,7 +65,7 @@ export async function openSharedDriverPayment(bookingId,{doc=document,fetcher=fe
     const tip=el('input');tip.type='number';tip.min='.01';tip.step='.01';
     const method=el('select');for(const [key,label] of [['cash','Cash'],['venmo','Venmo'],['cash_app','Cash App']]){const o=el('option',label);o.value=key;method.append(o)}
     const reference=el('input');reference.placeholder='Transfer reference (digital tips)';
-    content.append(field('Tip received ($)',tip),method,reference,button('Record received tip',()=>{const amountCents=cents(tip.value),ref=method.value==='cash'?'cash-'+crypto.randomUUID():reference.value.trim();if(amountCents>0&&ref&&globalThis.confirm('Confirm this tip was actually received?'))execute({action:'manual',...cmd(),purpose:'tip',method:method.value,reference:ref,amountCents,confirmedReceived:true,alternateApproved:false,establishedCustomer:false,goodPaymentStanding:false})}));
+    content.append(field('Tip received ($)',tip),field('Tip received via',method),transferField(method,reference),button('Record received tip',()=>{const amountCents=cents(tip.value),ref=method.value==='cash'?'cash-'+crypto.randomUUID():reference.value.trim();if(amountCents>0&&ref&&globalThis.confirm('Confirm this tip was actually received?'))execute({action:'manual',...cmd(),purpose:'tip',method:method.value,reference:ref,amountCents,confirmedReceived:true,alternateApproved:false,establishedCustomer:false,goodPaymentStanding:false})}));
    }
    const due=v.reservationDueCents||v.balanceDueCents,purpose=v.reservationDueCents?'reservation':'balance';
    if(due>0){
@@ -51,7 +73,7 @@ export async function openSharedDriverPayment(bookingId,{doc=document,fetcher=fe
     content.append(field('Amount to collect ($)',value),button('Create Square checkout',()=>{const n=cents(value.value);if(n>0&&n<=due)execute({action:'square_begin',...rev,attemptId:crypto.randomUUID(),purpose,amountCents:n})}));
     const method=el('select');for(const [key,label] of [['cash','Cash'],['venmo','Venmo'],['cash_app','Cash App']]){const o=el('option',label);o.value=key;method.append(o)}
     const reference=el('input');reference.placeholder='Transfer reference (digital payments)';
-    content.append(field('Money already received via',method),reference,button('Record received payment',()=>{
+    content.append(field('Money already received via',method),transferField(method,reference),button('Record received payment',()=>{
      const n=cents(value.value),ref=method.value==='cash'?'cash-'+crypto.randomUUID():reference.value.trim();
      if(!(n>0&&n<=due&&ref)||!globalThis.confirm('Confirm '+money(n)+' has already been received, not merely promised?'))return;
      const alternate=purpose==='reservation'&&method.value!=='cash';

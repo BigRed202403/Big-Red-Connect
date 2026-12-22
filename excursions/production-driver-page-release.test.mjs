@@ -30,3 +30,9 @@ test('shared ledger marker and existing review action are gated separately from 
 });
 
 test('authenticated deep links strip query strings without loading a page',async()=>{const host=createDriverPageRelease({origin,authenticate:async()=>({role:'owner',id:'owner'}),loadPage:()=>assert.fail()});const r=await host(new Request(origin+'/secure-admin/command-center?utm_source=chatgpt.com'),env);assert.equal(r.status,303);assert.equal(r.headers.get('Location'),'/secure-admin/command-center');assert.equal((await host(new Request(origin+'/secure-admin/command-center-other?utm_source=x'),env)).status,404)});
+
+test('real pinned owner pages render fixed push presentation classes without breaking inline scripts',async()=>{
+ const {releasePages}=await import('./production-static-page-content.mjs');const {Script}=await import('node:vm');
+ const host=createDriverPageRelease({origin,authenticate:async()=>({role:'owner',id:'owner'}),loadPage:async path=>new Response(releasePages[path],{headers:{'Content-Type':'text/html'}})});
+ for(const path of ['/secure-admin/command-center','/secure-admin/driver']){const res=await host(new Request(origin+path),env);assert.equal(res.status,200);const html=await res.text();assert.match(html,/brc-push-available/);const script=[...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)].find(m=>m[1].includes('b.pushStatus'));assert.ok(script);assert.doesNotThrow(()=>new Script(script[1]));}
+});

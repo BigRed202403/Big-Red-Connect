@@ -18,5 +18,7 @@ export function sharedPaymentView(sql,id,now,{owner=false,force=false}={}){
   const attempt=sql.exec("SELECT purpose,state FROM shared_square_checkouts WHERE booking_id=? AND state IN ('prepared','submitted','created','closing') LIMIT 1",id).toArray()[0];
   return {...base,sharedCheckoutAvailable:!!attempt||reservationDueCents>0||balanceDueCents>0};
  }
- return {...base,rideStatus:b.status,reviewRequired:h.reviewRequired,issues:h.issues,recordedReceiptsCents:s.grossCollectedCents-s.tipCents,recordedRefundsCents:s.refundedCents,recordedOutstandingCents:balanceDueCents,collectibleCents:h.collectibleCents,unappliedSquareCents:h.unappliedSquareCents,receipts:receipts.map(({reference,method,purpose,amountCents})=>({reference,method,purpose,amountCents,refundedCents:h.refunds.filter(r=>r.paymentReference===reference).reduce((n,r)=>n+r.amountCents,0)}))};
+ // Pre-trip planning amount only; leave collection limits and rider projection unchanged.
+ const estimatedAfterReservationCents=!standard&&!h.terminal&&!h.reviewRequired&&finalFareCents===null?Math.max(0,s.balanceCents-s.reservationOutstandingCents):null;
+ return {...base,estimatedAfterReservationCents,rideStatus:b.status,reviewRequired:h.reviewRequired,issues:h.issues,recordedReceiptsCents:s.grossCollectedCents-s.tipCents,recordedRefundsCents:s.refundedCents,recordedOutstandingCents:balanceDueCents,collectibleCents:h.collectibleCents,unappliedSquareCents:h.unappliedSquareCents,receipts:receipts.map(({reference,method,purpose,amountCents})=>({reference,method,purpose,amountCents,refundedCents:h.refunds.filter(r=>r.paymentReference===reference).reduce((n,r)=>n+r.amountCents,0)}))};
 }
