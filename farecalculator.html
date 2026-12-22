@@ -111,7 +111,7 @@
     <label for="payment">Payment Method</label>
     <select id="payment">
       <option value="cash">Cash / Venmo / Cash App (no fees)</option>
-      <option value="card">Card (+3.3% booking + 2.4% fuel)</option>
+      <option value="card">Card (Secure Square Checkout)</option>
     </select>
 
     <!-- Calculate CTA -->
@@ -681,9 +681,6 @@
     const pay = document.getElementById("payment").value;
     let fare = basePlusMiles + fairnessFee;
 
-    if (pay === "card") {
-      fare += fare * 0.033 + fare * 0.024;
-    }
 
     const total = fare.toFixed(2);
 
@@ -694,7 +691,7 @@
       <p><strong>Base:</strong> $${base.toFixed(2)}</p>
       <p><strong>Mileage:</strong> $${mileageSub.toFixed(2)}</p>
       ${fairnessFee > 0 ? `<p><strong>Travel Fairness Fee:</strong> $${fairnessFee.toFixed(2)}</p>` : ""}
-      <p><strong>Payment:</strong> ${pay === "card" ? "Card (incl. fees)" : "Cash / Venmo / Cash App"}</p>
+      <p><strong>Payment:</strong> ${pay === "card" ? "Card" : "Cash / Venmo / Cash App"}</p>
       <p>📏 ${miles} mi  ⏱️ ${Math.round(minutes)} min</p>
 
       <p style="text-align:center;margin-top:15px;">

@@ -8,7 +8,8 @@ test('standard reservation pricing matches tier and fairness policy',()=>{
  assert.equal(q({passengerMiles:15,pickupDistanceMiles:11}).estimateCents,2625);
  assert.equal(q({passengerMiles:20,pickupDistanceMiles:16}).estimateCents,4250);
  assert.equal(q({passengerMiles:21,pickupDistanceMiles:16}).estimateCents,2350);
- assert.equal(q({},'card').estimateCents,1057);
+ assert.equal(q({},'card').estimateCents,1000);
+ for(const r of [{passengerMiles:7},{passengerMiles:15,pickupDistanceMiles:11},{passengerMiles:21,returnMiles:99},{passengerMinutes:76}])assert.equal(q(r,'card').estimateCents,q(r,'cash').estimateCents);
 });
 test('OKC local time classifies rush, venue and holidays regardless of server timezone',()=>{
  const rate=(iso,airport=false,event=false)=>standardRate({scheduledMs:Date.parse(iso),airport,event});

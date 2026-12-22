@@ -145,7 +145,7 @@ UPDATED:
       <label for="payment">Payment Method</label>
       <select id="payment">
         <option value="cash">Cash / Venmo / Cash App (no extra fees)</option>
-        <option value="card">Card (+3.3% booking + 2.4% fuel)</option>
+        <option value="card">Card (Secure Square Checkout)</option>
       </select>
     </div>
 
@@ -753,9 +753,6 @@ UPDATED:
 
   function applyPaymentFees(amount, pay){
     let total = Number(amount) || 0;
-    if (pay === "card") {
-      total += total * 0.033 + total * 0.024;
-    }
     return total;
   }
 
@@ -1130,7 +1127,7 @@ UPDATED:
       }
       ${extendedPublicMessage}
       ${extendedTestBreakdown}
-      <p><strong>Payment:</strong> ${pay === "card" ? "Card (incl. fees)" : "Cash / Venmo / Cash App"}</p>
+      <p><strong>Payment:</strong> ${pay === "card" ? "Card" : "Cash / Venmo / Cash App"}</p>
       <p>⏱️ Approx. ${minutes} min passenger trip</p>
       <div style="text-align:center;margin-top:10px;">
         <a class="btn btn-secondary" href="${requestHref}">Continue to Request →</a>
