@@ -1,5 +1,7 @@
 # Stage 2 — protected gateway and durable cutoff candidate
 
+Historical checkpoint. The Away/Online policy below is superseded by STAGE-3.md.
+
 Read-only live Cloudflare inspection:
 - `bigred-admin-gateway` authenticates the owner and proxies status PUT to `bigred-status-updater`. The upstream response contains `ok: true, status: {status, lastUpdated, ...}`. Neither Worker has a cron schedule.
 - `quo-sms` already has the secret binding `QUO_API_KEY`, plus the existing sending configuration. No key value was fetched. Actual compatibility with the newer Quo API has not been verified.

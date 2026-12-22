@@ -24,16 +24,18 @@ function cutoff(start,mode){
 }
 function closed(){return Object.fromEntries(DAYS.map(d=>[d,null]))}
 const effective=(start,end,now)=>Number.isFinite(start)&&Number.isFinite(end)&&start<=now&&now<end&&end-start<=26*3600000;
-export function planAvailability({status,mode,shiftStartedAt,reservationOverride,now=Date.now()}={}){
+export function planAvailability({status,mode,shiftStartedAt,reservationOverride,eventAt=0,overrideAt=0,now=Date.now()}={}){
   if(!Number.isFinite(now))throw Error('Invalid reconciliation time');
   let start=ms(shiftStartedAt),end=Number.isFinite(start)?cutoff(start,mode):NaN,reason='off-duty';
-  if(status==='online'&&effective(start,end,now))reason='on-duty';
+  if(['online','away'].includes(status)&&effective(start,end,now))reason=status==='online'?'on-duty':'limited-availability';
   else {start=NaN;end=NaN;}
   // Require an explicitly approved, confirmed reservation contact window.
   // A booking alone never opens general intake.
+  // A manual Offline receipt supersedes a previously approved global routing window.
+  // A later explicit owner approval can still authorize a reservation exception.
   const o=reservationOverride;
-  if(o?.confirmed===true&&o?.ownerApproved===true&&effective(ms(o.startsAt),ms(o.endsAt),now)){
-    if(reason==='on-duty'){start=Math.min(start,o.startsAt);end=Math.max(end,o.endsAt)}
+  if(!(status==='offline'&&eventAt>0&&overrideAt<=eventAt)&&o?.confirmed===true&&o?.ownerApproved===true&&effective(ms(o.startsAt),ms(o.endsAt),now)){
+    if(reason==='on-duty'||reason==='limited-availability'){start=Math.min(start,o.startsAt);end=Math.max(end,o.endsAt)}
     else {start=o.startsAt;end=o.endsAt;}
     reason='reservation-override';
   }

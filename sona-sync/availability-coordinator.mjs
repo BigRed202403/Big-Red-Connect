@@ -17,7 +17,8 @@ export class AvailabilityCoordinator {
   async #reconcile(state){
     const now=this.now();
     const plan=planAvailability({...state,now});
-    const future=state.reservationOverride?.startsAt>now?state.reservationOverride.startsAt:Infinity;
+    const overrideSuperseded=state.status==='offline'&&state.eventAt>0&&state.overrideAt<=state.eventAt;
+    const future=!overrideSuperseded&&state.reservationOverride?.startsAt>now?state.reservationOverride.startsAt:Infinity;
     const boundary=Math.min(plan.expiresAt??Infinity,future);
     // Leave a recovery alarm in place throughout the network request.
     await this.#save(state,Math.min(now+retryMs,boundary));
@@ -33,17 +34,26 @@ export class AvailabilityCoordinator {
   recordStatus(event){return this.#serial(async()=>{
     const now=this.now(),{status,mode,eventAt}=event??{};
     if(!['online','away','offline'].includes(status)||!validTime(eventAt)||eventAt>now+5000)throw Error('invalid trusted status receipt');
-    if(status==='online'&&!['driving','non-driving'].includes(mode))throw Error('explicit online mode required');
+    if(mode!=null&&(status==='offline'||!['driving','non-driving'].includes(mode)))throw Error('invalid operating mode');
     const s=await this.#read();
     if(eventAt<s.eventAt)return {status:'stale'};
     if(eventAt===s.eventAt){
-      if(status!==s.status||(status==='online'&&mode!==s.mode))throw Error('conflicting status receipt');
+      if(status!==s.status||(mode!=null&&mode!==s.mode))throw Error('conflicting status receipt');
       return this.#reconcile(s);
     }
-    // Re-saving an active online state, including after cutoff, cannot extend the original shift.
-    if(status==='online'&&(s.status!=='online'||s.mode!==mode))s.shiftStartedAt=Math.min(eventAt,now);
-    else if(status!=='online')s.shiftStartedAt=null;
-    s.status=status;s.mode=status==='online'?mode:null;s.eventAt=eventAt;
+    // Manual availability is independent of the shift mode. An explicit mode
+    // change starts a new shift; ordinary Online/Away toggles never extend it.
+    if(status==='offline'){
+      s.shiftStartedAt=null;
+      s.mode=null;
+    }else if(s.status==='offline'||s.shiftStartedAt===null||!s.mode){
+      s.mode=mode??(status==='online'?'driving':'non-driving');
+      s.shiftStartedAt=Math.min(eventAt,now);
+    }else if(mode!=null&&mode!==s.mode){
+      s.mode=mode;
+      s.shiftStartedAt=Math.min(eventAt,now);
+    }
+    s.status=status;s.eventAt=eventAt;
     return this.#reconcile(s);
   })}
   // Only a trusted server-side booking/owner authorizer may call this method.
@@ -57,5 +67,5 @@ export class AvailabilityCoordinator {
     return this.#reconcile(s);
   })}
   alarm(){return this.#serial(async()=>this.#reconcile(await this.#read()))}
-  inspect(){return this.#serial(async()=>{const s=await this.#read();return {status:s.status,lastSync:s.lastSync,reason:planAvailability({...s,now:this.now()}).reason}})}
+  inspect(){return this.#serial(async()=>{const s=await this.#read();const plan=planAvailability({...s,now:this.now()});return {status:s.status,manualStatus:s.status,operatingMode:s.mode,effectiveStatus:plan.reason==='off-duty'?'offline':plan.reason==='limited-availability'?'away':plan.reason==='reservation-override'?(s.status==='away'?'away':'online'):'online',lastSync:s.lastSync,reason:plan.reason,expiresAt:plan.expiresAt}})}
 }

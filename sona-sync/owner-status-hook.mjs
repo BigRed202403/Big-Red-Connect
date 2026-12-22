@@ -5,8 +5,11 @@ export async function attachSonaStatusReceipt({request,upstream,responseHeaders,
   try{receipt=await upstream.clone().json()}catch{return null}
   const status=receipt?.status?.status,eventAt=Date.parse(receipt?.status?.lastUpdated);
   if(receipt?.ok!==true||!['online','away','offline'].includes(status)||!Number.isFinite(eventAt))return null;
+  // Optional explicit shift-mode selector from the owner-only Command Center.
+  // Ordinary status saves omit the header and preserve the active shift.
+  const mode=request.headers.get('X-BRC-Sona-Operating-Mode');
   let result;
-  try{result=await env.SONA_AVAILABILITY_RPC.recordStatus({status,mode:status==='online'?'driving':null,eventAt})}catch{result={status:'unavailable'}}
+  try{result=await env.SONA_AVAILABILITY_RPC.recordStatus({status,...(mode!==null?{mode}:{}),eventAt})}catch{result={status:'unavailable'}}
   const sync=['updated','unchanged','dry-run','retry-pending','stale','unavailable'].includes(result?.status)?result.status:'unavailable';
   responseHeaders.set('X-BRC-Sona-Sync',sync);
   // Return legacy status receipt fields unchanged; clients can display the independent synchronization result.
