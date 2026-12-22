@@ -1,7 +1,7 @@
 name: Excursion isolated unit tests
 on:
   push:
-    branches: [feature/hourly-private-excursions]
+    branches: [feature/hourly-private-excursions, release/excursion-acceptance-ci]
 permissions:
   contents: read
 jobs:
