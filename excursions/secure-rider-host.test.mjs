@@ -25,3 +25,10 @@ test('secure host reads only authenticated owned booking through actual coordina
 test('secure host rejects forged identity, expired session, disabled feature and alternate origin',async t=>{
  const f=await fixture(t);assert.equal((await f.host(f.req(null),f.env)).status,401);assert.equal((await f.host(f.req(f.a),{...f.env,EXCURSION_RIDER_ENABLED:'false'})).status,404);assert.equal((await f.host(f.req(f.a,'ride','GET','https://evil.example/secure-rider/payment?id=ride'),f.env)).status,404);assert.equal((await f.host(f.req(f.a,'ride','POST'),f.env)).status,405);f.expire();assert.equal((await f.host(f.req(f.a),f.env)).status,401);assert.equal(f.calls(),0);
 });
+
+test('production receipt host passes only safe shared payment metadata',async()=>{
+ const v={bookingId:'owned',revision:1,rideKind:'standard',status:'reservation_due',paymentMethod:'mixed',finalFareCents:null,receivedCents:400,refundedCents:0,balanceDueCents:0,reservationDueCents:600,refundDueCents:0,receiptAvailable:false,sharedCheckoutAvailable:true,reservationPaidCents:400,tipCents:0,reference:'private'};
+ const host=createSecureRiderHost({origin,sessions:{authenticate:async()=>({role:'rider',id:'alice'})}});
+ const env={EXCURSION_RIDER_ENABLED:'true',RESERVATION_LOCK:{getByName:()=>({fetch:async()=>Response.json(v)})}};
+ const result=await(await host(new Request(origin+'/secure-rider/payment?id=owned'),env)).json();assert.equal(result.sharedCheckoutAvailable,true);assert.equal(result.reservationPaidCents,400);assert.equal(result.reference,undefined);
+});

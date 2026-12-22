@@ -24,6 +24,10 @@ export function createDriverPageRelease({origin,loadPage,authenticate}={}){
     next=next.replace('secureDriverRelease&&b.status==="COMPLETED"?`<button type="button" class="chip" data-action="reviewPayment"','secureDriverRelease&&["ACCEPTED","ENROUTE","ARRIVED","PICKED_UP","COMPLETED","CANCELLED"].includes(b.status)?`<button type="button" class="chip" data-action="reviewPayment"');
     next=next.replace("secureDriverRelease&&b.status==='COMPLETED'?`<button type=\"button\" class=\"btn small\" data-ride-payment", "secureDriverRelease&&['ACCEPTED','ENROUTE','ARRIVED','PICKED_UP','COMPLETED','CANCELLED'].includes(b.status)?`<button type=\"button\" class=\"btn small\" data-ride-payment");
    }
+   if(u.pathname==='/secure-admin/driver'&&sharedLedgerOwnerAuthorized(env,actor)&&/<\/body>/i.test(next)){
+    const feature='<script type="module">import {createFinanceLoader} from "/excursions/admin-finance-host.mjs";import {mountAdminFinancePanel} from "/excursions/admin-finance-panel.mjs";const anchor=document.getElementById("debugLog");if(anchor){const details=document.createElement("details");details.className="admin-only";const heading=document.createElement("summary");heading.textContent="Financial reconciliation";const panel=document.createElement("section");details.append(heading,panel);anchor.before(details);details.addEventListener("toggle",()=>{if(details.open&&!panel.childElementCount)mountAdminFinancePanel(panel,{loadPage:createFinanceLoader()})})}</script>';
+    next=next.replace(/<\/body>/i,feature+'</body>');
+   }
    // Mount the already tested manual excursion client only on enabled, protected owner pages.
    if(manualExcursionActorAuthorized(actor,env)&&/<\/body>/i.test(next)){
     try{

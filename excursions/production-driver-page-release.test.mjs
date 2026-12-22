@@ -25,6 +25,6 @@ test('shared ledger marker and existing review action are gated separately from 
  const source='<html><head><script>const secure=window.__brcSecureDriverRelease===true;</script></head><body><script>secureDriverRelease&&b.status==="COMPLETED"?`<button type="button" class="chip" data-action="reviewPayment"`:""</script></body></html>';
  const host=createDriverPageRelease({origin,authenticate:async()=>({role:'owner',id:owner}),loadPage:async()=>new Response(source,{headers:{'Content-Type':'text/html'}})});
  const req=new Request(origin+'/secure-admin/driver');
- const old=await(await host(req,{...gates,EXCURSION_SHARED_LEDGER_READY:'false'})).text();assert.doesNotMatch(old,/__brcSharedPaymentRelease/);assert.match(old,/b.status==="COMPLETED"/);
- const live=await(await host(req,gates)).text();assert.match(live,/__brcSharedPaymentRelease = true/);assert.match(live,/\["ACCEPTED".*\].includes\(b.status\)/);
+ const old=await(await host(req,{...gates,EXCURSION_SHARED_LEDGER_READY:'false'})).text();assert.doesNotMatch(old,/__brcSharedPaymentRelease/);assert.doesNotMatch(old,/createFinanceLoader/);assert.match(old,/b.status==="COMPLETED"/);
+ const live=await(await host(req,gates)).text();assert.match(live,/__brcSharedPaymentRelease = true/);assert.match(live,/createFinanceLoader/);assert.match(live,/\["ACCEPTED".*\].includes\(b.status\)/);
 });

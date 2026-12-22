@@ -1,3 +1,5 @@
+import {readFinancialPage} from './financial-reconciliation.mjs';
+import {sharedLedgerEnabled} from './shared-payment-production-gate.mjs';
 import {SHARED_PAYMENT_PATH,createProductionSharedPaymentHost,runProductionSharedPayment,runOwnedSharedCheckout} from './production-shared-payment.mjs';
 import {runProductionMapsSmoke,PRODUCTION_MAPS_SMOKE_OBJECT} from './production-connection-check.mjs';
 import {verifyProductionAccessAssertion} from './production-access-assertion.mjs';
@@ -83,6 +85,7 @@ export class ProductionBookingCoordinator extends DurableObject{
  constructor(ctx,env){super(ctx,env);this.bindings=env;this.impl=new BookingCoordinator(ctx,env,async id=>{const p=JSON.parse(await createProductionProfileStorage(env.RIDER_PROFILE_PRIVATE).get("profile:"+id));return p?.riderId===id&&["push","both"].includes(p.notifyPref)})}
  readStandardSettlement(actor,id){if(!standardSettlementEnabled(this.bindings)||!ownerMatches(actor,this.bindings))return null;return readStandardSettlement(this.impl,actor,id)}
  async settleStandardReceived(actor,command){if(!standardSettlementEnabled(this.bindings)||!ownerMatches(actor,this.bindings))return {status:"conflict"};await this.impl.scheduleNotices();return settleStandardReceived(this.impl,actor,command)}
+ readFinancePage(actor,query){if(!paymentReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Finance unavailable');return readFinancialPage(this.impl.sql,{...query,shared:sharedLedgerEnabled(this.bindings)})}
  async runSharedPayment(actor,b){return runProductionSharedPayment({env:this.bindings,coordinator:this.impl,actor,b})}
  async runStandardHostedPayment(actor,command){if(!standardHostedEnabled(this.bindings)||!(actor?.role==='rider'||ownerMatches(actor,this.bindings)))return {status:'unavailable'};await this.impl.scheduleNotices();const shared=await runOwnedSharedCheckout({env:this.bindings,coordinator:this.impl,actor,bookingId:command?.bookingId,action:command?.action,kind:'standard'});if(shared)return shared;return runStandardHostedPayment({env:this.bindings,coordinator:this.impl,actor,bookingId:command?.bookingId,action:command?.action})}
  #check(){if(!standardReady(this.bindings))throw Error('Standard bookings unavailable')}
@@ -262,6 +265,13 @@ export default {
    if(u.pathname==='/secure-admin/migration'||(req.method==='GET'&&u.pathname==='/secure-admin/migration/'))return createProductionMigrationHost({origin,authenticate,identityReview:(actor,b)=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).precutoverIdentityReview(actor,b),runMapsSmoke:actor=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_MAPS_SMOKE_OBJECT).runMapsSmoke(actor),execute:(actor,b)=>runProductionMigration({env,actor,action:b.action,expected:b,commitBookings:(a,plan)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).importLegacyStandardSnapshot(a,plan),applyIdentityReviews:(a,profileDigest)=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).precutoverIdentityReview(a,{action:'identity_apply',profileDigest})})})(req,env);
    const loadPage=createProductionStaticPageLoader(env);
    if(['/secure-admin/command-center','/secure-admin/driver'].includes(u.pathname))return createDriverPageRelease({origin,loadPage,authenticate})(req,env);
+   if(u.pathname==='/secure-admin/finance'){
+    if(!paymentReady(env)||u.origin!==origin||req.method!=='GET'||req.headers.get('Sec-Fetch-Site')==='cross-site')return hidden();
+    const actor=await authenticate(req,env);if(!ownerMatches(actor,env))return hidden();
+    const after=u.searchParams.get('after')??'',raw=u.searchParams.get('limit')??'25';
+    if(after.length>200||!/^\d{1,3}$/.test(raw)||Number(raw)<1||Number(raw)>100||[...u.searchParams.keys()].some(k=>!['after','limit'].includes(k))||['after','limit'].some(k=>u.searchParams.getAll(k).length>1))return Response.json({error:'invalid page'},{status:400,headers:{'Cache-Control':'no-store'}});
+    return Response.json(await env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).readFinancePage(actor,{after,limit:Number(raw)}),{headers:{'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff'}});
+   }
    if(u.pathname===SHARED_PAYMENT_PATH)return createProductionSharedPaymentHost({origin,authenticate,dispatch:(actor,b)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).runSharedPayment(actor,b)})(req,env);
    if(u.pathname==='/secure-admin/excursions/manual'){
     if(!ownerManualExcursionReady(env))return hidden();
