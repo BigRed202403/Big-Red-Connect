@@ -17,9 +17,8 @@ export class AvailabilityCoordinator {
   async #reconcile(state){
     const now=this.now();
     const plan=planAvailability({...state,now});
-    const overrideSuperseded=state.status==='offline'&&state.eventAt>0&&state.overrideAt<=state.eventAt;
-    const future=!overrideSuperseded&&state.reservationOverride?.startsAt>now?state.reservationOverride.startsAt:Infinity;
-    const boundary=Math.min(plan.expiresAt??Infinity,future);
+    const future=state.status==='online'&&state.reservationOverride?.startsAt>now?state.reservationOverride.startsAt:Infinity;
+    const boundary=Math.min(plan.expiresAt??Infinity,plan.shiftExpiresAt??Infinity,future);
     // Leave a recovery alarm in place throughout the network request.
     await this.#save(state,Math.min(now+retryMs,boundary));
     let result;
@@ -29,7 +28,7 @@ export class AvailabilityCoordinator {
     await this.storage.put(KEY,state);
     if(Number.isFinite(boundary))await this.storage.setAlarm(Math.max(boundary,this.now()+1));
     else await this.storage.deleteAlarm();
-    return {status:result.status,reason:plan.reason,expiresAt:plan.expiresAt};
+    return {status:result.status,reason:plan.reason,expiresAt:plan.expiresAt,shiftExpiresAt:plan.shiftExpiresAt};
   }
   recordStatus(event){return this.#serial(async()=>{
     const now=this.now(),{status,mode,eventAt}=event??{};
@@ -46,6 +45,7 @@ export class AvailabilityCoordinator {
     if(status==='offline'){
       s.shiftStartedAt=null;
       s.mode=null;
+      s.reservationOverride=null; // clear routing permission, not the reservation itself
     }else if(s.status==='offline'||s.shiftStartedAt===null||!s.mode){
       s.mode=mode??(status==='online'?'driving':'non-driving');
       s.shiftStartedAt=Math.min(eventAt,now);
@@ -67,5 +67,5 @@ export class AvailabilityCoordinator {
     return this.#reconcile(s);
   })}
   alarm(){return this.#serial(async()=>this.#reconcile(await this.#read()))}
-  inspect(){return this.#serial(async()=>{const s=await this.#read();const plan=planAvailability({...s,now:this.now()});return {status:s.status,manualStatus:s.status,operatingMode:s.mode,effectiveStatus:plan.reason==='off-duty'?'offline':plan.reason==='limited-availability'?'away':plan.reason==='reservation-override'?(s.status==='away'?'away':'online'):'online',lastSync:s.lastSync,reason:plan.reason,expiresAt:plan.expiresAt}})}
+  inspect(){return this.#serial(async()=>{const s=await this.#read();const plan=planAvailability({...s,now:this.now()});return {status:s.status,manualStatus:s.status,operatingMode:s.mode,effectiveStatus:plan.reason==='off-duty'?'offline':plan.reason==='limited-availability'?'away':plan.reason==='reservation-override'?(s.status==='away'?'away':'online'):'online',lastSync:s.lastSync,reason:plan.reason,expiresAt:plan.expiresAt,shiftExpiresAt:plan.shiftExpiresAt,routing:plan.reason==='on-duty'||plan.reason==='reservation-override'?'on-duty':'off-duty'}})}
 }

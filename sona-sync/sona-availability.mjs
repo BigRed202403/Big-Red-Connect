@@ -27,20 +27,25 @@ const effective=(start,end,now)=>Number.isFinite(start)&&Number.isFinite(end)&&s
 export function planAvailability({status,mode,shiftStartedAt,reservationOverride,eventAt=0,overrideAt=0,now=Date.now()}={}){
   if(!Number.isFinite(now))throw Error('Invalid reconciliation time');
   let start=ms(shiftStartedAt),end=Number.isFinite(start)?cutoff(start,mode):NaN,reason='off-duty';
-  if(['online','away'].includes(status)&&effective(start,end,now))reason=status==='online'?'on-duty':'limited-availability';
-  else {start=NaN;end=NaN;}
+  const shiftActive=['online','away'].includes(status)&&effective(start,end,now);
+  const shiftExpiresAt=shiftActive?end:null;
+  if(shiftActive&&status==='online')reason='on-duty';
+  else if(shiftActive&&status==='away'){
+    // Public limited status remains active, but Quo must use off-duty intake.
+    return {reason:'limited-availability',expiresAt:null,shiftExpiresAt,businessHours:{enabled:true,timezone:TZ,schedule:closed()}};
+  }else {start=NaN;end=NaN;}
   // Require an explicitly approved, confirmed reservation contact window.
   // A booking alone never opens general intake.
-  // A manual Offline receipt supersedes a previously approved global routing window.
-  // A later explicit owner approval can still authorize a reservation exception.
+  // Only Online can open global intake, even for an approved reservation window.
+  // Away/Offline still support existing reservations through the off-duty Sona job.
   const o=reservationOverride;
-  if(!(status==='offline'&&eventAt>0&&overrideAt<=eventAt)&&o?.confirmed===true&&o?.ownerApproved===true&&effective(ms(o.startsAt),ms(o.endsAt),now)){
-    if(reason==='on-duty'||reason==='limited-availability'){start=Math.min(start,o.startsAt);end=Math.max(end,o.endsAt)}
+  if(status==='online'&&o?.confirmed===true&&o?.ownerApproved===true&&effective(ms(o.startsAt),ms(o.endsAt),now)){
+    if(reason==='on-duty'){start=Math.min(start,o.startsAt);end=Math.max(end,o.endsAt)}
     else {start=o.startsAt;end=o.endsAt;}
     reason='reservation-override';
   }
   const schedule=closed();
-  if(!effective(start,end,now))return {reason:'off-duty',expiresAt:null,businessHours:{enabled:true,timezone:TZ,schedule}};
+  if(!effective(start,end,now))return {reason:'off-duty',expiresAt:null,shiftExpiresAt,businessHours:{enabled:true,timezone:TZ,schedule}};
   const today=local(now),a=local(start),b=local(end);
   // Do not expose a past weekday or a window after the approved expiration.
   // Midnight boundary is conservatively closed for the final minute until Quo overnight semantics are live-tested.
@@ -50,8 +55,8 @@ export function planAvailability({status,mode,shiftStartedAt,reservationOverride
   }else if(b.day===today.day+86400000){
     if(first<1439)schedule[name(today.day)]={start:hhmm(first),end:'2359'};
     if(b.minute>0)schedule[name(b.day)]={start:'0000',end:hhmm(b.minute)};
-  }else return {reason:'off-duty',expiresAt:null,businessHours:{enabled:true,timezone:TZ,schedule}};
-  return {reason,expiresAt:end,businessHours:{enabled:true,timezone:TZ,schedule}};
+  }else return {reason:'off-duty',expiresAt:null,shiftExpiresAt,businessHours:{enabled:true,timezone:TZ,schedule}};
+  return {reason,expiresAt:end,shiftExpiresAt,businessHours:{enabled:true,timezone:TZ,schedule}};
 }
 const sameHours=(a,b)=>a?.enabled===b.enabled&&a?.timezone===b.timezone&&a?.schedule&&DAYS.every(d=>{
   if(!Object.hasOwn(a.schedule,d))return false;

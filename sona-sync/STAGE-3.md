@@ -1,5 +1,7 @@
 # Stage 3 — independent shift mode and manual availability
 
+Historical checkpoint: STAGE-4.md supersedes the routing mapping and global reservation-override rules below.
+
 Staging only. No production settings, Workers, Quo flow, pricing, subscriptions or booking records changed.
 
 | Manual status | Within active shift | After cutoff / no active shift |
