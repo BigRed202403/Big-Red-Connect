@@ -15,7 +15,7 @@ export function createDriverPageRelease({origin,loadPage,authenticate}={}){
   if(!productionDriverPageReady(env)||u.origin!==origin||!pages.has(u.pathname)||req.method!=='GET')return hidden();
   try{
    const actor=await authenticate(req,env);if(actor?.role!=='owner'||!actor.id)return hidden();
-   if(u.search)return new Response(null,{status:303,headers:{Location:u.pathname,'Cache-Control':'no-store, private'}});
+   if(u.search){if(u.searchParams.size!==1||u.searchParams.get('utm_source')!=='chatgpt.com')return hidden();return new Response(null,{status:303,headers:{Location:u.pathname,'Cache-Control':'no-store, private'}})}
    const res=await loadPage(pages.get(u.pathname));if(!res?.ok||!res.headers.get('Content-Type')?.includes('text/html'))throw Error();
    const html=await res.text(),head=/<head(?:\s[^>]*)?>/i.exec(html);
    if(!head||!html.includes('window.__brcSecureDriverRelease===true')||html.includes('window.__brcSecureDriverRelease = true;'))throw Error('Verified Command Center source required');
