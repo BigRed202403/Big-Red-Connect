@@ -109,5 +109,5 @@ test('owner pre-trip estimated fare after reservation is separate from collectio
  assert.equal(f.command(id,'approve',1,{repositionMinutes:0,bufferMinutes:0}).ok,true);
  const ownerView=sharedPaymentView(f.c.sql,id,now,{owner:true,force:true});assert.equal(ownerView.estimatedAfterReservationCents,6000);assert.equal(ownerView.reservationDueCents,6000);assert.equal(ownerView.balanceDueCents,0);assert.equal(ownerView.collectibleCents,6000);
  const riderView=sharedPaymentView(f.c.sql,id,now,{force:true});assert.equal(Object.hasOwn(riderView,'estimatedAfterReservationCents'),false);
- f.excursion('finished');const final=sharedPaymentView(f.c.sql,'finished',pickup+121*m,{owner:true,force:true});assert.equal(final.estimatedAfterReservationCents,null);assert.equal(final.balanceDueCents,6000);
+ const completed=fixture(t);completed.excursion('finished');const final=sharedPaymentView(completed.c.sql,'finished',pickup+121*m,{owner:true,force:true});assert.equal(final.estimatedAfterReservationCents,null);assert.equal(final.balanceDueCents,6000);
 });
