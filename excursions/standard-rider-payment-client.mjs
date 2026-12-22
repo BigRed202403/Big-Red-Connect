@@ -17,9 +17,9 @@ export async function showStandardRiderPayment(container,bookingId,{client=creat
  try{
   const v=await client.receipt(bookingId);
   if(v.receiptAvailable&&v.status==='paid'){status.textContent='Paid in full · '+money(v.receivedCents)+' · '+(v.paymentMethod==='square'?'Card':v.paymentMethod==='cash_app'?'Cash App':v.paymentMethod==='venmo'?'Venmo':v.paymentMethod==='mixed'?'Mixed methods':'Cash');return}
-  if(v.paymentMethod!=='square'){status.textContent=v.status==='balance_due'?'Amount due: '+money(v.balanceDueCents)+' · Pay your driver.':v.status==='reservation_due'?'Reservation remaining: '+money(v.reservationDueCents)+' · Contact your driver.':v.status==='deposit_received'?'Reservation received · '+money(v.reservationPaidCents??v.receivedCents):'Payment status requires driver review.';return}
-  if(!['balance_due','review_required'].includes(v.status)){status.textContent='Payment not available yet.';return}
-  status.textContent=v.status==='balance_due'?'Amount due: '+money(v.balanceDueCents):'Check or resume your existing card payment.';
+  if(v.paymentMethod!=='square'&&!v.sharedCheckoutAvailable){status.textContent=v.status==='balance_due'?'Amount due: '+money(v.balanceDueCents)+' · Pay your driver.':v.status==='reservation_due'?'Reservation remaining: '+money(v.reservationDueCents)+' · Contact your driver.':v.status==='deposit_received'?'Reservation received · '+money(v.reservationPaidCents??v.receivedCents):'Payment status requires driver review.';return}
+  if(!['balance_due','reservation_due','review_required'].includes(v.status)){status.textContent='Payment not available yet.';return}
+  status.textContent=v.status==='balance_due'?'Amount due: '+money(v.balanceDueCents):v.status==='reservation_due'?'Reservation remaining: '+money(v.reservationDueCents):'Check or resume your existing card payment.';
   const pay=doc.createElement('button'),verify=doc.createElement('button');pay.type=verify.type='button';pay.className=verify.className='btn btn-secondary';pay.textContent='Open secure Square checkout';verify.textContent='Verify payment';
   let busy=false;
   async function act(action){

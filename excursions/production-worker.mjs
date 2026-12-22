@@ -1,4 +1,4 @@
-import {SHARED_PAYMENT_PATH,createProductionSharedPaymentHost,runProductionSharedPayment} from './production-shared-payment.mjs';
+import {SHARED_PAYMENT_PATH,createProductionSharedPaymentHost,runProductionSharedPayment,runOwnedSharedCheckout} from './production-shared-payment.mjs';
 import {runProductionMapsSmoke,PRODUCTION_MAPS_SMOKE_OBJECT} from './production-connection-check.mjs';
 import {verifyProductionAccessAssertion} from './production-access-assertion.mjs';
 import {createProductionStaticPageLoader} from './production-static-page-loader.mjs';
@@ -84,7 +84,7 @@ export class ProductionBookingCoordinator extends DurableObject{
  readStandardSettlement(actor,id){if(!standardSettlementEnabled(this.bindings)||!ownerMatches(actor,this.bindings))return null;return readStandardSettlement(this.impl,actor,id)}
  async settleStandardReceived(actor,command){if(!standardSettlementEnabled(this.bindings)||!ownerMatches(actor,this.bindings))return {status:"conflict"};await this.impl.scheduleNotices();return settleStandardReceived(this.impl,actor,command)}
  async runSharedPayment(actor,b){return runProductionSharedPayment({env:this.bindings,coordinator:this.impl,actor,b})}
- async runStandardHostedPayment(actor,command){if(!standardHostedEnabled(this.bindings)||!(actor?.role==='rider'||ownerMatches(actor,this.bindings)))return {status:'unavailable'};await this.impl.scheduleNotices();return runStandardHostedPayment({env:this.bindings,coordinator:this.impl,actor,bookingId:command?.bookingId,action:command?.action})}
+ async runStandardHostedPayment(actor,command){if(!standardHostedEnabled(this.bindings)||!(actor?.role==='rider'||ownerMatches(actor,this.bindings)))return {status:'unavailable'};await this.impl.scheduleNotices();const shared=await runOwnedSharedCheckout({env:this.bindings,coordinator:this.impl,actor,bookingId:command?.bookingId,action:command?.action,kind:'standard'});if(shared)return shared;return runStandardHostedPayment({env:this.bindings,coordinator:this.impl,actor,bookingId:command?.bookingId,action:command?.action})}
  #check(){if(!standardReady(this.bindings))throw Error('Standard bookings unavailable')}
  // The clock is read within the production object, not from HTTP bodies.
  editDriverStandard(actor,command){if(!manualReady(this.bindings)||this.bindings.EXCURSION_STANDARD_FALLBACK_READY!=='true'||!ownerMatches(actor,this.bindings))throw Error('Secure edit unavailable');return this.impl.editDriverStandard(actor,command)}
@@ -116,6 +116,7 @@ export class ProductionBookingCoordinator extends DurableObject{
  async runOwnedHostedPayment(actor,command){
   if(!paymentReady(this.bindings))return {status:'unavailable'};
   await this.impl.scheduleNotices();
+  const shared=await runOwnedSharedCheckout({env:this.bindings,coordinator:this.impl,actor,bookingId:command?.bookingId,purpose:command?.purpose,action:command?.action,kind:'excursion'});if(shared)return shared;
   return runOwnedHostedPayment({env:this.bindings,coordinator:this.impl,actor,bookingId:command?.bookingId,purpose:command?.purpose,action:command?.action})
  }
  async executeExcursionCancellation(actor,command){

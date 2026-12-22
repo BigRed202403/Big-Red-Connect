@@ -1,4 +1,6 @@
-import {sharedLedgerOwnerAuthorized} from './shared-payment-production-gate.mjs';
+import {readCoordinatorPaymentHistory} from './coordinator-payment-history.mjs';
+import {safeHostedCheckoutLink} from './square-hosted-checkout.mjs';
+import {sharedLedgerEnabled,sharedLedgerOwnerAuthorized} from './shared-payment-production-gate.mjs';
 import {sharedPaymentView} from './shared-payment-view.mjs';
 export const SHARED_PAYMENT_PATH='/secure-admin/driver/shared-payment';
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,200}$/.test(v);
@@ -78,4 +80,54 @@ export async function runProductionSharedPayment({env,coordinator:c,actor,b,cloc
  }
  try{await c.flushProjection()}catch{}
  return view();
+}
+
+// Existing Rider Hub routes delegate only bookings with actual shared ledger evidence.
+export async function runOwnedSharedCheckout({env,coordinator:c,actor,bookingId,purpose,action,clock=Date.now,kind}){
+ if(env?.EXCURSION_ENVIRONMENT!=='production'||!sharedLedgerEnabled(env)||actor?.role!=='rider')return null;
+ if(!id(bookingId)||!['open','verify'].includes(action))return {status:'unavailable'};
+ const context=c.readOwnedContext(bookingId,actor);
+ if(!context||(kind==='standard')!==(context.booking.kind==='standard'))return {status:'unavailable'};
+ const payment=c.readSharedRiderPayment(bookingId,actor,clock());if(!payment)return null;
+ try{
+  const active=c.sql.exec("SELECT attempt_id,purpose,state FROM shared_square_checkouts WHERE booking_id=? AND state IN ('prepared','submitted','created','closing','late') LIMIT 1",bookingId).toArray()[0];
+  let attemptId=active?.attempt_id;
+  const selected=purpose??active?.purpose??(payment.reservationDueCents?'reservation':'balance');
+  if(!['reservation','balance'].includes(selected)||active&&active.purpose!==selected)return {status:'review_required'};
+  const success=kind!=='standard'&&selected==='reservation'?'confirmed':'paid_in_full';
+  if(!active){
+   if(action==='verify')return {status:payment.refundDueCents>0?'review_required':payment.status==='paid'||payment.status==='deposit_received'&&selected==='reservation'?success:'pending_review'};
+   const amountCents=selected==='reservation'?payment.reservationDueCents:payment.balanceDueCents;
+   if(payment.status==='review_required'||!amount(amountCents))return {status:'review_required'};
+   attemptId=crypto.randomUUID();
+   c.beginSharedSquareCheckout({bookingId,attemptId,expectedRevision:payment.revision,purpose:selected,amountCents,bookingReference:'p-'+attemptId,idempotencyKey:'p-'+attemptId,actor},clock());
+  }
+  await c.scheduleNotices();await c.scheduleProjection();
+  const transport=c.sharedSquareTransport(attemptId);
+  let row=c.sharedSquare.get(attemptId);
+  if(row.state==='prepared'&&action==='open'){
+   await c.createSharedSquareLink({attemptId,actor},clock(),transport);row=c.sharedSquare.get(attemptId);
+  }
+  if(row.state==='submitted'){
+   if(!c.reserveHostedVerification(bookingId,selected,clock()))return {status:'pending_review'};
+   await c.recoverSharedSquareLink({attemptId,actor},clock(),transport);row=c.sharedSquare.get(attemptId);
+  }
+  if(action==='open'&&row.state==='created'){
+   const h=readCoordinatorPaymentHistory(c.sql,bookingId,clock(),attemptId);
+   if(!h?.tracked||h.terminal||h.reviewRequired||!(selected==='reservation'?h.reservationOpen:h.balanceOpen)||row.intent.amountCents>h.collectibleCents||!safeHostedCheckoutLink(row.checkout.url,'production'))return {status:'review_required'};
+   return {status:'created',url:row.checkout.url};
+  }
+  if(action==='verify'&&['created','closing'].includes(row.state)){
+   if(!c.reserveHostedVerification(bookingId,selected,clock()))return {status:'pending_review'};
+   const inspect=selected==='reservation'?transport.inspectReservation:transport.inspectBalance;
+   const result=await inspect(row.intent,row.checkout);
+   if(result.status!=='paid')return {status:'pending_review'};
+   const applied=c.applyVerifiedSharedSquareReceipt({attemptId,payment:result.payment,actor},clock());
+   try{await c.flushProjection()}catch{}
+   if(!applied.applied)return {status:'review_required'};
+   const latest=c.readSharedRiderPayment(bookingId,actor,clock());
+   return {status:latest.refundDueCents>0?(kind==='standard'?'review_required':'refund_pending'):latest.status==='review_required'?'review_required':(selected==='reservation'?latest.reservationDueCents:latest.balanceDueCents)===0?success:'pending_review'};
+  }
+  return {status:'review_required'};
+ }catch{return {status:'review_required'}}
 }

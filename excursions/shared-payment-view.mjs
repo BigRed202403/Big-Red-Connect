@@ -14,6 +14,9 @@ export function sharedPaymentView(sql,id,now,{owner=false,force=false}={}){
  const reservationDueCents=h.reservationOpen&&!h.reviewRequired&&!h.terminal?Math.min(s.reservationOutstandingCents,s.balanceCents):0;
  const balanceDueCents=h.balanceOpen&&!h.reviewRequired&&!h.terminal?s.balanceCents:0;
  const base={bookingId:id,revision:h.revision,rideKind:standard?'standard':'excursion',status,paymentMethod:methods.length>1?'mixed':methods[0]??null,finalFareCents,receivedCents:s.farePaidCents,refundedCents:s.refundedCents,reservationPaidCents:s.reservationPaidCents,reservationDueCents,balanceDueCents,refundDueCents,tipCents:s.tipCents,receiptAvailable:!h.reviewRequired&&!h.terminal&&status==='paid'&&finalFareCents!==null&&s.farePaidCents===finalFareCents&&s.refundedCents===0};
- if(!owner)return base;
+ if(!owner){
+  const attempt=sql.exec("SELECT purpose,state FROM shared_square_checkouts WHERE booking_id=? AND state IN ('prepared','submitted','created','closing') LIMIT 1",id).toArray()[0];
+  return {...base,sharedCheckoutAvailable:!!attempt||reservationDueCents>0||balanceDueCents>0};
+ }
  return {...base,rideStatus:b.status,reviewRequired:h.reviewRequired,issues:h.issues,recordedReceiptsCents:s.grossCollectedCents-s.tipCents,recordedRefundsCents:s.refundedCents,recordedOutstandingCents:balanceDueCents,collectibleCents:h.collectibleCents,unappliedSquareCents:h.unappliedSquareCents,receipts:receipts.map(({reference,method,purpose,amountCents})=>({reference,method,purpose,amountCents,refundedCents:h.refunds.filter(r=>r.paymentReference===reference).reduce((n,r)=>n+r.amountCents,0)}))};
 }

@@ -23,7 +23,7 @@ export function createRiderPaymentStatusGateway({authenticate,loadContext}={}){
    if(!res.ok)throw Error('Unavailable');
    const v=await res.json();
    if(v?.bookingId!==id||!Number.isSafeInteger(v.revision)||v.revision<0||typeof v.receiptAvailable!=='boolean'||fields.some(k=>!Object.hasOwn(v,k)))throw Error('Invalid view');
-   return json(Object.fromEntries([...fields,...['tipCents','reservationPaidCents'].filter(k=>Number.isSafeInteger(v[k])&&v[k]>=0)].map(k=>[k,v[k]])),200);
+   return json(Object.fromEntries([...fields,...['tipCents','reservationPaidCents'].filter(k=>Number.isSafeInteger(v[k])&&v[k]>=0),...(typeof v.sharedCheckoutAvailable==='boolean'?['sharedCheckoutAvailable']:[])].map(k=>[k,v[k]])),200);
   }catch{return json({error:'service unavailable'},503)}
  };
 }

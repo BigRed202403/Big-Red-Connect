@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {createProductionSharedPaymentHost,SHARED_PAYMENT_PATH,validSharedPaymentCommand} from './production-shared-payment.mjs';
+import {createProductionSharedPaymentHost,SHARED_PAYMENT_PATH,validSharedPaymentCommand,runOwnedSharedCheckout} from './production-shared-payment.mjs';
 const gates='ADMIN_ENABLED SHARED_DISPATCH_READY STANDARD_BOOKINGS_READY LEGACY_BOOKINGS_FENCED TRANSACTIONAL_PROFILE_READY LEGACY_PROFILE_FENCED GENERAL_REQUEST_ENABLED OWNER_REVIEW_READY OPERATIONAL_TIMING_ENABLED LIVE_PAYMENT_ENABLED LIVE_PAYMENTS_READY STANDARD_MANUAL_READY MANUAL_OWNER_ENABLED MANUAL_OWNER_READY SHARED_LEDGER_ENABLED SHARED_LEDGER_READY LIVE_REFUNDS_ENABLED STANDARD_SETTLEMENT_ENABLED STANDARD_SETTLEMENT_READY STANDARD_HOSTED_PAYMENT_ENABLED'.split(' ').map(k=>'EXCURSION_'+k);
 const env={EXCURSION_ENVIRONMENT:'production',EXCURSION_OWNER_EMAIL:'owner@example.test',...Object.fromEntries(gates.map(k=>[k,'true']))},origin='https://example.test';
 const owner={role:'owner',id:env.EXCURSION_OWNER_EMAIL};
@@ -21,4 +21,16 @@ test('manual tender requires acknowledgment and Square attempt preserves only tr
  assert.equal(validSharedPaymentCommand({...b,confirmedReceived:false}),false);
  const square={action:'square_begin',bookingId:'b',attemptId:'a',expectedRevision:2,purpose:'reservation',amountCents:3000};
  assert.equal(validSharedPaymentCommand(square),true);assert.equal(validSharedPaymentCommand({...square,providerReference:'fake'}),false);
+});
+
+test('Rider Hub shared checkout preserves legacy routing and rejects unrelated riders before provider IO',async()=>{
+ const rider={role:'rider',id:'rider-one'},args={env,actor:rider,bookingId:'booking',kind:'standard',action:'open'};
+ const noIO=()=>assert.fail('unexpected payment IO');
+ assert.equal(await runOwnedSharedCheckout({...args,env:{...env,EXCURSION_SHARED_LEDGER_READY:'false'},coordinator:{readOwnedContext:noIO}}),null);
+ assert.deepEqual(await runOwnedSharedCheckout({...args,coordinator:{readOwnedContext:()=>null,readSharedRiderPayment:noIO}}),{status:'unavailable'});
+ assert.equal(await runOwnedSharedCheckout({...args,coordinator:{readOwnedContext:()=>({booking:{kind:'standard'}}),readSharedRiderPayment:()=>null,scheduleNotices:noIO}}),null);
+});
+test('Rider Hub verification of an already paid shared booking cannot start another checkout',async()=>{
+ const rider={role:'rider',id:'rider-one'},c={readOwnedContext:()=>({booking:{kind:'standard'}}),readSharedRiderPayment:()=>({status:'paid',balanceDueCents:0,reservationDueCents:0}),sql:{exec:()=>({toArray:()=>[]})},beginSharedSquareCheckout:()=>assert.fail('unexpected checkout')};
+ assert.deepEqual(await runOwnedSharedCheckout({env,coordinator:c,actor:rider,bookingId:'booking',kind:'standard',action:'verify'}),{status:'paid_in_full'});
 });
