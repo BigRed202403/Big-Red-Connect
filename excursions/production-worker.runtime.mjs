@@ -55,7 +55,7 @@ test('private booking push named RPC remains separate from public gateway and ch
  const check=await mf.dispatchFetch(origin+'/check');assert.deepEqual(await check.json(),{status:'verified',enabledPushSubscriptions:0},JSON.stringify(observed));assert.equal(reads,1);assert.equal(observed[0].authorization,'Key synthetic-secret');assert.match(observed[0].url,/\/users\/by\/external_id\/admin_driver_live$/);assert.equal(sends,0);
  assert.equal(await (await mf.dispatchFetch(origin+'/invalid')).json(),'review');assert.equal(sends,0);
  assert.equal(await (await mf.dispatchFetch(origin+'/send')).json(),'accepted');assert.equal(sends,1);assert.equal(observed[1].url,'https://api.onesignal.com/notifications?c=push');assert.equal(observed[1].authorization,'Key synthetic-secret');
- assert.equal(await (await mf.dispatchFetch(origin+'/rider')).json(),'available');assert.equal(reads,2);assert.equal(sends,1);assert.match(observed[2].url,/\/users\/by\/external_id\/rider-a$/);
+ assert.equal(await (await mf.dispatchFetch(origin+'/rider')).json(),'available',JSON.stringify(observed));assert.equal(reads,2);assert.equal(sends,1);assert.match(observed[2].url,/\/users\/by\/external_id\/rider-a$/);
  const gateway=await mf.getWorker('gateway');assert.equal(await (await gateway.fetch(origin+'/send')).text(),'unchanged public handler');assert.equal(sends,1);
 });
 

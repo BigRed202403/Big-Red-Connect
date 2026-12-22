@@ -30,7 +30,7 @@ export async function checkPrivateBookingPush(env,request=fetch){
 export async function checkRiderPush(env,id,request=fetch){
  if(!privateBookingPushConfigured(env)||!rider(id))return 'unknown';
  try{
-  const r=await request('https://api.onesignal.com/apps/'+env.ONESIGNAL_APP_ID_LIVE+'/users/by/external_id/'+encodeURIComponent(id),{method:'GET',headers:headers(env),signal:AbortSignal.timeout(2000),redirect:'error'});
+  const r=await request('https://api.onesignal.com/apps/'+env.ONESIGNAL_APP_ID_LIVE+'/users/by/external_id/'+encodeURIComponent(id),{method:'GET',headers:headers(env),signal:AbortSignal.timeout(2000),redirect:'manual'});
   if(!r.ok){await r.body?.cancel();return r.status===404?'unavailable':'unknown'}
   const b=await r.json();if(b?.identity?.external_id!==id||!Array.isArray(b.subscriptions))return 'unknown';
   const push=b.subscriptions.filter(s=>typeof s?.type==='string'&&/push$/i.test(s.type));
