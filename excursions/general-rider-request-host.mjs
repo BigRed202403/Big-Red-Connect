@@ -41,7 +41,7 @@ export function createGeneralRiderRequestHost({origin,sessions,resolvePricing,di
    if(b.estimatedTotalCents!==estimate.estimatedTotalCents||b.pickupFeeCents!==estimate.pickupFeeCents||b.minimumMinutes!==estimate.minimumMinutes)return json({error:'quote changed',estimate},409);
    const id=await bookingId(actor.id,b.requestId);
    const p=riderRequestPayload(b.draft,true);
-   const command={id,action:'request',commandId:id+'-request',expectedRevision:0,input:{acknowledged:true,pickupMs:p.pickupMs,durationMinutes:p.durationMinutes,passengers:p.passengers,itinerary:{...p.itinerary,...(b.draft.itinerary.venueId?{venueId:b.draft.itinerary.venueId,...(pricing.venueLabel?{venueLabel:pricing.venueLabel}:{})}:{})},highDemand:pricing.highDemand,pickupFeeCents:pricing.pickupFeeCents}};
+   const command={id,action:'request',commandId:id+'-request',expectedRevision:0,input:{acknowledged:true,pickupMs:p.pickupMs,durationMinutes:p.durationMinutes,passengers:p.passengers,itinerary:{...p.itinerary,...(b.draft.itinerary.venueId?{venueId:b.draft.itinerary.venueId,...(pricing.venueLabel?{venueLabel:pricing.venueLabel}:{})}:{})},highDemand:pricing.highDemand,pickupFeeCents:pricing.pickupFeeCents},...(Number.isSafeInteger(pricing.pickupTravelMinutes)&&pricing.pickupTravelMinutes>=0&&pricing.pickupTravelMinutes<=180?{pickupTravelMinutes:pricing.pickupTravelMinutes}:{})};
    const result=await dispatch(env,command,{id:actor.id,role:'rider'});
    if(result?.ok!==true)return json({error:'request unavailable'},409);
    return json({bookingId:id,revision:result.revision,status:'requested',estimate},200);

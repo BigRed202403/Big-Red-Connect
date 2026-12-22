@@ -3,7 +3,7 @@ const endpoint='https://routes.googleapis.com/directions/v2:computeRoutes';
 const fields={
  standard:'routes.distanceMeters,routes.duration,routes.legs.startLocation,routes.legs.endLocation',
  passenger:'routes.distanceMeters,routes.duration,routes.legs.startLocation,routes.legs.endLocation,geocodingResults',
- excursion:'routes.legs.endLocation,geocodingResults.destination'
+ excursion:'routes.duration,routes.legs.endLocation,geocodingResults.destination'
 };
 const record=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const exact=(v,keys)=>record(v)&&Object.keys(v).every(k=>keys.includes(k));

@@ -27,7 +27,7 @@ import {createGoogleStandardRouteResolver} from './google-standard-route.mjs';
 import {createStandardDriverBookingHost,createVerifiedStandardWindowResolver} from './secure-standard-driver-host.mjs';
 import {createOwnedExcursionHost,createOperationalAdminHost} from './operational-app-host.mjs';
 import {createGeneralRiderRequestHost,createExcursionDurationHost,dispatchGeneralRiderRequest} from './general-rider-request-host.mjs';
-import {createProductionExcursionPricing,createProductionExcursionDuration,reviewedExcursionVenues} from './production-excursion-pricing.mjs';
+import {createProductionExcursionPricing,createProductionExcursionDuration,reviewedExcursionVenues,resolveProductionPickup} from './production-excursion-pricing.mjs';
 import {createOwnerExcursionReviewHost} from './owner-excursion-review-host.mjs';
 import {runOwnedHostedPayment,createOwnedHostedPaymentHost} from './production-hosted-payment.mjs';
 import {createExcursionCancellationHost} from './excursion-cancellation-host.mjs';
@@ -88,12 +88,23 @@ export class ProductionBookingCoordinator extends DurableObject{
  readFinancePage(actor,query){if(!paymentReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Finance unavailable');return readFinancialPage(this.impl.sql,{...query,shared:sharedLedgerEnabled(this.bindings)})}
  async runSharedPayment(actor,b){return runProductionSharedPayment({env:this.bindings,coordinator:this.impl,actor,b})}
  async runStandardHostedPayment(actor,command){if(!standardHostedEnabled(this.bindings)||!(actor?.role==='rider'||ownerMatches(actor,this.bindings)))return {status:'unavailable'};await this.impl.scheduleNotices();const shared=await runOwnedSharedCheckout({env:this.bindings,coordinator:this.impl,actor,bookingId:command?.bookingId,action:command?.action,kind:'standard'});if(shared)return shared;return runStandardHostedPayment({env:this.bindings,coordinator:this.impl,actor,bookingId:command?.bookingId,action:command?.action})}
+ withoutPickupEstimate(command){const {pickupTravelMinutes,...canonical}=command;return canonical}
+ async savePickupEstimate(command){const n=command?.pickupTravelMinutes;if(!Number.isSafeInteger(n)||n<0||n>180)return;try{const key='pickup-travel:'+command.id;if(!await this.impl.storage.get(key))await this.impl.storage.put(key,{minutes:n})}catch{/* Advisory only; do not interrupt an accepted booking. */}}
+ async estimatePickupTravel(actor,id){
+  if(!ownerReviewReady(this.bindings)||!ownerMatches(actor,this.bindings)||typeof id!=='string'||!/^[A-Za-z0-9_-]{1,200}$/.test(id))return {minutes:null};
+  const view=this.impl.readOperationalBoard(actor)?.bookings.find(v=>v.id===id&&v.status==='requested');if(!view)return {minutes:null};
+  const key='pickup-travel:'+id;
+  // One server-side claim per booking prevents repeated paid routing calls across devices.
+  const claimed=await this.impl.storage.transaction(async txn=>{const prior=await txn.get(key);if(prior)return {prior};await txn.put(key,{pending:true});return {created:true}});
+  if(claimed.prior)return {minutes:Number.isSafeInteger(claimed.prior.minutes)?claimed.prior.minutes:null,pending:claimed.prior.pending===true};
+  try{const estimate=await resolveProductionPickup({pickupAddress:view.itinerary.pickup,actor,hq:{lat:35.31810,lng:-97.49453},routeTransport:createPrivateRouteTransport(this.bindings.PRIVATE_ROUTING),reserveBudget:({owner,calls})=>this.impl.reserveStandardRouteBudget(owner,calls)});const minutes=estimate.pickupTravelMinutes??null;await this.impl.storage.put(key,{minutes});return {minutes}}catch{await this.impl.storage.put(key,{minutes:null});return {minutes:null}}
+ }
  #check(){if(!standardReady(this.bindings))throw Error('Standard bookings unavailable')}
  // The clock is read within the production object, not from HTTP bodies.
  editDriverStandard(actor,command){if(!manualReady(this.bindings)||this.bindings.EXCURSION_STANDARD_FALLBACK_READY!=='true'||!ownerMatches(actor,this.bindings))throw Error('Secure edit unavailable');return this.impl.editDriverStandard(actor,command)}
  recoverManualExcursion(actor,bookingId){if(!ownerManualExcursionReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Manual excursion unavailable');return this.impl.recoverManualExcursion(actor,bookingId)}
  findManualExcursion(actor,bookingId,requestHash){if(!ownerManualExcursionReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Manual excursion unavailable');return this.impl.findManualExcursion(actor,bookingId,requestHash)}
- async createManualExcursion(actor,riderId,requestHash,command,consent){if(!ownerManualExcursionReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Manual excursion unavailable');await this.impl.scheduleProjection();const result=this.impl.createManualExcursion(actor,riderId,requestHash,command,consent);if(result.status==='requested'){try{await this.impl.flushProjection()}catch{}}return result}
+ async createManualExcursion(actor,riderId,requestHash,command,consent){if(!ownerManualExcursionReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Manual excursion unavailable');await this.impl.scheduleProjection();const result=this.impl.createManualExcursion(actor,riderId,requestHash,this.withoutPickupEstimate(command),consent);if(result.status==='requested'){await this.savePickupEstimate(command);try{await this.impl.flushProjection()}catch{}}return result}
  findManualStandard(actor,bookingId,draftHash){if(!manualReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Manual dispatch unavailable');return this.impl.findManualStandard(actor,bookingId,draftHash)}
  createManualStandard(actor,owner,draftHash,booking){if(!manualReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Manual dispatch unavailable');return this.impl.createManualStandard(actor,owner,draftHash,booking)}
  findStandardRequest(...args){this.#check();return this.impl.findStandardRequest(...args)}
@@ -112,7 +123,7 @@ export class ProductionBookingCoordinator extends DurableObject{
   if(!migrationEnabled(e)||e.EXCURSION_MIGRATION_EXECUTE_ENABLED!=='true'||e.EXCURSION_LEGACY_BOOKINGS_FENCED!=='true'||e.EXCURSION_LEGACY_PROFILE_FENCED!=='true'||!ownerMatches(actor,e)||plan?.sourceDigest!==e.EXCURSION_MIGRATION_BOOKING_DIGEST)throw Error('Legacy migration unavailable');
   return this.impl.importLegacyStandardSnapshot(plan)
  }
- async executeGeneralRiderRequest(command,actor){if(!generalReady(this.bindings))throw Error('Excursion request unavailable');await this.impl.scheduleNotices();return this.impl.executeGeneralRiderRequest(command,actor)}
+ async executeGeneralRiderRequest(command,actor){if(!generalReady(this.bindings))throw Error('Excursion request unavailable');await this.impl.scheduleNotices();const result=this.impl.executeGeneralRiderRequest(this.withoutPickupEstimate(command),actor);if(result.ok)await this.savePickupEstimate(command);return result}
  async executeOwnerExcursionReview(actor,command){
   if(!ownerReviewReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Owner review unavailable');
   await this.impl.scheduleNotices();return this.impl.executeOwnerExcursionReview(command,actor,{holdMinutes:intConfig(this.bindings.EXCURSION_HOLD_MINUTES),bufferMinutes:intConfig(this.bindings.EXCURSION_STANDARD_BUFFER_MINUTES)})
@@ -273,6 +284,14 @@ export default {
     return Response.json(await env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).readFinancePage(actor,{after,limit:Number(raw)}),{headers:{'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff'}});
    }
    if(u.pathname===SHARED_PAYMENT_PATH)return createProductionSharedPaymentHost({origin,authenticate,dispatch:(actor,b)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).runSharedPayment(actor,b)})(req,env);
+   if(u.pathname==='/secure-admin/excursions/pickup-travel'){
+    if(!ownerReviewReady(env)||u.origin!==origin||u.search||req.method!=='POST'||req.headers.get('Origin')!==origin||req.headers.get('Sec-Fetch-Site')==='cross-site'||!req.headers.get('Content-Type')?.startsWith('application/json'))return hidden();
+    const actor=await authenticate(req,env);if(!ownerMatches(actor,env))return hidden();
+    const raw=await req.text();if(raw.length>512)return hidden();const b=JSON.parse(raw);
+    if(!b||Object.keys(b).length!==1||typeof b.id!=='string'||!/^[A-Za-z0-9_-]{1,200}$/.test(b.id))return hidden();
+    const value=await env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).estimatePickupTravel(actor,b.id);
+    return Response.json(value,{headers:{'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff'}});
+   }
    if(u.pathname==='/secure-admin/excursions/manual'){
     if(!ownerManualExcursionReady(env))return hidden();
     const coordinator=standardBookingCoordinatorBinding(env),venues=reviewedExcursionVenues(env.EXCURSION_REVIEWED_VENUES);
@@ -302,7 +321,7 @@ export default {
     const coordinator=env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY);
     routeDriver=createStandardDriverBookingHost({origin,authenticate,coordinator,isReady:standardReady,resolveWindow:createVerifiedStandardWindowResolver({bufferMinutes:intConfig(env.EXCURSION_STANDARD_BUFFER_MINUTES)})});
    }
-   const routeOps=createOperationalAdminHost({origin,authenticateOwner:authenticate,ownerReviewAvailable:ownerReviewReady(env),cancellationAvailable:paymentReady(env),refundMaintenanceAvailable:paymentReady(env)&&env.EXCURSION_LIVE_REFUNDS_ENABLED==='true'});
+   const routeOps=createOperationalAdminHost({origin,authenticateOwner:authenticate,ownerReviewAvailable:ownerReviewReady(env),pickupTravelAvailable:ownerReviewReady(env),cancellationAvailable:paymentReady(env),refundMaintenanceAvailable:paymentReady(env)&&env.EXCURSION_LIVE_REFUNDS_ENABLED==='true'});
    const review=createOwnerExcursionReviewHost({origin,authenticate,isReady:ownerReviewReady,dispatch:(actor,command)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).executeOwnerExcursionReview(actor,command)});
    const cancellation=createExcursionCancellationHost({origin,role:'owner',authenticate,isReady:paymentReady,dispatch:(actor,command)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).executeExcursionCancellation(actor,command)});
    const refunds=createOwnerRefundHost({origin,authenticate,dispatch:actor=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).runRefundMaintenance(actor)});

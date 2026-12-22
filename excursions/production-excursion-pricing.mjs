@@ -12,6 +12,17 @@ export function reviewedExcursionVenues(raw){
  if(!Array.isArray(venues)||venues.length<1||venues.length>30||venues.some(v=>!id(v?.id)||v.id==='custom'||!str(v.label,100)||!Array.isArray(v.highDemandWindows)||v.highDemandWindows.some(w=>!windowValid(w))||(v.availabilityWindow!==undefined&&!windowValid(v.availabilityWindow)))||new Set(venues.map(v=>v.id)).size!==venues.length)throw Error('Reviewed venue configuration required');
  return venues.map(v=>({id:v.id,label:v.label,...(v.availabilityWindow?{availabilityWindow:{fromMs:v.availabilityWindow.fromMs,toMs:v.availabilityWindow.toMs}}:{}),highDemandWindows:v.highDemandWindows.map(w=>({fromMs:w.fromMs,toMs:w.toMs}))}));
 }
+export async function resolveProductionPickup({pickupAddress,actor,hq,reserveBudget,apiKey,routeTransport,request=globalThis.fetch}){
+  if(!str(pickupAddress,300)||await reserveBudget({owner:actor.id,calls:1})!==true)throw Error('Pickup route unavailable');
+  const body={origin:{location:{latLng:{latitude:hq.lat,longitude:hq.lng}}},destination:{address:pickupAddress},travelMode:'DRIVE',routingPreference:'TRAFFIC_UNAWARE',computeAlternativeRoutes:false};
+  const res=routeTransport?await routeTransport('excursion',body):await request('https://routes.googleapis.com/directions/v2:computeRoutes',{method:'POST',redirect:'error',signal:AbortSignal.timeout(12000),headers:{'Content-Type':'application/json','X-Goog-Api-Key':apiKey,'X-Goog-FieldMask':'routes.duration,routes.legs.endLocation,geocodingResults.destination'},body:JSON.stringify(body)});
+  if(!res.ok){await res.body?.cancel();throw Error('Pickup route unavailable')}
+  const data=await res.json(),geo=data?.geocodingResults?.destination,point=data?.routes?.[0]?.legs?.[0]?.endLocation?.latLng;
+  const pickup={lat:point?.latitude,lng:point?.longitude};
+  if(!geo||geo.partialMatch===true||(geo.geocoderStatus?.code??0)!==0||!str(geo.placeId,300)||!coord(pickup))throw Error('Unverified pickup address');
+  const seconds=data?.routes?.[0]?.duration;const minutes=typeof seconds==='string'&&/^\d+(?:\.\d+)?s$/.test(seconds)?Math.ceil(Number(seconds.slice(0,-1))/60):null;
+  return {verified:true,pickupDistanceMiles:haversine(hq,pickup),...(Number.isSafeInteger(minutes)&&minutes>=0&&minutes<=180?{pickupTravelMinutes:minutes}:{})};
+}
 export function createProductionExcursionPricing({venues,apiKey,routeTransport,hq,reserveBudget,request=globalThis.fetch}={}){
  if(!Array.isArray(venues)||!venues.length||(typeof routeTransport!=='function'&&!str(apiKey,4096))||!coord(hq)||typeof reserveBudget!=='function'||typeof request!=='function')throw Error('Trusted excursion pricing unavailable');
  const lookup=new Map(venues.map(v=>[v.id,v]));
@@ -19,14 +30,7 @@ export function createProductionExcursionPricing({venues,apiKey,routeTransport,h
  const quote=createExcursionPricing({highDemandWindows,resolveRoute:async({draft,actor})=>{
   const selection=draft.itinerary.venueId;
   if(selection!=='custom'&&(!lookup.has(selection)||!availableAt(lookup.get(selection),draft.pickupMs)))throw Error('Select an available reviewed excursion destination');
-  if(!str(draft.itinerary.pickup,300)||await reserveBudget({owner:actor.id,calls:1})!==true)throw Error('Pickup route unavailable');
-  const body={origin:{location:{latLng:{latitude:hq.lat,longitude:hq.lng}}},destination:{address:draft.itinerary.pickup},travelMode:'DRIVE',routingPreference:'TRAFFIC_UNAWARE',computeAlternativeRoutes:false};
-  const res=routeTransport?await routeTransport('excursion',body):await request('https://routes.googleapis.com/directions/v2:computeRoutes',{method:'POST',redirect:'error',signal:AbortSignal.timeout(12000),headers:{'Content-Type':'application/json','X-Goog-Api-Key':apiKey,'X-Goog-FieldMask':'routes.legs.endLocation,geocodingResults.destination'},body:JSON.stringify(body)});
-  if(!res.ok){await res.body?.cancel();throw Error('Pickup route unavailable')}
-  const data=await res.json(),geo=data?.geocodingResults?.destination,point=data?.routes?.[0]?.legs?.[0]?.endLocation?.latLng;
-  const pickup={lat:point?.latitude,lng:point?.longitude};
-  if(!geo||geo.partialMatch===true||(geo.geocoderStatus?.code??0)!==0||!str(geo.placeId,300)||!coord(pickup))throw Error('Unverified pickup address');
-  return {verified:true,pickupDistanceMiles:haversine(hq,pickup),venueIds:selection==='custom'?[]:[selection]};
+  return {...await resolveProductionPickup({pickupAddress:draft.itinerary.pickup,actor,hq,reserveBudget,apiKey,routeTransport,request}),venueIds:selection==='custom'?[]:[selection]};
  }});
  return async input=>{const pricing=await quote(input);const selected=input.draft.itinerary.venueId;return {...pricing,venueLabel:selected==='custom'?'Custom itinerary':lookup.get(selected).label}};
 }

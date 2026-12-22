@@ -156,7 +156,8 @@ const driverStyles=`
 
 export function mountDriverExcursions(container,{fetcher=fetch}={}){
  let running=false,disposed=false,enabled=false,interval=null;
- const openState=new Map();let cards=[];
+ const openState=new Map(),pickupEstimates=new Map(),pickupOverrides=new Map();let cards=[];
+ async function pickupEstimate(id){if(!pickupEstimates.has(id)){pickupEstimates.set(id,(async()=>{try{const r=await fetcher('/secure-admin/excursions/pickup-travel',{method:'POST',credentials:'same-origin',redirect:'error',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});if(!r.ok)return null;const v=await r.json();return Number.isSafeInteger(v.minutes)&&v.minutes>=0&&v.minutes<=180?v.minutes:null}catch{return null}})())}return pickupEstimates.get(id)}
  const doc=container.ownerDocument;container.classList.add('brc-driver-excursions');
  const admin=!!doc.getElementById('listNew'),command=!!doc.getElementById('dispatchList'),integrated=admin||command;
  const column=status=>admin?(status==='requested'?'listNew':['awaiting_payment','confirmed','active','awaiting_balance'].includes(status)?'listActive':'listDone'):'dispatchList';
@@ -164,7 +165,7 @@ export function mountDriverExcursions(container,{fetcher=fetch}={}){
  if(integrated)globalThis.__brcPlaceExcursions=place;
  async function refresh({automatic=false}={}){
   if(running||disposed)return;
-  if(automatic&&([container,...cards.map(c=>c.node)].some(root=>root.contains(doc.activeElement)||Array.from(root.querySelectorAll('form input')).some(e=>e.type==='checkbox'?e.checked:e.value!==''))))return;
+  if(automatic&&([container,...cards.map(c=>c.node)].some(root=>(root.contains(doc.activeElement)&&['INPUT','SELECT','TEXTAREA'].includes(doc.activeElement?.tagName))||Array.from(root.querySelectorAll('form input')).some(e=>e.type==='checkbox'?e.checked:e.dataset?.edited==='true'))))return;
   running=true;
   for(const card of (integrated?cards.map(c=>c.node):container.querySelectorAll('[data-excursion-id]')))openState.set(card.dataset.excursionId,Array.from(card.querySelectorAll('details')).map(d=>d.open));
   const sectionOpen=Array.from(container.children).filter(e=>e.tagName==='DETAILS').map(e=>e.open);
@@ -195,6 +196,10 @@ export function mountDriverExcursions(container,{fetcher=fetch}={}){
     if(board.ownerReviewEnabled===true&&view.status==='requested'){
      const review=doc.createElement('form');
      const label=doc.createElement('label'),minutes=doc.createElement('input');minutes.type='number';minutes.required=true;minutes.min='0';minutes.max='180';minutes.step='1';label.textContent='Estimated HQ-to-pickup travel time (minutes)';label.append(minutes);review.append(label);
+     const routeHint=doc.createElement('p');routeHint.className='brc-excursion-meta';routeHint.textContent=board.pickupTravelEnabled?'Calculating HQ travel time…':'Enter the estimated drive time to pickup.';review.append(routeHint);
+     if(pickupOverrides.has(view.id)){minutes.value=pickupOverrides.get(view.id);minutes.dataset.edited='true'}
+     minutes.addEventListener('input',()=>{minutes.dataset.edited='true';pickupOverrides.set(view.id,minutes.value);routeHint.textContent='Adjusted travel time (scheduling only).'});
+     if(board.pickupTravelEnabled)pickupEstimate(view.id).then(n=>{if(disposed||minutes.dataset.edited==='true')return;if(n!==null){minutes.value=String(n);routeHint.textContent='Estimated from HQ; adjust if needed. Does not change fare.'}else routeHint.textContent='Automatic estimate unavailable. Enter travel minutes manually.'});
      const confirm=doc.createElement('label'),checked=doc.createElement('input');checked.type='checkbox';checked.required=true;confirm.className='brc-review-check';confirm.append(checked,doc.createTextNode(' I reviewed the itinerary, minimum duration and fare.'));review.append(confirm);
      const approve=doc.createElement('button'),decline=doc.createElement('button'),status=doc.createElement('p');approve.type='submit';approve.textContent='Approve & request deposit';approve.className='brc-primary';decline.type='button';decline.textContent='Decline request';status.setAttribute('role','status');review.append(approve,decline,status);
      let busy=false,commandId=null,lastAction=null;
@@ -224,6 +229,8 @@ export function mountDriverExcursions(container,{fetcher=fetch}={}){
    container.replaceChildren(...nodes);
    Array.from(container.children).filter(e=>e.tagName==='DETAILS').forEach((d,i)=>{d.open=sectionOpen[i]===true});
    for(const id of openState.keys())if(!board.bookings.some(v=>v.id===id))openState.delete(id);
+   for(const id of pickupOverrides.keys())if(!board.bookings.some(v=>v.id===id&&v.status==='requested'))pickupOverrides.delete(id);
+   for(const id of pickupEstimates.keys())if(!board.bookings.some(v=>v.id===id&&v.status==='requested'))pickupEstimates.delete(id);
   }catch{container.hidden=true;for(const c of cards)c.node.remove();cards=[]}finally{running=false}
  }
  refresh().finally(()=>{if(enabled&&!disposed)interval=setInterval(()=>refresh({automatic:true}),15000)});

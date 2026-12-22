@@ -12,7 +12,7 @@ test('private routing has an explicit deny-default gate, fixed provider URL and 
  assert.equal(privateRoutingConfigured(env),true);
  const r=await computePrivateRoute(env,'excursion',{origin:location,destination:address},async(url,o)=>{
   assert.equal(url,'https://routes.googleapis.com/directions/v2:computeRoutes');assert.equal(o.redirect,'manual');assert.equal(o.headers['X-Goog-Api-Key'],'synthetic-secret');
-  assert.equal(o.headers['X-Goog-FieldMask'],'routes.legs.endLocation,geocodingResults.destination');return Response.json({routes:[{}]})
+  assert.equal(o.headers['X-Goog-FieldMask'],'routes.duration,routes.legs.endLocation,geocodingResults.destination');return Response.json({routes:[{}]})
  });assert.deepEqual(r,{routes:[{}]});
 });
 test('private standard routing preserves three-call budget and geocoding verification without candidate key',async()=>{

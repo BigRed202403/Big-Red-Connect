@@ -53,7 +53,7 @@ export function createManualExcursionService({coordinator,resolvePricing,resolve
   if(estimateKeys.some(k=>input.estimate[k]!==current[k]))return {status:'quote_changed',estimate:view};
   const identity=await resolveReviewedRider(actor,phone);
   if(!riderId(identity?.riderId)||identity.phone!==phone)return {status:'identity_review_required'};
-  const command={id:bookingId,action:'request',commandId:bookingId+'-request',expectedRevision:0,input:{acknowledged:true,pickupMs:draft.pickupMs,durationMinutes:draft.durationMinutes,passengers:draft.passengers,itinerary:{...draft.itinerary,...(pricing.venueLabel?{venueLabel:pricing.venueLabel}:{})},highDemand:pricing.highDemand,pickupFeeCents:pricing.pickupFeeCents}};
+  const command={id:bookingId,action:'request',commandId:bookingId+'-request',expectedRevision:0,input:{acknowledged:true,pickupMs:draft.pickupMs,durationMinutes:draft.durationMinutes,passengers:draft.passengers,itinerary:{...draft.itinerary,...(pricing.venueLabel?{venueLabel:pricing.venueLabel}:{})},highDemand:pricing.highDemand,pickupFeeCents:pricing.pickupFeeCents},...(Number.isSafeInteger(pricing.pickupTravelMinutes)&&pricing.pickupTravelMinutes>=0&&pricing.pickupTravelMinutes<=180?{pickupTravelMinutes:pricing.pickupTravelMinutes}:{})};
   const result=await coordinator.createManualExcursion(actor,identity.riderId,requestHash,command,{method:input.consent.method,estimate:current});
   if(!['requested','conflict'].includes(result?.status))throw Error('Manual excursion not confirmed');
   return result;

@@ -15,6 +15,6 @@ export function createExcursionPricing({mode=EXCURSION_TRAVEL_FEE_POLICY,resolve
   if(facts?.verified!==true||!Array.isArray(facts.venueIds)||facts.venueIds.some(id=>typeof id!=='string'||!id))throw Error('Verified route required');
   // Classify by server-resolved venue identity and policy window, not rider text.
   const highDemand=highDemandWindows.some(w=>draft.pickupMs>=w.fromMs&&draft.pickupMs<w.toMs&&facts.venueIds.includes(w.venueId));
-  return {highDemand,pickupFeeCents:excursionPickupFee({mode,pickupDistanceMiles:facts.pickupDistanceMiles})};
+  return {highDemand,pickupFeeCents:excursionPickupFee({mode,pickupDistanceMiles:facts.pickupDistanceMiles}),...(Number.isSafeInteger(facts.pickupTravelMinutes)&&facts.pickupTravelMinutes>=0&&facts.pickupTravelMinutes<=180?{pickupTravelMinutes:facts.pickupTravelMinutes}:{})};
  };
 }
