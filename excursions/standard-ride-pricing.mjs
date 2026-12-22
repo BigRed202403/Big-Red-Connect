@@ -25,9 +25,8 @@ export function standardQuote({scheduledMs,paymentMethod,route}={}){
  const extendedTrip=route.passengerMiles>60||route.passengerMinutes>75||(route.passengerMiles>20&&emptyMiles>40);
  const extended=Math.round(Math.max(normal+emptyMiles*.35,(emptyMinutes+route.passengerMinutes)/60*40)/5)*5;
  const beforePayment=extendedTrip?extended:normal;
- // Preserve the current standard ride-request estimate display, not a new
- // Square settlement policy. The driver must confirm the actual fare.
- const estimate=paymentMethod==='card'?beforePayment+beforePayment*.033+beforePayment*.024:beforePayment;
+ // Owner-approved equal fare for every payment method.
+ const estimate=beforePayment;
  const estimateCents=Math.round(estimate*100);
  if(!Number.isSafeInteger(estimateCents))throw Error('Invalid standard estimate');
  return {verified:true,estimateCents,travelFeeCents:travelFee*100,miles,minutes,extendedTrip,baseType,positioningMinutes:Math.ceil(route.positioningMinutes),verifiedPoints:route.verifiedPoints};
