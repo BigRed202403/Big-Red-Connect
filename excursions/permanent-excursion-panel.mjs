@@ -2,6 +2,8 @@
 // a disabled/unavailable server route leaves the existing screen unchanged.
 import {renderExcursionCard} from './command-center-card.mjs';
 import {riderTerms} from './rider-request.mjs';
+import {POLICY} from './domain.mjs';
+import {appendAlternatePaymentChoices,verifyOnCheckoutReturn} from './rider-payment-options.mjs';
 
 // Reuse the public browser key already used by the
 // standard ride-request page. This is NOT the private server routing key.
@@ -56,6 +58,16 @@ const riderStyles=`
 .brc-rider-excursions .brc-excursion-fare div{display:flex;justify-content:space-between;gap:12px;align-items:baseline}
 .brc-rider-excursions .brc-excursion-fare strong{white-space:nowrap}
 .brc-rider-excursions .brc-excursion-booking{border:1px solid #454545;border-radius:12px;padding:14px;margin:10px 0;display:grid;gap:10px}
+.brc-rider-excursions .brc-excursion-booking h3{font-size:1.1rem;overflow-wrap:anywhere}
+.brc-rider-excursions .brc-rider-state{justify-self:start;border:1px solid #555;background:#202020;border-radius:7px;padding:5px 9px;font-weight:650;font-size:.85rem}
+.brc-rider-excursions .brc-rider-state.brc-awaiting-payment{color:#ffd078;border-color:#665022}
+.brc-rider-excursions .brc-excursion-booking button,.brc-rider-excursions .brc-excursion-booking a{box-sizing:border-box;display:block;width:100%;min-height:44px;padding:11px 12px;border:1px solid #555;border-radius:9px;background:#202020;color:#fff;text-align:center;text-decoration:none;font:inherit;font-weight:650;overflow-wrap:anywhere}
+.brc-rider-excursions .brc-excursion-booking .brc-rider-pay{background:#b80000;border-color:#d33}
+.brc-rider-excursions .brc-excursion-booking button:disabled{opacity:.5}
+.brc-rider-excursions .brc-rider-payment-alternates{display:grid;border:1px solid #444;border-radius:9px;padding:12px;text-align:left}
+.brc-rider-excursions .brc-rider-payment-alternates p{margin:10px 0;line-height:1.45;color:#ccc}
+.brc-rider-excursions .brc-rider-payment-alternates a{margin-top:8px}
+.brc-rider-excursions .brc-excursion-booking details summary{cursor:pointer;color:#eee}
 .brc-rider-excursions .brc-excursion-refresh{background:none;border:0;color:inherit;text-decoration:underline;padding:10px;font:inherit;cursor:pointer}
 `;
 const formatDuration=m=>Math.floor(m/60)+' hr'+(m%60?' '+m%60+' min':'');
@@ -241,35 +253,47 @@ export function mountDriverExcursions(container,{fetcher=fetch}={}){
  return ()=>{disposed=true;if(interval!==null)clearInterval(interval);for(const card of cards)card.node.remove();if(globalThis.__brcPlaceExcursions===place)delete globalThis.__brcPlaceExcursions;container.hidden=true};
 }
 export function mountRiderExcursions(container,{fetcher=fetch,allowRequest=false,placesLoader=loadExcursionPlaces}={}){
- let disposed=false;
+ let disposed=false,cleanups=[];
  async function refresh(){
   try{
    const board=await get('/secure-rider/excursions',fetcher);
    if(disposed||!board||(!board.bookings.length&&!(allowRequest&&board.requestsEnabled))){container.hidden=true;return}
+   for(const cleanup of cleanups)cleanup();cleanups=[];
    const doc=container.ownerDocument,nodes=[],style=doc.createElement('style');style.textContent=riderStyles;nodes.push(style);container.classList.add('brc-rider-excursions');if(board.bookings.length){const heading=doc.createElement('h2');heading.textContent='Private excursions';nodes.push(heading)}
    for(const view of board.bookings){
     const section=doc.createElement('section'),title=doc.createElement('h3'),detail=doc.createElement('p');
     section.className='brc-excursion-booking';title.textContent=view.itinerary.venueLabel?view.itinerary.venueLabel+' — '+view.itinerary.description:view.itinerary.description;const fare=view.receipt||view.accrued||view.estimate;
-    detail.textContent=view.status.replaceAll('_',' ')+' · '+currency(fare.totalCents)+' · Remaining '+currency(fare.balanceCents);
-    section.append(title,detail);
+    const awaiting=view.status==='awaiting_payment',holdOpen=awaiting&&board.serverNowMs<view.holdExpiresMs,reservation=Math.min(fare.balanceCents,Math.max(0,POLICY.reservationCents-view.paidCents));
+    const state=doc.createElement('p');state.className='brc-rider-state'+(awaiting?' brc-awaiting-payment':'');state.textContent=awaiting?(holdOpen?'Awaiting reservation payment':'Reservation hold expired'):({requested:'Awaiting driver approval',confirmed:'Reservation confirmed',active:'Excursion in progress',awaiting_balance:'Final payment due',completed:'Completed',cancelled:'Cancelled',expired:'Expired'}[view.status]??view.status.replaceAll('_',' '));
+    title.textContent=view.itinerary.description.split(' · Event: ')[0].split(' · Stop ')[0]||title.textContent;
+    detail.className='brc-excursion-note';detail.textContent=Number.isFinite(view.pickupMs)?new Date(view.pickupMs).toLocaleString('en-US',{timeZone:'America/Chicago',weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})+' CT · '+formatDuration(view.durationMinutes)+' · '+view.passengers+' passengers':'';
+    const prices=doc.createElement('div');prices.className='brc-excursion-fare';
+    const row=(label,cents)=>{const div=doc.createElement('div'),name=doc.createElement('span'),value=doc.createElement('strong');name.textContent=label;value.textContent=currency(cents);div.append(name,value);prices.append(div)};
+    row(view.receipt?'Final total fare':view.accrued?'Accrued fare':'Estimated total fare',fare.totalCents);
+    if(view.paidCents>0)row('Payment received',view.paidCents);
+    if(awaiting&&holdOpen){row('Reservation payment required',reservation);row('Estimated balance after reservation',Math.max(0,fare.balanceCents-reservation))}
+    else if(view.status==='awaiting_balance'||view.status==='completed')row('Final balance remaining',fare.balanceCents);
+    else if(!['cancelled','expired'].includes(view.status))row('Estimated remaining fare',fare.balanceCents);
+    section.append(title,state,detail,prices);
+    const itinerary=doc.createElement('details'),summary=doc.createElement('summary');summary.textContent='View itinerary';itinerary.append(summary);for(const [name,value] of [['Pickup',view.itinerary.pickup],['Event / stops',view.itinerary.description],['Final destination',view.itinerary.dropoff]]){const p=doc.createElement('p');p.textContent=name+': '+value;itinerary.append(p)}section.append(itinerary);
     if(board.paymentsEnabled===true&&['awaiting_payment','awaiting_balance','expired','cancelled'].includes(view.status)){
      const purpose=view.status==='awaiting_balance'?'balance':'reservation',open=doc.createElement('button'),verify=doc.createElement('button'),status=doc.createElement('p'),link=doc.createElement('a');
-     open.type=verify.type='button';open.textContent=purpose==='balance'?'Open final payment':'Open reservation payment';verify.textContent='Verify payment';status.setAttribute('role','status');link.hidden=true;link.textContent='Continue to secure Square checkout';link.target='_blank';link.rel='noopener noreferrer';
+     open.type=verify.type='button';open.className=link.className='brc-rider-pay';open.textContent=purpose==='balance'?'Pay '+currency(fare.balanceCents)+' final balance':'Pay '+currency(reservation)+' reservation';verify.textContent='Verify payment';status.setAttribute('role','status');link.hidden=true;link.textContent='Continue to secure Square checkout';link.target='_blank';link.rel='noopener noreferrer';
      const canOpen=purpose==='balance'||(view.status==='awaiting_payment'&&board.serverNowMs<view.holdExpiresMs);open.hidden=!canOpen;
-     let busy=false;
+     let busy=false;const returnCheck=verifyOnCheckoutReturn(doc,()=>payment('verify'));cleanups.push(()=>returnCheck.dispose());link.addEventListener('click',()=>returnCheck.arm());
      async function payment(action){
-      if(busy)return;busy=true;open.disabled=verify.disabled=true;
+      if(busy)return;if(action==='verify')returnCheck.disarm();busy=true;open.disabled=verify.disabled=true;
       try{
        const r=await fetcher('/secure-rider/excursions/payment',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',redirect:'error',cache:'no-store',body:JSON.stringify({bookingId:view.id,purpose,action})});
        if(!r.ok)throw Error();const result=await r.json();
        if(result.status==='created'){
         const url=new URL(result.url);if(url.origin!=='https://square.link'||url.username||url.password||url.search||url.hash||!/^\/u\/[A-Za-z0-9_-]+$/.test(url.pathname))throw Error();
-        link.href=url.href;link.hidden=false;status.textContent='Open Square checkout to pay. Return here and verify payment.';
+        link.href=url.href;link.hidden=false;open.hidden=true;status.textContent='Complete payment in Square. We will check on your return; verify manually if needed. Do not pay twice.';
        }else if(['confirmed','paid_in_full','refunded','refund_pending'].includes(result.status)){await refresh()}
        else status.textContent=result.status==='pending_review'?'Payment not verified yet. If you paid, wait briefly and verify again.':'Payment needs review. Do not pay again until confirmed.';
       }catch{status.textContent='Payment could not be verified. Do not pay again until confirmed.'}finally{busy=false;open.disabled=verify.disabled=false}
      }
-     open.addEventListener('click',()=>payment('open'));verify.addEventListener('click',()=>payment('verify'));section.append(open,link,verify,status);
+     open.addEventListener('click',()=>payment('open'));verify.addEventListener('click',()=>payment('verify'));section.append(open,link,verify,status);if(canOpen){const support=doc.createElement('p');support.className='brc-excursion-note';support.textContent='Secure online payment powered by Square.';section.append(support);appendAlternatePaymentChoices(section,purpose)}
     }
     if(view.status==='cancelled'&&view.refundStatus==='completed'){const refund=doc.createElement('p');refund.textContent='Reservation refund completed.';section.append(refund)}
     if(view.status==='cancelled'&&view.refundDueCents>0){const refund=doc.createElement('p');refund.textContent='Refund '+currency(view.refundDueCents)+' · '+(view.refundStatus==='completed'?'Completed':'Pending verification');section.append(refund)}
@@ -292,7 +316,7 @@ export function mountRiderExcursions(container,{fetcher=fetch,allowRequest=false
    container.hidden=false;
   }catch{container.hidden=true}
  }
- refresh();return ()=>{disposed=true;container.hidden=true};
+ refresh();return ()=>{disposed=true;for(const cleanup of cleanups)cleanup();cleanups=[];container.hidden=true};
 }
 
 

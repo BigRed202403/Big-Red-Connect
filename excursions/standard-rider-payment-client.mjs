@@ -1,5 +1,6 @@
 // Authenticated same-origin receipt and checkout operations. No card details.
 import {safeHostedCheckoutLink} from './square-hosted-checkout.mjs';
+import {appendAlternatePaymentChoices} from './rider-payment-options.mjs';
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,200}$/.test(v);
 export function createStandardRiderPaymentClient({fetcher=fetch}={}){
  async function request(path,options={}){
@@ -20,7 +21,7 @@ export async function showStandardRiderPayment(container,bookingId,{client=creat
   if(v.status==='refunded'){status.textContent='Refunded · '+money(v.refundedCents);return}
   if(v.status==='not_due'&&!v.sharedCheckoutAvailable){status.textContent='No payment due right now.';return}
   if(v.receiptAvailable&&v.status==='paid'){status.textContent='Paid in full · '+money(v.receivedCents)+' · '+(v.paymentMethod==='square'?'Card':v.paymentMethod==='cash_app'?'Cash App':v.paymentMethod==='venmo'?'Venmo':v.paymentMethod==='mixed'?'Mixed methods':'Cash')+(v.tipCents>0?' · Tip '+money(v.tipCents):'');return}
-  if(v.paymentMethod!=='square'&&!v.sharedCheckoutAvailable){status.textContent=v.status==='balance_due'?'Amount due: '+money(v.balanceDueCents)+' · Pay your driver.':v.status==='reservation_due'?'Reservation remaining: '+money(v.reservationDueCents)+' · Contact your driver.':v.status==='deposit_received'?'Reservation received · '+money(v.reservationPaidCents??v.receivedCents):'Payment status requires driver review.';return}
+  if(v.paymentMethod!=='square'&&!v.sharedCheckoutAvailable){status.textContent=v.status==='balance_due'?'Amount due: '+money(v.balanceDueCents)+' · Pay your driver.':v.status==='reservation_due'?'Reservation remaining: '+money(v.reservationDueCents)+' · Contact your driver.':v.status==='deposit_received'?'Reservation received · '+money(v.reservationPaidCents??v.receivedCents):'Payment status requires driver review.';if(['balance_due','reservation_due'].includes(v.status))appendAlternatePaymentChoices(container,v.status==='reservation_due'?'reservation':'balance');return}
   if(!['balance_due','reservation_due','review_required'].includes(v.status)){status.textContent='Payment not available yet.';return}
   status.textContent=v.status==='balance_due'?'Amount due: '+money(v.balanceDueCents):v.status==='reservation_due'?'Reservation remaining: '+money(v.reservationDueCents):'Check or resume your existing card payment.';
   const pay=doc.createElement('button'),verify=doc.createElement('button');pay.type=verify.type='button';pay.className=verify.className='btn btn-secondary';pay.textContent='Open secure Square checkout';verify.textContent='Verify payment';
@@ -31,11 +32,11 @@ export async function showStandardRiderPayment(container,bookingId,{client=creat
     const r=await client.checkout(bookingId,action);
     if(r.status==='paid_in_full'){await showStandardRiderPayment(container,bookingId,{client});return}
     if(r.status==='created'){
-     const link=doc.createElement('a');link.href=r.url;link.className='btn';link.target='_blank';link.rel='noopener noreferrer';link.textContent='Continue to Square';container.replaceChildren(status,link,verify);status.textContent='Complete card payment in Square, then return here and verify.';
+     const link=doc.createElement('a');link.href=r.url;link.className='btn';link.target='_blank';link.rel='noopener noreferrer';link.textContent='Continue to Square';container.replaceChildren(status,link,verify);if(['balance_due','reservation_due'].includes(v.status))appendAlternatePaymentChoices(container,v.status==='reservation_due'?'reservation':'balance');status.textContent='Complete card payment in Square, then return here and verify. Do not pay twice.';
     }else status.textContent=r.status==='pending_review'?'Payment not confirmed yet. Verify again shortly.':'Payment requires driver review. Do not submit a second payment.';
    }catch{status.textContent='Payment could not be confirmed. Check with your driver before trying again.'}finally{busy=false;pay.disabled=verify.disabled=false}
   }
-  pay.addEventListener('click',()=>act('open'));verify.addEventListener('click',()=>act('verify'));container.append(pay,verify);
+  pay.addEventListener('click',()=>act('open'));verify.addEventListener('click',()=>act('verify'));container.append(pay,verify);if(['balance_due','reservation_due'].includes(v.status))appendAlternatePaymentChoices(container,v.status==='reservation_due'?'reservation':'balance');
  }catch{status.textContent='Payment status unavailable. Please try again or text RED.'}
 }
 
