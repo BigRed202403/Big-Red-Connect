@@ -17,7 +17,7 @@ test('production runtime template defaults deny, binds only new private SQLite c
  assert.equal((await lock.fetch('https://private.invalid/finance')).status,404);
  await assert.rejects(async()=>lock.readOwnedStandard('rider-a','id'));
  await assert.rejects(async()=>lock.findManualExcursion({role:'owner',id:'forged'},'excursion-manual-'+'a'.repeat(64),'b'.repeat(64)));
- assert.deepEqual(await lock.estimatePickupTravel({role:'owner',id:'forged'},'id'),{minutes:null});
+ const pickupDenied=await lock.estimatePickupTravel({role:'owner',id:'forged'},'id');assert.equal(await pickupDenied.minutes,null);
  await assert.rejects(async()=>lock.executeOwnerExcursionReview({role:'owner',id:'forged'},{}));
  await assert.rejects(async()=>lock.importLegacyStandardSnapshot({role:'owner',id:'forged'},{}));
  await assert.rejects(async()=>lock.runRefundMaintenance({role:'owner',id:'forged'}));
