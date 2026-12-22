@@ -75,6 +75,7 @@ export async function syncAvailability({plan,inboxId,apiKey,fetcher,enabled=fals
   };
   const current=await request('GET');
   if(sameHours(current,plan.businessHours))return {status:'unchanged',expiresAt:plan.expiresAt};
+  if(plan.expiresAt!==null&&plan.expiresAt<=Date.now())throw Error('Availability plan expired');
   const updated=await request('PATCH',{businessHours:plan.businessHours});
   if(!sameHours(updated,plan.businessHours))throw Error('Quo availability verification failed');
   return {status:'updated',expiresAt:plan.expiresAt};

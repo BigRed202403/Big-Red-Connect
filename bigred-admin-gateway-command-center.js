@@ -1,3 +1,4 @@
+import {attachSonaStatusReceipt} from './sona-sync/owner-status-hook.mjs';
 import {createOperationalAdminHost} from './excursions/operational-app-host.mjs';
 import {createDriverSettlementGateway,resolveReceiptThroughCoordinator,settleThroughCoordinator} from './excursions/driver-settlement.mjs';
 import {createDriverPaymentGateway} from './excursions/driver-payment-gateway.mjs';
@@ -50,6 +51,11 @@ export default {
     if (!ctx.access) return new Response('Cloudflare Access required', { status: 401 });
     const identity = await ctx.access.getIdentity();
     if (identity?.email?.toLowerCase() !== owner) return new Response('Unauthorized', { status: 403 });
+    // Owner-only Sona sync health; absent feature flag preserves current routes.
+    if (url.pathname === '/secure-admin/sona-availability' && env.BRC_SONA_SYNC_ENABLED === 'true' && request.method === 'GET' && !identity.service_token_id && !identity.service_token_name && identity.service_token_status !== true) {
+      try { const result = await env.SONA_AVAILABILITY_RPC.inspect(); return Response.json(result, {headers:{'Cache-Control':'no-store, private'}}); }
+      catch {return Response.json({status:'unavailable'}, {status:503,headers:{'Cache-Control':'no-store, private'}});}
+    }
     // Read-only finance: only the owner identity above is trusted, never browser roles.
     if (['/secure-admin/excursions/board','/secure-admin/excursions/timing'].includes(url.pathname)) {
       if (env.EXCURSION_ENVIRONMENT !== 'production' || env.EXCURSION_SHARED_DISPATCH_READY !== 'true' || env.EXCURSION_OPERATIONAL_TIMING_ENABLED !== 'true' || !env.EXCURSION_ACCESS_AUD || ctx.access.aud !== env.EXCURSION_ACCESS_AUD || identity.service_token_id || identity.service_token_name || !env.RESERVATION_LOCK) return new Response('Not found', {status:404});
@@ -185,6 +191,8 @@ export default {
         : await fetch(target, options);
       const responseHeaders = new Headers({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
       if (upstream.headers.get('Content-Type')) responseHeaders.set('Content-Type', upstream.headers.get('Content-Type'));
+      const sonaReceipt = await attachSonaStatusReceipt({request,upstream,responseHeaders,identity,env});
+      if (sonaReceipt) return sonaReceipt;
       return new Response(upstream.body, { status: upstream.status, headers: responseHeaders });
     } catch {
       return new Response(JSON.stringify({ error: 'Admin service unavailable' }), { status: 502, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
