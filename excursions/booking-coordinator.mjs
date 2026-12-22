@@ -963,15 +963,35 @@ export class BookingCoordinator extends ReservationLock {
    return this.commit(command,now);
   });
  }
+ // Presentation-only classification. Missing or contradictory evidence is
+ // intentionally treated as actionable, never as a settled history entry.
+ excursionPaymentClear(b,now){
+  if(!['completed','cancelled','expired'].includes(b.status)&&!(b.status==='awaiting_payment'&&whole(b.holdExpiresMs)&&now>=b.holdExpiresMs))return false;
+  try{
+   const h=readCoordinatorPaymentHistory(this.sql,b.id,now);
+   const saved=this.paymentAttempts.get(b.id);
+   if(!h?.tracked||h.reviewRequired||h.unappliedSquareCents!==0||readAlternatePaymentApproval(this.sql,b.id)||(saved&&saved.state!=='confirmed')||this.sql.exec("SELECT refund_key FROM shared_refund_attempts WHERE booking_id=? AND state!='APPLIED'",b.id).toArray().length)return false;
+   if(b.status==='completed')return h.summary.balanceCents===0;
+   if(b.status==='cancelled')return ['not_required','completed'].includes(b.refundStatus)&&(b.refundDueCents??0)===0;
+   if(b.status==='expired'||(b.status==='awaiting_payment'&&now>=b.holdExpiresMs))return b.paidCents===0&&h.summary.grossCollectedCents===0;
+   return false;
+  }catch{return false}
+ }
+ excursionPresentation(b,revision,now){
+  return {...excursionView(b,revision,now),paymentReviewRequired:!this.excursionPaymentClear(b,now)};
+ }
  readOperationalBoard(actor,now=Date.now()){
   if(actor?.role!=='owner'||!nonempty(actor.id)||!whole(now))return null;
   const rows=this.sql.exec("SELECT revision,record FROM booking_state WHERE COALESCE(json_extract(record,'$.kind'),'excursion')<>'standard' AND json_extract(record,'$.status') IN ('requested','awaiting_payment','confirmed','active','awaiting_balance','expired') AND (json_extract(record,'$.status')<>'expired' OR json_extract(record,'$.pickupMs')>?) ORDER BY json_extract(record,'$.pickupMs'),id LIMIT 50",now).toArray();
-  return {serverNowMs:now,bookings:rows.map(row=>{const b=JSON.parse(row.record);return {...excursionView(b,row.revision,now),...(this.renewalEligible(b,now)?{renewalAvailable:true}:{})}}),...(notificationsEnabled(this.env)?{notificationSummary:this.notices.summary(now),cancellationNotices:this.notices.recentCancellations(now)}:{})};
+  // Keep the existing active inventory separate: legacy conflict readers must
+  // never treat archived records as active scheduling conflicts.
+  const history=this.sql.exec("SELECT revision,record FROM booking_state WHERE COALESCE(json_extract(record,'$.kind'),'excursion')<>'standard' AND json_extract(record,'$.status') IN ('completed','cancelled') ORDER BY json_extract(record,'$.pickupMs') DESC,id LIMIT 50").toArray();
+  return {serverNowMs:now,history:history.map(row=>this.excursionPresentation(JSON.parse(row.record),row.revision,now)),bookings:rows.map(row=>{const b=JSON.parse(row.record);return {...this.excursionPresentation(b,row.revision,now),...(this.renewalEligible(b,now)?{renewalAvailable:true}:{})}}),...(notificationsEnabled(this.env)?{notificationSummary:this.notices.summary(now),cancellationNotices:this.notices.recentCancellations(now)}:{})};
  }
  readOwnedExcursions(actor,now=Date.now()){
   if(actor?.role!=='rider'||!nonempty(actor.id)||!whole(now))return null;
   const rows=this.sql.exec("SELECT b.id,b.revision,b.record FROM booking_rider_owners o JOIN booking_state b ON b.id=o.booking_id WHERE o.rider_id=? AND COALESCE(json_extract(b.record,'$.kind'),'excursion')<>'standard' ORDER BY json_extract(b.record,'$.pickupMs') DESC,b.id LIMIT 50",actor.id).toArray();
-  return {serverNowMs:now,bookings:rows.map(row=>{const view=excursionView(JSON.parse(row.record),row.revision,now);const approval=readAlternatePaymentApproval(this.sql,row.id);if(!approval)return view;return {...view,alternatePayment:alternatePaymentProjection(approval,alternateApprovalEnabled(this.env)?readCoordinatorPaymentHistory(this.sql,row.id,now):null,now,{destinations:alternatePaymentDestinations(this.env)??{}})};})};
+  return {serverNowMs:now,bookings:rows.map(row=>{const view=this.excursionPresentation(JSON.parse(row.record),row.revision,now);const approval=readAlternatePaymentApproval(this.sql,row.id);if(!approval)return view;return {...view,alternatePayment:alternatePaymentProjection(approval,alternateApprovalEnabled(this.env)?readCoordinatorPaymentHistory(this.sql,row.id,now):null,now,{destinations:alternatePaymentDestinations(this.env)??{}})};})};
  }
  // Private operational timing boundary. Upstream must authenticate the operator
  // and authorize this exact booking; no browser-provided timestamps are accepted.

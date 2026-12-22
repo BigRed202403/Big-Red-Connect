@@ -600,3 +600,33 @@ test('expired renewal fails when another booking claimed the slot or a prior pay
  await b.beginHostedReservation({bookingId:'a',actor:rider},now+1);
  assert.equal(b.executeOwnerExcursionReview(renew,owner,terms,at).ok,false);
 });
+
+test('terminal history is separated from active dispatch and unresolved payment cannot be hidden',t=>{
+ const {lock,db}=fixture(t),owner={role:'owner',id:'owner'},rider={role:'rider',id:'rider-a'};
+ for(const id of ['plain','fenced','saved']){
+  assert.equal(lock.executeGeneralRiderRequest({id,action:'request',commandId:id+'-request',expectedRevision:0,input:{...request,acknowledged:true}},rider,now).ok,true);
+ }
+ // Simulate durable unresolved provider claims without calling an external service.
+ db.prepare('INSERT INTO alternate_payment_approvals VALUES (?,?)').run('fenced',JSON.stringify({bookingId:'fenced',method:'cash',purpose:'reservation',amountCents:6000,revision:1,expiresMs:now+m}));
+ lock.paymentAttempts.begin({bookingId:'saved',riderId:rider.id,attemptId:'saved-attempt'});
+ for(const id of ['plain','fenced','saved'])assert.equal(lock.executeExcursionCancellation({id,commandId:id+'-cancel',expectedRevision:1},owner,now+1).ok,true);
+ const b=lock.readOperationalBoard(owner,now+2);assert.equal(b.bookings.length,0);
+ const checks=Object.fromEntries(b.history.map(v=>[v.id,v.paymentReviewRequired]));
+ assert.deepEqual(checks,{fenced:true,plain:false,saved:true});
+ assert.equal(lock.readOwnedExcursions(rider,now+2).bookings.find(v=>v.id==='plain').paymentReviewRequired,false);
+ assert.equal(lock.readOwnedExcursions({role:'rider',id:'rider-b'},now+2).bookings.length,0);
+});
+
+test('renewal queues exactly one rider update, and provider drain is consent gated',async t=>{
+ const env={EXCURSION_ENVIRONMENT:'production',EXCURSION_NOTIFICATIONS_ENABLED:'true',EXCURSION_NOTIFICATIONS_READY:'true'};
+ const {lock,db}=fixture(t,env),owner={role:'owner',id:'owner'},rider={role:'rider',id:'rider-a'},terms={holdMinutes:60,bufferMinutes:15};
+ assert.equal(lock.executeGeneralRiderRequest({id:'renew-test',action:'request',commandId:'req',expectedRevision:0,input:{...request,acknowledged:true}},rider,now).ok,true);
+ assert.equal(lock.executeOwnerExcursionReview({id:'renew-test',action:'approve',commandId:'approve',expectedRevision:1,reviewed:true,repositionMinutes:15},owner,terms,now).ok,true);
+ const at=now+61*m,cmd={id:'renew-test',action:'renew',commandId:'renew',expectedRevision:2};
+ const result=lock.executeOwnerExcursionReview(cmd,owner,terms,at);assert.equal(result.ok,true);
+ assert.deepEqual(lock.executeOwnerExcursionReview(cmd,owner,terms,at+1),result);
+ const key='excursion:renew-test:3',rows=db.prepare('SELECT * FROM booking_notifications WHERE event_key=?').all(key);
+ assert.equal(rows.length,1);assert.equal(rows[0].recipient,rider.id);assert.equal(rows[0].kind,'rider_update');
+ const delivered=[];await lock.notices.drain({send:async r=>{delivered.push(r.event_key);return 'accepted'},canPush:async id=>id===rider.id,clock:()=>at+2});
+ assert.deepEqual(delivered,[key]);assert.equal(db.prepare('SELECT state FROM booking_notifications WHERE event_key=?').get(key).state,'accepted');
+});

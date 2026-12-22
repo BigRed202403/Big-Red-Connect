@@ -143,7 +143,14 @@ const get=async(path,fetcher)=>{const r=await fetcher(path,{credentials:'same-or
 
 const driverStyles=`
 /* Integrated cards are moved outside the tools container. Scope styles to the cards themselves. */
-#dispatchList:has(> .brc-driver-card){max-height:none;overflow:visible;align-items:start}
+#dispatchList:has(> [data-excursion-id]){max-height:none;overflow:visible;align-items:start}
+#dispatchList > [data-excursion-id]{grid-column:1/-1;min-width:0;max-width:100%;box-sizing:border-box}
+.brc-driver-card,.brc-driver-card *{min-width:0;overflow-wrap:anywhere}
+.brc-driver-card button{white-space:normal}
+.brc-excursion-history{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.brc-excursion-history > summary{cursor:pointer;font-weight:650}
+.brc-excursion-history > .brc-driver-card{margin-top:8px}
+@media(max-width:560px){.brc-driver-card dl{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .brc-push-status{font-size:.82rem;font-weight:650;line-height:1.4}.brc-push-status.brc-push-available{color:#75e6a0}.brc-push-status.brc-push-unavailable{color:#ffd078}.brc-push-status.brc-push-unknown{color:#bbb}
 
 .brc-driver-excursions{min-width:0;display:grid;gap:12px;color:#fff;padding:0!important;border:0!important;background:transparent!important}
@@ -175,8 +182,8 @@ const driverStyles=`
 `;
 
 export function mountDriverExcursions(container,{fetcher=fetch}={}){
- let running=false,disposed=false,enabled=false,interval=null;
- const openState=new Map(),pickupEstimates=new Map(),pickupOverrides=new Map();let cards=[];
+ let running=false,rerun=false,disposed=false,enabled=false,interval=null,expiryTimer=null,historyOpen=false;
+ const openState=new Map(),pickupEstimates=new Map(),pickupOverrides=new Map(),reviewChecks=new Map();let cards=[];
  async function pickupEstimate(id){if(!pickupEstimates.has(id)){pickupEstimates.set(id,(async()=>{try{const r=await fetcher('/secure-admin/excursions/pickup-travel',{method:'POST',credentials:'same-origin',redirect:'error',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});if(!r.ok)return null;const v=await r.json();return Number.isSafeInteger(v.minutes)&&v.minutes>=0&&v.minutes<=180?v.minutes:null}catch{return null}})())}return pickupEstimates.get(id)}
  const doc=container.ownerDocument;container.classList.add('brc-driver-excursions');
  const admin=!!doc.getElementById('listNew'),command=!!doc.getElementById('dispatchList'),integrated=admin||command;
@@ -184,11 +191,13 @@ export function mountDriverExcursions(container,{fetcher=fetch}={}){
  function place(){if(!integrated||disposed)return;for(const id of (admin?['listNew','listActive','listDone']:['dispatchList'])){const target=doc.getElementById(id);if(!target)continue;const add=cards.filter(c=>c.column===id).map(c=>c.node);const standard=Array.from(target.children).filter(e=>!e.hasAttribute('data-excursion-id')&&e.hasAttribute('data-brc-start'));if(add.length){for(const e of Array.from(target.children))if(e.classList.contains('empty')||e.classList.contains('empty-text'))e.remove();const all=[...standard,...add].sort((a,b)=>Number(a.dataset.brcStart)-Number(b.dataset.brcStart));all.forEach((node,i)=>{if(node!==target.children[i])target.insertBefore(node,target.children[i]??null)})}if(admin){const count=doc.getElementById({listNew:'countNew',listActive:'countActive',listDone:'countDone'}[id]);if(count)count.textContent=String(standard.length+add.length)}}}
  if(integrated)globalThis.__brcPlaceExcursions=place;
  async function refresh({automatic=false}={}){
-  if(running||disposed)return;
+  if(disposed)return;
+  if(running){if(!automatic)rerun=true;return}
   if(automatic&&([container,...cards.map(c=>c.node)].some(root=>(root.contains(doc.activeElement)&&['INPUT','SELECT','TEXTAREA'].includes(doc.activeElement?.tagName))||Array.from(root.querySelectorAll('form input')).some(e=>e.type==='checkbox'?e.checked:e.dataset?.edited==='true'))))return;
   running=true;
   for(const card of (integrated?cards.map(c=>c.node):container.querySelectorAll('[data-excursion-id]')))openState.set(card.dataset.excursionId,Array.from(card.querySelectorAll('details')).map(d=>d.open));
-  const sectionOpen=Array.from(container.children).filter(e=>e.tagName==='DETAILS').map(e=>e.open);
+  const sectionOpen=new Map(Array.from(container.children).filter(e=>e.tagName==='DETAILS').map(e=>[e.children[0]?.textContent,e.open]));
+  const previousHistory=Array.from(container.children).find(e=>e.className==='brc-excursion-history');if(previousHistory)historyOpen=previousHistory.open;
   try{
    const board=await get('/secure-admin/excursions/board',fetcher);
    if(!board||disposed){container.hidden=true;for(const c of cards)c.node.remove();cards=[];return}
@@ -199,8 +208,11 @@ export function mountDriverExcursions(container,{fetcher=fetch}={}){
    if(n&&[n.pending,n.accepted,n.review,n.expired,n.suppressed].every(v=>Number.isSafeInteger(v)&&v>=0)){const p=doc.createElement("p");p.className='brc-excursion-diagnostics';p.textContent="Booking push alerts (last 24h): "+n.pending+" pending · "+n.accepted+" accepted by provider · "+(n.review+n.expired)+" need review · "+n.suppressed+" opted out";p.setAttribute("role","status");const diagnostic=doc.createElement('details'),summary=doc.createElement('summary');summary.textContent='Notification diagnostics';diagnostic.append(summary,p);nodes.push(diagnostic)}
    for(const notice of Array.isArray(board.cancellationNotices)?board.cancellationNotices:[]){const p=doc.createElement('p');p.className='brc-excursion-diagnostics';const labels={pending:'Push queued; delivery unconfirmed',accepted:'Push accepted by provider; device delivery unconfirmed',review:'Push requires review',expired:'Push expired before acceptance',suppressed:'Push unavailable or not opted in'};p.textContent='Cancellation ('+notice.bookingId+') · '+notice.recipient+': '+(labels[notice.state]??'Push status unknown')+(notice.recipient==='rider'&&['review','expired','suppressed'].includes(notice.state)?' — text rider manually.':'');nodes.push(p)}
    if(!integrated&&!board.bookings.length){const p=doc.createElement('p');p.textContent='No active excursion bookings.';nodes.push(p)}
-   const nextCards=[];
-   for(const view of board.bookings){
+   const nextCards=[],history=doc.createElement('details'),historySummary=doc.createElement('summary');history.className='brc-excursion-history';history.append(historySummary);let historyCount=0;
+   const archived=Array.isArray(board.history)?board.history:[];
+   for(const view of [...board.bookings,...archived]){
+    const terminal=['completed','cancelled'].includes(view.status),settled=terminal&&view.paymentReviewRequired===false;
+    const expired=view.status==='expired'||(view.status==='awaiting_payment'&&board.serverNowMs>=view.holdExpiresMs);
     const card=doc.createElement('div');card.className='brc-driver-card';card.dataset.excursionId=view.id;card.dataset.brcStart=String(view.pickupMs);renderExcursionCard(card,view,{compact:true,nowMs:board.serverNowMs,operationalTiming:true,hideDisabledActions:board.ownerReviewEnabled===true&&view.status==='requested',enabledActions:['arrive','start','finish','no_show',...(board.cancellationEnabled===true&&view.status!=='requested'?['cancel']:[])],onCommand:async command=>{
      if(disposed)return;
      if(command.action==='cancel'&&!globalThis.confirm('Cancel this reservation? Any qualifying reservation payment will be refunded to the rider.'))return;
@@ -221,7 +233,7 @@ export function mountDriverExcursions(container,{fetcher=fetch}={}){
      if(pickupOverrides.has(view.id)){minutes.value=pickupOverrides.get(view.id);minutes.dataset.edited='true'}
      minutes.addEventListener('input',()=>{minutes.dataset.edited='true';pickupOverrides.set(view.id,minutes.value);routeHint.textContent='Adjusted travel time (scheduling only).'});
      if(board.pickupTravelEnabled)pickupEstimate(view.id).then(n=>{if(disposed||minutes.dataset.edited==='true')return;if(n!==null){minutes.value=String(n);routeHint.textContent='Estimated from HQ; adjust if needed. Does not change fare.'}else routeHint.textContent='Automatic estimate unavailable. Enter travel minutes manually.'});
-     const confirm=doc.createElement('label'),checked=doc.createElement('input');checked.type='checkbox';checked.required=true;confirm.className='brc-review-check';confirm.append(checked,doc.createTextNode(' I reviewed the itinerary, minimum duration and fare.'));review.append(confirm);
+     const confirm=doc.createElement('label'),checked=doc.createElement('input');checked.type='checkbox';checked.required=true;checked.checked=reviewChecks.get(view.id)===view.revision;checked.addEventListener('change',()=>{if(checked.checked)reviewChecks.set(view.id,view.revision);else reviewChecks.delete(view.id)});confirm.className='brc-review-check';confirm.append(checked,doc.createTextNode(' I reviewed the itinerary, minimum duration and fare.'));review.append(confirm);
      const approve=doc.createElement('button'),decline=doc.createElement('button'),status=doc.createElement('p');approve.type='submit';approve.textContent='Approve & request deposit';approve.className='brc-primary';decline.type='button';decline.textContent='Decline request';status.setAttribute('role','status');review.append(approve,decline,status);
      let busy=false,commandId=null,lastAction=null;
      async function send(action){
@@ -235,12 +247,14 @@ export function mountDriverExcursions(container,{fetcher=fetch}={}){
      const renew=doc.createElement('button'),status=doc.createElement('p');renew.type='button';renew.textContent='Renew reservation hold';status.setAttribute('role','status');const commandId=crypto.randomUUID();
      renew.addEventListener('click',async()=>{if(!globalThis.confirm('Renew the original reservation hold if the time remains available? No payment will be recorded.'))return;renew.disabled=true;try{const r=await fetcher('/secure-admin/excursions/review',{method:'POST',credentials:'same-origin',redirect:'error',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:view.id,expectedRevision:view.revision,action:'renew',commandId})});if(!r.ok)throw Error();await refresh()}catch{status.textContent='Renewal unavailable. Check availability and reconcile existing payments before retrying.';renew.disabled=false}});card.append(renew,status);
     }
-    if(globalThis.__brcSharedPaymentRelease===true&&view.status!=='requested'){
+    if(terminal&&!settled){const warning=doc.createElement('p');warning.textContent='Payment or refund requires review';warning.setAttribute('role','status');card.append(warning)}
+    if(globalThis.__brcSharedPaymentRelease===true&&view.status!=='requested'&&(!settled||view.paidCents>0)&&!(expired&&view.paymentReviewRequired===false)){
      const payment=doc.createElement('button');payment.type='button';payment.textContent='Review payment';payment.addEventListener('click',async()=>{try{const {openSharedDriverPayment}=await import('./permanent-shared-payment.mjs');await openSharedDriverPayment(view.id,{doc,fetcher})}catch{payment.textContent='Payment unavailable; refresh'}});card.append(payment);
     }
     Array.from(card.querySelectorAll('details')).forEach((d,i)=>{d.open=openState.get(view.id)?.[i]===true});
-    if(integrated){const wrapper=doc.createElement('div');wrapper.className='brc-driver-excursions';wrapper.dataset.excursionId=view.id;wrapper.dataset.brcStart=String(view.pickupMs);wrapper.append(card);nextCards.push({column:column(view.status),node:wrapper})}else nodes.push(card)
+    if(settled){history.append(card);historyCount++}else if(terminal){nodes.push(card)}else if(integrated){const wrapper=doc.createElement('div');wrapper.className='brc-driver-excursions';wrapper.dataset.excursionId=view.id;wrapper.dataset.brcStart=String(view.pickupMs);wrapper.append(card);nextCards.push({column:column(view.status),node:wrapper})}else nodes.push(card)
    }
+   if(historyCount){historySummary.textContent='Completed and cancelled excursions ('+historyCount+')';history.open=historyOpen;nodes.push(history)}
    if(board.refundMaintenanceEnabled===true){
     const refunds=doc.createElement('button'),status=doc.createElement('p');refunds.type='button';refunds.textContent='Process pending reservation refunds';status.setAttribute('role','status');
     refunds.addEventListener('click',async()=>{
@@ -252,26 +266,37 @@ export function mountDriverExcursions(container,{fetcher=fetch}={}){
    const refreshButton=doc.createElement('button');refreshButton.type='button';refreshButton.textContent='Refresh excursions';refreshButton.addEventListener('click',()=>refresh());nodes.push(refreshButton);
    if(integrated){for(const old of cards)old.node.remove();cards=nextCards;place()}
    container.replaceChildren(...nodes);
-   Array.from(container.children).filter(e=>e.tagName==='DETAILS').forEach((d,i)=>{d.open=sectionOpen[i]===true});
-   for(const id of openState.keys())if(!board.bookings.some(v=>v.id===id))openState.delete(id);
+   Array.from(container.children).filter(e=>e.tagName==='DETAILS'&&e!==history).forEach(d=>{d.open=sectionOpen.get(d.children[0]?.textContent)===true});
+   if(expiryTimer!==null)clearTimeout(expiryTimer);
+   const deadlines=board.bookings.filter(v=>v.status==='awaiting_payment'&&v.holdExpiresMs>board.serverNowMs).map(v=>v.holdExpiresMs-board.serverNowMs);
+   if(deadlines.length){expiryTimer=setTimeout(()=>refresh(),Math.min(...deadlines)+50);expiryTimer.unref?.()}else expiryTimer=null;
+   for(const id of openState.keys())if(![...board.bookings,...archived].some(v=>v.id===id))openState.delete(id);
    for(const id of pickupOverrides.keys())if(!board.bookings.some(v=>v.id===id&&v.status==='requested'))pickupOverrides.delete(id);
    for(const id of pickupEstimates.keys())if(!board.bookings.some(v=>v.id===id&&v.status==='requested'))pickupEstimates.delete(id);
-  }catch{container.hidden=true;for(const c of cards)c.node.remove();cards=[]}finally{running=false}
+   for(const id of reviewChecks.keys())if(!board.bookings.some(v=>v.id===id&&v.status==='requested'&&v.revision===reviewChecks.get(id)))reviewChecks.delete(id);
+  }catch{container.hidden=true;for(const c of cards)c.node.remove();cards=[]}finally{running=false;if(rerun&&!disposed){rerun=false;void refresh()}}
  }
- refresh().finally(()=>{if(enabled&&!disposed)interval=setInterval(()=>refresh({automatic:true}),15000)});
- return ()=>{disposed=true;if(interval!==null)clearInterval(interval);for(const card of cards)card.node.remove();if(globalThis.__brcPlaceExcursions===place)delete globalThis.__brcPlaceExcursions;container.hidden=true};
+ refresh().finally(()=>{if(enabled&&!disposed){interval=setInterval(()=>refresh({automatic:true}),15000);interval.unref?.()}});
+ return ()=>{disposed=true;if(interval!==null)clearInterval(interval);if(expiryTimer!==null)clearTimeout(expiryTimer);for(const card of cards)card.node.remove();if(globalThis.__brcPlaceExcursions===place)delete globalThis.__brcPlaceExcursions;container.hidden=true};
 }
 export function mountRiderExcursions(container,{fetcher=fetch,allowRequest=false,placesLoader=loadExcursionPlaces}={}){
- let disposed=false,cleanups=[];
+ let disposed=false,cleanups=[],running=false,rerun=false,expiryTimer=null,historyOpen=false,requestEntry=null,requestPanel=null;
  async function refresh(){
+  if(disposed)return;
+  if(running){rerun=true;return}
+  running=true;
   try{
    const board=await get('/secure-rider/excursions',fetcher);const renderedAt=Date.now();
    if(disposed||!board||(!board.bookings.length&&!(allowRequest&&board.requestsEnabled))){container.hidden=true;return}
    for(const cleanup of cleanups)cleanup();cleanups=[];
-   const doc=container.ownerDocument,nodes=[],style=doc.createElement('style');style.textContent=riderStyles;nodes.push(style);container.classList.add('brc-rider-excursions');if(board.bookings.length){const heading=doc.createElement('h2');heading.textContent='Private excursions';nodes.push(heading)}
+   const doc=container.ownerDocument,nodes=[],style=doc.createElement('style');
+   const previousHistory=Array.from(container.children).find(e=>e.className==='brc-excursion-history');if(previousHistory)historyOpen=previousHistory.open;
+   const history=doc.createElement('details'),historySummary=doc.createElement('summary');history.className='brc-excursion-history';history.append(historySummary);let historyCount=0;
+   style.textContent=riderStyles;nodes.push(style);container.classList.add('brc-rider-excursions');if(board.bookings.length){const heading=doc.createElement('h2');heading.textContent='Private excursions';nodes.push(heading)}
    for(const view of board.bookings){
     const section=doc.createElement('section'),title=doc.createElement('h3'),detail=doc.createElement('p');
     section.className='brc-excursion-booking';title.textContent=view.itinerary.venueLabel?view.itinerary.venueLabel+' — '+view.itinerary.description:view.itinerary.description;const fare=view.receipt||view.accrued||view.estimate;
+    const terminal=['completed','cancelled'].includes(view.status),settled=terminal&&view.paymentReviewRequired===false;
     const awaiting=view.status==='awaiting_payment',holdOpen=awaiting&&board.serverNowMs<view.holdExpiresMs,reservation=Math.min(fare.balanceCents,Math.max(0,POLICY.reservationCents-view.paidCents));
     const state=doc.createElement('p');state.className='brc-rider-state'+(awaiting?' brc-awaiting-payment':'');state.textContent=awaiting?(holdOpen?'Awaiting reservation payment':'Reservation hold expired'):({requested:'Awaiting driver approval',confirmed:'Reservation confirmed',active:'Excursion in progress',awaiting_balance:'Final payment due',completed:'Completed',cancelled:'Cancelled',expired:'Expired'}[view.status]??view.status.replaceAll('_',' '));
     title.textContent=view.itinerary.description.split(' · Event: ')[0].split(' · Stop ')[0]||title.textContent;
@@ -287,7 +312,7 @@ export function mountRiderExcursions(container,{fetcher=fetch,allowRequest=false
     section.append(title,state,detail,prices);
     const itinerary=doc.createElement('details'),summary=doc.createElement('summary');summary.textContent='View itinerary';itinerary.append(summary);for(const [name,value] of [['Pickup',view.itinerary.pickup],['Event / stops',view.itinerary.description],['Final destination',view.itinerary.dropoff]]){const p=doc.createElement('p');p.textContent=name+': '+value;itinerary.append(p)}section.append(itinerary);
     if(view.alternatePayment){appendApprovedAlternatePayment(section,view.alternatePayment,{now:()=>board.serverNowMs+Math.max(0,Date.now()-renderedAt),readLatest:async()=>{const latest=await get('/secure-rider/excursions',fetcher);return latest.bookings.find(v=>v.id===view.id)?.alternatePayment}})}
-    else if(board.paymentsEnabled===true&&['awaiting_payment','awaiting_balance','expired','cancelled'].includes(view.status)){
+    else if(board.paymentsEnabled===true&&['awaiting_payment','awaiting_balance','expired','cancelled'].includes(view.status)&&!(view.paymentReviewRequired===false&&(!awaiting||!holdOpen))){
      const purpose=view.status==='awaiting_balance'?'balance':'reservation',open=doc.createElement('button'),verify=doc.createElement('button'),status=doc.createElement('p'),link=doc.createElement('a');
      open.type=verify.type='button';open.className=link.className='brc-rider-pay';open.textContent=purpose==='balance'?'Pay '+currency(fare.balanceCents)+' final balance':'Pay '+currency(reservation)+' reservation';verify.textContent='Verify payment';status.setAttribute('role','status');link.hidden=true;link.textContent='Continue to secure Square checkout';link.target='_blank';link.rel='noopener noreferrer';
      const canOpen=purpose==='balance'||(view.status==='awaiting_payment'&&board.serverNowMs<view.holdExpiresMs);open.hidden=!canOpen;
@@ -306,6 +331,7 @@ export function mountRiderExcursions(container,{fetcher=fetch,allowRequest=false
      }
      open.addEventListener('click',()=>payment('open'));verify.addEventListener('click',()=>payment('verify'));section.append(open,link,verify,status);if(canOpen){const support=doc.createElement('p');support.className='brc-excursion-note';support.textContent='Secure online payment powered by Square.';section.append(support);appendAlternatePaymentChoices(section,purpose)}
     }
+    if(terminal&&!settled&&view.paymentReviewRequired===true){const review=doc.createElement('p');review.textContent='Payment or refund needs driver review. Contact Big Red before paying again.';section.append(review)}
     if(view.status==='cancelled'&&view.refundStatus==='completed'){const refund=doc.createElement('p');refund.textContent='Reservation refund completed.';section.append(refund)}
     if(view.status==='cancelled'&&view.refundDueCents>0){const refund=doc.createElement('p');refund.textContent='Refund '+currency(view.refundDueCents)+' · '+(view.refundStatus==='completed'?'Completed':'Pending verification');section.append(refund)}
     if(board.cancellationEnabled===true&&['requested','awaiting_payment','confirmed'].includes(view.status)){
@@ -315,19 +341,25 @@ export function mountRiderExcursions(container,{fetcher=fetch,allowRequest=false
       cancel.disabled=true;try{const r=await fetcher('/secure-rider/excursions/cancel',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',redirect:'error',cache:'no-store',body:JSON.stringify({id:view.id,expectedRevision:view.revision,commandId})});if(!r.ok)throw Error();await refresh()}catch{status.textContent='Unable to confirm cancellation. Refresh before retrying.';cancel.disabled=false}
      });section.append(cancel,status);
     }
-    nodes.push(section);
+    if(settled){history.append(section);historyCount++}else nodes.push(section);
    }
+   if(historyCount){historySummary.textContent='Completed and cancelled excursions ('+historyCount+')';history.open=historyOpen;nodes.push(history)}
    if(board.bookings.length){const button=doc.createElement('button');button.type='button';button.className='brc-excursion-refresh';button.textContent='Update excursion status';button.addEventListener('click',refresh);nodes.push(button)}
    container.replaceChildren(...nodes);
    if(allowRequest&&board.requestsEnabled===true){
+    if(requestEntry&&requestPanel&&!requestPanel.hidden){container.append(requestEntry,requestPanel)}else{
     const entry=doc.createElement('button'),name=doc.createElement('strong'),caption=doc.createElement('span'),panel=doc.createElement('div');entry.type='button';entry.className='brc-excursion-entry';name.textContent='Private Excursions';caption.textContent='Private hourly transportation · $60/hr';entry.append(name,caption);panel.hidden=true;entry.setAttribute('aria-expanded','false');
-    entry.addEventListener('click',()=>{panel.hidden=!panel.hidden;entry.setAttribute('aria-expanded',String(!panel.hidden));if(!panel.hidden&&!panel.childElementCount)renderRequest(panel,{fetcher,refresh,venues:board.venues,serverNowMs:board.serverNowMs,placesLoader})});
-    container.append(entry,panel);
+    entry.addEventListener('click',()=>{panel.hidden=!panel.hidden;entry.setAttribute('aria-expanded',String(!panel.hidden));if(!panel.hidden&&!panel.childElementCount)renderRequest(panel,{fetcher,refresh:()=>{panel.hidden=true;return refresh()},venues:board.venues,serverNowMs:board.serverNowMs,placesLoader})});
+    requestEntry=entry;requestPanel=panel;container.append(entry,panel);
+    }
    }
+   if(expiryTimer!==null)clearTimeout(expiryTimer);
+   const deadlines=board.bookings.filter(v=>v.status==='awaiting_payment'&&v.holdExpiresMs>board.serverNowMs).map(v=>v.holdExpiresMs-board.serverNowMs);
+   if(deadlines.length){expiryTimer=setTimeout(()=>refresh(),Math.min(...deadlines)+50);expiryTimer.unref?.()}else expiryTimer=null;
    container.hidden=false;
-  }catch{container.hidden=true}
+  }catch{container.hidden=true}finally{running=false;if(rerun&&!disposed){rerun=false;void refresh()}}
  }
- refresh();return ()=>{disposed=true;for(const cleanup of cleanups)cleanup();cleanups=[];container.hidden=true};
+ refresh();return ()=>{disposed=true;if(expiryTimer!==null)clearTimeout(expiryTimer);for(const cleanup of cleanups)cleanup();cleanups=[];container.hidden=true};
 }
 
 
