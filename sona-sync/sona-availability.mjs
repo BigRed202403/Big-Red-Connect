@@ -74,7 +74,7 @@ export async function syncAvailability({plan,inboxId,apiKey,fetcher,enabled=fals
   const headers={Authorization:apiKey,'Quo-Api-Version':'2026-03-30','Content-Type':'application/json'};
   const request=async (method,body)=>{
     let r;
-    try{r=await fetcher(url+(method==='GET'?'?include=businessHours':''),{method,headers,redirect:'error',...(body?{body:JSON.stringify(body)}:{})})}catch{throw Error('Quo availability request failed')}
+    try{r=await fetcher(url+(method==='GET'?'?include=businessHours':''),{method,headers,redirect:'manual',...(body?{body:JSON.stringify(body)}:{})})}catch{throw Error('Quo availability request failed')}
     if(!r.ok)throw Error('Quo availability HTTP '+r.status);
     let data;try{data=(await r.json()).data}catch{throw Error('Invalid Quo availability response')}
     if(data?.id!==inboxId||!data.businessHours)throw Error('Unexpected Quo inbox response');
