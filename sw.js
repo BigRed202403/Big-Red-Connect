@@ -2,7 +2,7 @@
 // iOS-safe: network-first for HTML navigations (detected by Accept header),
 // cache-first for static assets.
 
-const CACHE_NAME = "bigredconnect-v7"; // <-- bump this every SW change
+const CACHE_NAME = "bigredconnect-v8"; // <-- bump this every SW change
 
 const OFFLINE_FILES = [
   "/index.html",
