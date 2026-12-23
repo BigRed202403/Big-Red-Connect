@@ -1,0 +1,18 @@
+# Availability-aware SMS fallback — staged policy
+
+Production remains untouched. Native Sona Messaging remains set to After hours; Sona calling is unaffected. The verified live booking Worker currently accepts only signed Quo message.received verification messages at /webhooks/quo/inbound-verification. The quo-sms Worker is outbound plus private availability RPC, not the inbound webhook. The same existing authenticated Quo account can be used; no subscriptions or new keys are proposed.
+
+## Candidate policy
+- Only explicitly recognizable new ride inquiries are eligible. Ambiguous messages, existing-ride logistics, payment, verification, opt-out and support keywords remain manual. No independent booking/quote.
+- Online never auto-replies; Away/Offline may send one concise static response per sender per continuous off-duty period. Fail closed for uncertain state, confirmed/active reservation or unknown reservation lookup, and recent/unknown outbound communication.
+- Recheck status, reservation and history immediately before sending. Atomic claim before send; retain claims on ambiguous delivery outcome.
+- No generalized AI classification or blanket notification muting. No SMS sent in tests.
+
+## Remaining integration / release gates
+1. Extend the existing signed ingress only after signature, timestamp, event+inbox+org, one-to-one text and E.164 validations; take the unchanged verification branch first. Pass only ordinary eligible messages to a private callback. Keep webhook acknowledgement behavior for other messages, and never expose inbound tokens or raw message text in logs.
+2. Route via existing private gateway service binding to the quo-sms private entrypoint. The booking Worker is at its previous 64-variable limit; avoid adding bindings there. Existing canonical booking/profile authority must implement an exact phone-based boolean reservation check (confirmed or active), no personal information returned. Unknown/missing authoritative data must not mean false.
+3. Persist an opaque off-duty epoch in the existing serialized availability coordinator, increment only on transition from online to off duty (including automatic cutoff), maintain across Away/Offline changes. Store event-id and keyed phone+epoch claims atomically in SQLite; bounded retention (at least webhook replay window and current epoch). Use private keyed digest, not raw phone storage. Recheck duty atomically with claim and immediately before sending; implement bounded API timeout and no redirect, no retry on ambiguous delivery. Verify current Quo history API shape and use at least a conservative recent-outbound exclusion. Existing outbound key remains in quo-sms.
+4. Implement real private server adapters, verify signature/replay protections and authorization, runtime tests, mock Quo responses and private RPC integration. Preserve active scripts/modules/bindings/compatibility/flags; current source must be re-read immediately before applying a patch. Do not replace live booking or SMS script wholesale. No automatic customer sends during testing.
+5. Release with all custom sends disabled and rollback versions verified. Only after end-to-end acceptance and explicit authorized cutover, set native Sona Messaging to Never (only SMS), verify no ongoing Sona threads, leave native auto-replies disabled, then activate sole-responder flag. If either fails, keep custom sends disabled and restore native after-hours Sona Messaging. Existing call routing and notifications unchanged.
+
+Tests: node --test sms-fallback.test.mjs (34 mocked policy tests). These cover policy branches only; do not imply the runtime adapters or production release are complete.
