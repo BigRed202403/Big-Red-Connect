@@ -80,7 +80,7 @@ export class AvailabilityCoordinator {
     }else if(s.status==='offline'||s.shiftStartedAt===null||!s.mode){
       s.mode=mode??(status==='online'?'driving':'non-driving');
       s.shiftStartedAt=Math.min(eventAt,now);
-    }else if(mode!=null&&mode!==s.mode){
+    }else if(mode!=null&&(mode!==s.mode||!planAvailability({...s,now}).shiftExpiresAt)){
       s.mode=mode;
       s.shiftStartedAt=Math.min(eventAt,now);
     }
