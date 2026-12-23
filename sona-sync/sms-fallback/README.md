@@ -1,21 +1,27 @@
-# Availability-aware SMS fallback — staged policy
+# Availability-aware Overnight Dispatch SMS — production activated (2026-12-23 America/Chicago)
 
-Production remains untouched. Native Sona Messaging remains set to After hours; Sona calling is unaffected. The verified live booking Worker currently accepts only signed Quo message.received verification messages at /webhooks/quo/inbound-verification. The quo-sms Worker is outbound plus private availability RPC, not the inbound webhook. The same existing authenticated Quo account can be used; no subscriptions or new keys are proposed.
+Status: **deployed and configuration-verified**, pending first controlled incoming SMS/carrier-delivery acceptance test. This supersedes staged-policy status. Implementation checkpoint: `79b1c8c1776cb358ae905a5bc1e305f97c2e43ab`.
 
-## Candidate policy
-- Only explicitly recognizable new ride inquiries are eligible. Ambiguous messages, existing-ride logistics, payment, verification, opt-out and support keywords remain manual. No independent booking/quote.
-- Online never auto-replies; Away/Offline may send one concise static response per sender per continuous off-duty period. Fail closed for uncertain state, confirmed/active reservation or unknown reservation lookup, and recent/unknown outbound communication.
-- Recheck status, reservation and history immediately before sending. Atomic claim before send; retain claims on ambiguous delivery outcome.
-- No generalized AI classification or blanket notification muting. No SMS sent in tests.
+## Active production versions (100%)
+| Worker | Active version | Prior rollback version |
+| --- | --- | --- |
+| quo-sms | f869f6c9-d293-431b-982e-ee1f9d0d1a1a | 7aeb5e68-cd2f-41e1-a610-6dc71da2e221 |
+| bigred-admin-gateway | 1e7f0959-ee0c-4e15-8ac4-e3f284a02ecd | b84dc5ef-1cb4-46e8-94a8-b430a226e8a2 |
+| bigred-secure-production-candidate | b1f8df7e-c9c1-43bb-af81-921fd215e293 | 2df02fd5-ad3b-4c5f-a087-eded593b203b |
 
-## Remaining integration / release gates
-1. Extend the existing signed ingress only after signature, timestamp, event+inbox+org, one-to-one text and E.164 validations; take the unchanged verification branch first. Pass only ordinary eligible messages to a private callback. Keep webhook acknowledgement behavior for other messages, and never expose inbound tokens or raw message text in logs.
-2. Route via existing private gateway service binding to the quo-sms private entrypoint. The booking Worker is at its previous 64-variable limit; avoid adding bindings there. Existing canonical booking/profile authority must implement an exact phone-based boolean reservation check (confirmed or active), no personal information returned. Unknown/missing authoritative data must not mean false.
-3. Persist an opaque off-duty epoch in the existing serialized availability coordinator, increment only on transition from online to off duty (including automatic cutoff), maintain across Away/Offline changes. Store event-id and keyed phone+epoch claims atomically in SQLite; bounded retention (at least webhook replay window and current epoch). Use private keyed digest, not raw phone storage. Recheck duty atomically with claim and immediately before sending; implement bounded API timeout and no redirect, no retry on ambiguous delivery. Verify current Quo history API shape and use at least a conservative recent-outbound exclusion. Existing outbound key remains in quo-sms.
-4. Implement real private server adapters, verify signature/replay protections and authorization, runtime tests, mock Quo responses and private RPC integration. Preserve active scripts/modules/bindings/compatibility/flags; current source must be re-read immediately before applying a patch. Do not replace live booking or SMS script wholesale. No automatic customer sends during testing.
-5. Release with all custom sends disabled and rollback versions verified. Only after end-to-end acceptance and explicit authorized cutover, set native Sona Messaging to Never (only SMS), verify no ongoing Sona threads, leave native auto-replies disabled, then activate sole-responder flag. If either fails, keep custom sends disabled and restore native after-hours Sona Messaging. Existing call routing and notifications unchanged.
+Immediate kill switch: deploy quo-sms version 7b463924-36b4-4280-8293-c1ba93eab111 (identical integration code; both SMS flags false). If desired, restore Quo Sona Messaging After hours only after custom sends disabled. For complete code rollback then revert booking, gateway, and quo-sms to prior versions above. Keep all Durable Object namespaces and existing bindings intact.
 
-Tests: node --test sms-fallback.test.mjs (34 mocked policy tests). These cover policy branches only; do not imply the runtime adapters or production release are complete.
+## Verified rollout
+- 69/69 consolidated tests passed before deployment: policy, signed ingress, mocked Quo history and sends, reservation exclusions, claim/replay, SQLite canonical schema, actual coordinator fixture and exact anchored production transforms. No customer-facing SMS sent by the test suite.
+- Downloaded exact active version modules (not latest uploads). The inactive temporary Sona release-test route was not reintroduced. Uploaded all three versions disabled, checked all original bindings/runtime settings were preserved, no modules removed, only intended modules changed. Cloudflare compiled and registered new named RPC handlers. Deployed at 100% with both SMS flags false.
+- Owner-protected live availability health reloaded and returned Offline, routing off-duty, lastSync updated, no reservation override. Quo open inbox showed Inbox cleared. Native Sona Messaging was explicitly changed from After hours to Never; UI subsequently showed Activate rather than Manage. No voice flow or notification changes.
+- Activated quo-sms with only two plain-text flags changed to true: BRC_SMS_FALLBACK_ENABLED and BRC_SMS_SOLE_RESPONDER_VERIFIED. All eight modules byte-identical to disabled candidate, existing bindings and runtime preserved. Cloudflare confirmed active version at 100%.
+- No new services, credentials, subscriptions, migrations, or public endpoints. No blanket notification suppression.
 
-## Signed ingress patch validation
-`patch-signed-ingress.mjs` is an anchor-checked transformation against the current actual deployed webhook source. Optional ordinary-message callback is absent by default, and verification retains its 503 retry behavior. Valid signed messages, malformed verification, bad signature, wrong inbox/org, groups, media, outgoing and stale events, callback omission and callback errors were tested with synthetic signed requests. Combined result: 49/49 passed using `BRC_LIVE_FIXTURE_DIR` pointing to an isolated local copy of the deployed webhook and phone normalizer. The live source copy is not committed. This does not wire the callback or enable live sends. Runtime adapters and controlled cutover remain required.
+## Behavior and operating limits
+Online: ordinary text intake remains manual and no automated fallback. Away/Limited and Offline: eligible explicit new ride inquiries may receive once per continuous off-duty period: “Big Red Connect is unavailable for immediate pickups. Request a future ride at BigRedConnectOKC.com or text us about an existing reservation.” Existing availability cutoffs (driving 4 AM, non-driving 11 PM, confirmed reservation override) are unchanged. Existing driver approval required for rides.
+
+Verification messages use original path. Existing/active or confirmed bookings, payments, opt-outs, ambiguous texts, and recent outbound threads are excluded. Uncertain state or lookup fails closed, including unresolved identity in the presence of an active excursion. Duplicate and replay protection is persistent; ambiguous sends are not retried. API acceptance is not carrier delivery confirmation. Native Sona voice remains separate. Routine Quo notifications remain active.
+
+## Remaining acceptance
+No real inbound test or carrier delivery was performed in this session. Owner can use a separate test phone with no recent outgoing Quo conversation or existing reservation, while Command Center is Offline, to send “I need a ride now”; expected single reply, no duplicate on repeat, no auto-response while Online, and no interference with verification/reservations. Do not claim verified live SMS delivery until observed. If issue, use kill-switch version above before restoring native messaging.
