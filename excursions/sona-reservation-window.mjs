@@ -15,3 +15,11 @@ export function readSonaReservationWindow(sql,id,now=Date.now()){
  }else if(b.driverApproved!==true||!whole(b.paidCents)||b.paidCents<6000)return null;
  return {bookingId:id,startsAt:w.startMs,endsAt:w.endMs};
 }
+
+// Owner-only selector: bounded and stripped of personal or financial data.
+export function listSonaReservationWindows(sql,now=Date.now()){
+ if(!whole(now))throw Error('invalid clock');
+ const rows=sql.exec("SELECT id, COALESCE(json_extract(record,'$.kind'),'excursion') AS kind FROM booking_state WHERE json_extract(record,'$.status') IN ('confirmed','active') AND json_extract(record,'$.window.endMs')>? ORDER BY json_extract(record,'$.window.startMs') LIMIT 101",now).toArray();
+ if(rows.length>100)throw Error('reservation list requires review');
+ return rows.flatMap(row=>{const w=readSonaReservationWindow(sql,row.id,now);return w?[{...w,kind:row.kind==='standard'?'standard':'excursion'}]:[]});
+}

@@ -19,6 +19,7 @@ export class SonaAvailabilityState extends DurableObject {
 export class PrivateSonaAvailability extends WorkerEntrypoint {
   #stub(){if(this.env.BRC_SONA_RPC_ENABLED!=='true'||!this.env.SONA_AVAILABILITY||!/^PN[A-Za-z0-9_-]+$/.test(this.env.QUO_INBOX_ID??''))throw Error('Sona availability unavailable');return this.env.SONA_AVAILABILITY.getByName(this.env.QUO_INBOX_ID)}
   recordStatus(event){return this.#stub().recordStatus(event)}
+  listReservations(){if(this.env.BRC_SONA_RESERVATION_OVERRIDE_ENABLED!=='true'||this.env.BRC_SONA_RPC_ENABLED!=='true'||!this.env.SONA_RESERVATION_LOOKUP)throw Error('Reservation lookup disabled');return this.env.SONA_RESERVATION_LOOKUP.listWindows()}
   approveReservation(id){if(this.env.BRC_SONA_RESERVATION_OVERRIDE_ENABLED!=='true')throw Error('Reservation override disabled');return this.#stub().approveReservation(id)}
   inspect(){return this.#stub().inspect()}
 }

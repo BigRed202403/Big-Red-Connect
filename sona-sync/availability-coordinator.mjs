@@ -10,7 +10,7 @@ function view(s,plan){
   const routing=plan.reason==='on-duty'||plan.reason==='reservation-override'?'on-duty':'off-duty';
   const verified=['updated','unchanged'].includes(s.lastSync);
   const lastSync=verified&&s.lastAppliedHours!==JSON.stringify(plan.businessHours)?'pending':s.lastSync;
-  return {manualStatus:s.status,operatingMode:s.mode,effectiveStatus:routing==='on-duty'?'online':plan.reason==='limited-availability'?'away':'offline',lastSync,reason:plan.reason,expiresAt:plan.expiresAt,shiftExpiresAt:plan.shiftExpiresAt,routing};
+  return {manualStatus:s.status,operatingMode:s.mode,effectiveStatus:routing==='on-duty'?'online':plan.reason==='limited-availability'?'away':'offline',lastSync,reservationApproval:s.reservationApproval??null,reason:plan.reason,expiresAt:plan.expiresAt,shiftExpiresAt:plan.shiftExpiresAt,routing};
 }
 // One instance per inbox. All status and alarm operations pass through the same serial queue.
 export class AvailabilityCoordinator {

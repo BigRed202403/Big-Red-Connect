@@ -11,14 +11,16 @@ export function sonaStatusSummary(data,publicStatus){
   const sync=verified?'Synced':data.lastSync==='dry-run'?'Dry run — not live':data.lastSync==='retry-pending'?'Sync failed — retry pending':'Not verified';
   const cutoff=Number.isFinite(data.shiftExpiresAt)?' • Cutoff '+new Date(data.shiftExpiresAt).toLocaleTimeString('en-US',{timeZone:'America/Chicago',hour:'numeric',minute:'2-digit'}):'';
   const discrepancy=publicStatus&&publicStatus!==data.effectiveStatus?' • Website status differs':'';
-  return mode+cutoff+' • Effective: '+effective+' • '+(verified?'Intake: ':'Desired intake: ')+route+' • '+sync+discrepancy;
+  const approved=data.reservationApproval;
+  const exception=approved&&Number.isFinite(approved.startsAt)&&Number.isFinite(approved.endsAt)?' • Reservation exception approved: '+new Date(approved.startsAt).toLocaleString('en-US',{timeZone:'America/Chicago',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})+' to '+new Date(approved.endsAt).toLocaleString('en-US',{timeZone:'America/Chicago',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'';
+  return mode+cutoff+' • Effective: '+effective+' • '+(verified?'Intake: ':'Desired intake: ')+route+' • '+sync+discrepancy+exception;
 }
 const controls=`<div id="sonaControls" style="margin:12px 0">
 <label for="sonaMode" style="display:block;font-weight:700;margin-bottom:6px;">Operating mode</label>
 <select class="field" id="sonaMode" aria-label="Operating mode"><option value="">Keep current / automatic</option><option value="driving">Driving — 4 AM cutoff</option><option value="non-driving">Non-driving — 11 PM cutoff</option></select>
 <p id="sonaReadout" role="status" aria-live="polite" style="font-size:.9rem;margin:8px 0">Checking Sona synchronization…</p>
 </div>`;
-export function enhanceSonaCommandCenter(html){
+export function enhanceSonaCommandCenter(html,{reservations=false}={}){
   // Exact unique anchors: reject drift rather than silently generate a partly wired page.
   const replace=(before,after)=>{if(html.split(before).length!==2)throw Error('Sona Command Center anchor mismatch');html=html.replace(before,()=>after)};
   replace('        <div class="vehicle-control" style="margin:12px 0;">',controls+'        <div class="vehicle-control" style="margin:12px 0;">');
@@ -62,5 +64,56 @@ async function loadStatus(){`);
 }`);
   replace("$('saveStatusBtn').onclick=saveStatus;","$('saveStatusBtn').onclick=saveStatus;$('statusSelect').addEventListener('change',updateSonaModeControl);");
   replace("setInterval(pollMusic,10000);","setInterval(pollMusic,10000);setInterval(()=>{if(!document.hidden&&!sonaSavePending)void loadSonaAvailability()},60000);");
+  if(reservations){
+    replace('<p id="sonaReadout"',`<details id="sonaReservationPanel" style="margin:8px 0"><summary>Reservation exception</summary>
+<p style="font-size:.9rem">Extend Online intake for one confirmed reservation. Limited Availability and Offline still block immediate requests.</p>
+<button class="btn ghost" id="sonaReservationLoad" type="button">Load confirmed reservations</button>
+<select class="field" id="sonaReservationSelect" aria-label="Confirmed reservation" disabled><option value="">Select a reservation</option></select>
+<button class="btn red" id="sonaReservationApprove" type="button" disabled>Approve exception</button>
+<button class="btn ghost" id="sonaReservationClear" type="button">Clear exception</button>
+<p id="sonaReservationMessage" role="status" aria-live="polite" style="font-size:.9rem"></p>
+</details><p id="sonaReadout"`);
+    replace('async function loadStatus(){',`
+let sonaReservationBusy=false;
+function updateSonaReservationButtons(){
+  $('sonaReservationLoad').disabled=sonaReservationBusy;
+  $('sonaReservationSelect').disabled=sonaReservationBusy||$('sonaReservationSelect').options.length<2;
+  $('sonaReservationApprove').disabled=sonaReservationBusy||!$('sonaReservationSelect').value||state.status==='offline';
+  $('sonaReservationClear').disabled=sonaReservationBusy;
+}
+async function loadSonaReservations(){
+  if(sonaReservationBusy)return;
+  sonaReservationBusy=true;updateSonaReservationButtons();
+  const select=$('sonaReservationSelect');select.replaceChildren();
+  const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='Select a reservation';select.append(placeholder);
+  try{
+    const data=await jsonFetch('/secure-admin/sona-reservation');
+    if(!Array.isArray(data?.reservations))throw Error('Invalid response');
+    for(const r of data.reservations){
+      if(!/^[A-Za-z0-9_-]{1,200}$/.test(r?.bookingId??'')||!Number.isFinite(r.startsAt)||!Number.isFinite(r.endsAt))continue;
+      const option=document.createElement('option');option.value=r.bookingId;
+      option.textContent=(r.kind==='excursion'?'Excursion':'Regular reservation')+' • '+fmt(r.startsAt)+' – '+fmt(r.endsAt);
+      select.append(option);
+    }
+    $('sonaReservationMessage').textContent=select.options.length>1?'Select a confirmed reservation window.':'No eligible confirmed reservations.';
+  }catch{$('sonaReservationMessage').textContent='Unable to load confirmed reservations.'}
+  finally{sonaReservationBusy=false;updateSonaReservationButtons()}
+}
+async function saveSonaReservation(clear=false){
+  if(sonaReservationBusy)return;
+  const bookingId=clear?null:$('sonaReservationSelect').value;
+  if(!clear&&(!bookingId||state.status==='offline'))return;
+  sonaReservationBusy=true;updateSonaReservationButtons();
+  try{
+    const response=await jsonFetch('/secure-admin/sona-reservation',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({bookingId})});
+    const verified=['updated','unchanged'].includes(response?.status);
+    $('sonaReservationMessage').textContent=verified?(clear?'Exception cleared.':'Exception approved; applies only while Online.'):'Exception change not verified — check Sona synchronization.';
+  }catch{$('sonaReservationMessage').textContent='Exception not approved or service unavailable. Existing status unchanged.'}
+  finally{sonaReservationBusy=false;updateSonaReservationButtons();void loadSonaAvailability()}
+}
+async function loadStatus(){`);
+    replace("if($('statusSelect').value==='offline')mode.value='';","if($('statusSelect').value==='offline')mode.value='';updateSonaReservationButtons();");
+    replace("$('statusSelect').addEventListener('change',updateSonaModeControl);","$('statusSelect').addEventListener('change',updateSonaModeControl);$('sonaReservationLoad').onclick=loadSonaReservations;$('sonaReservationSelect').onchange=updateSonaReservationButtons;$('sonaReservationApprove').onclick=()=>saveSonaReservation();$('sonaReservationClear').onclick=()=>saveSonaReservation(true);");
+  }
   return html;
 }
