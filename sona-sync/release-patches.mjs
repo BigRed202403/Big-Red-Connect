@@ -36,3 +36,17 @@ export function patchSms(source){
  return source+"\nexport {PrivateSonaAvailability,SonaAvailabilityState,PublicSonaStatus} from './availability-runtime.mjs';\n";
 }
 export const patchStatus=patchStatusWorker;
+
+// Actual protected page is served by the booking Worker, not the broader gateway route.
+// Reuse its existing private gateway service so no additional text/secret variable is needed.
+export function patchPrivateRoutingEntrypoint(source){
+ const anchor=" status(){return {configured:privateRoutingConfigured(this.env)};}";
+ return once(source,anchor,anchor+"\n sonaUiFlags(){return {enabled:this.env.BRC_SONA_SYNC_ENABLED==='true',reservations:this.env.BRC_SONA_RESERVATION_OVERRIDE_ENABLED==='true'}}");
+}
+export function patchDriverPageRelease(source){
+ const anchor="   const h=new Headers(res.headers);";
+ return "import {enhanceSonaCommandCenter} from './command-center-availability.mjs';\n"+once(source,anchor,`   if(u.pathname==='/secure-admin/command-center'){
+    try{const flags=await env.PRIVATE_ROUTING.sonaUiFlags();if(flags?.enabled===true)next=enhanceSonaCommandCenter(next,{reservations:flags.reservations===true})}catch{/* Preserve existing owner page if optional Sona enhancement unavailable. */}
+   }
+`+anchor);
+}
