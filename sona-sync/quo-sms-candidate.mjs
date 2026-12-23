@@ -70,4 +70,4 @@ export default {
 };
 
 // Private service RPC and durable alarm only; the existing SMS HTTP handler is unchanged.
-export {PrivateSonaAvailability,SonaAvailabilityState} from './availability-runtime.mjs';
+export {PrivateSonaAvailability,SonaAvailabilityState,PublicSonaStatus} from './availability-runtime.mjs';

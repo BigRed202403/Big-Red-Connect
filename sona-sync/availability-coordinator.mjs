@@ -74,5 +74,13 @@ export class AvailabilityCoordinator {
     return this.#reconcile(s);
   })}
   alarm(){return this.#serial(async()=>this.#reconcile(await this.#read()))}
+  // Read-only public projection: no new write, no Quo call, no shift metadata returned.
+  // Read persisted desired state without waiting for the Quo network synchronization queue.
+  async publicStatus(receipt){
+    const s=await this.#read();
+    const eventAt=Date.parse(receipt?.lastUpdated);
+    if(!['online','away','offline'].includes(receipt?.status)||!validTime(eventAt)||eventAt!==s.eventAt||receipt.status!==s.status)return {status:'offline'};
+    return {status:view(s,planAvailability({...s,now:this.now()})).effectiveStatus};
+  }
   inspect(){return this.#serial(async()=>{const s=await this.#read();const plan=planAvailability({...s,now:this.now()});return {status:s.status,...view(s,plan)}})}
 }
