@@ -115,7 +115,9 @@ export class AvailabilityCoordinator {
     const s=await this.#read();
     const eventAt=Date.parse(receipt?.lastUpdated);
     if(!['online','away','offline'].includes(receipt?.status)||!validTime(eventAt)||eventAt!==s.eventAt||receipt.status!==s.status)return {status:'offline'};
-    return {status:view(s,planAvailability({...s,now:this.now()})).effectiveStatus};
+    const effective=view(s,planAvailability({...s,now:this.now()}));
+    if(effective.effectiveStatus==='online'&&!['updated','unchanged'].includes(effective.lastSync))return {status:'offline'};
+    return {status:effective.effectiveStatus};
   }
   inspect(){return this.#serial(async()=>{const s=await this.#read();const plan=planAvailability({...s,now:this.now()});return {status:s.status,...view(s,plan)}})}
 }
