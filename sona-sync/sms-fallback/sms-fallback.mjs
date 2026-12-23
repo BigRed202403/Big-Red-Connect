@@ -1,6 +1,6 @@
 // Pure policy for the signed Quo ingress. No network calls at module load.
 // The integration must supply trusted availability, reservation and atomic claim adapters.
-export const FALLBACK_TEXT = "Big Red Connect is unavailable for immediate pickups. Request a future ride at BigRedConnectOKC.com or text us about an existing reservation.";
+export const FALLBACK_TEXT = "Thank you for contacting Big Red Connect! We're currently unavailable for immediate pickups. To request a future ride, please visit BigRedConnectOKC.com. You may also leave us a message, and we'll respond when we're available. This is an automated reply.";
 const phone = p => typeof p === 'string' && /^\+1[2-9]\d{9}$/.test(p);
 const id = v => typeof v === 'string' && /^AC[A-Za-z0-9_-]{1,126}$/.test(v);
 const period = v => typeof v === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(v);
