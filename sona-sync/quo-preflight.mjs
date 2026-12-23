@@ -4,7 +4,7 @@ export async function readQuoPreflight({enabled=false,inboxId,apiKey,fetcher}={}
  if(!enabled)return {status:'disabled'};
  if(!/^PN[A-Za-z0-9_-]+$/.test(inboxId??'')||typeof apiKey!=='string'||!apiKey||typeof fetcher!=='function')return {status:'unavailable'};
  try{
-  const res=await fetcher('https://api.quo.com/phone-numbers/'+inboxId+'?include=businessHours',{method:'GET',headers:{Authorization:apiKey,'Quo-Api-Version':'2026-03-30'},redirect:'error'});
+  const res=await fetcher('https://api.quo.com/phone-numbers/'+inboxId+'?include=businessHours',{method:'GET',headers:{Authorization:apiKey,'Quo-Api-Version':'2026-03-30'},redirect:'manual'});
   if(!res.ok)return {status:'unavailable',httpStatus:res.status};
   const data=(await res.json()).data, hours=data?.businessHours;
   if(data?.id!==inboxId||typeof hours?.enabled!=='boolean'||typeof hours?.timezone!=='string'||!hours?.schedule||!days.every(d=>Object.hasOwn(hours.schedule,d)))return {status:'unverified'};
