@@ -1,3 +1,4 @@
+import {handleSonaReservation} from './sona-sync/owner-reservation-hook.mjs';
 import {enhanceSonaCommandCenter} from './sona-sync/command-center-availability.mjs';
 import {attachSonaStatusReceipt} from './sona-sync/owner-status-hook.mjs';
 import {createOperationalAdminHost} from './excursions/operational-app-host.mjs';
@@ -52,6 +53,8 @@ export default {
     if (!ctx.access) return new Response('Cloudflare Access required', { status: 401 });
     const identity = await ctx.access.getIdentity();
     if (identity?.email?.toLowerCase() !== owner) return new Response('Unauthorized', { status: 403 });
+    const sonaReservationResponse=await handleSonaReservation({request,identity,env});
+    if(sonaReservationResponse)return sonaReservationResponse;
     // Owner-only Sona sync health; absent feature flag preserves current routes.
     if (url.pathname === '/secure-admin/sona-availability' && env.BRC_SONA_SYNC_ENABLED === 'true' && request.method === 'GET' && !identity.service_token_id && !identity.service_token_name && identity.service_token_status !== true) {
       try { const result = await env.SONA_AVAILABILITY_RPC.inspect(); return Response.json(result, {headers:{'Cache-Control':'no-store, private'}}); }

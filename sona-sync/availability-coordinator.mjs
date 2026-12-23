@@ -2,6 +2,9 @@ import {planAvailability} from './sona-availability.mjs';
 const KEY='sona-availability-state-v1';
 const initial=()=>({status:'offline',mode:null,shiftStartedAt:null,eventAt:0,reservationOverride:null,overrideAt:0,lastSync:'pending'});
 const retryMs=300000;
+const leaseMs=300000,refreshMs=240000;
+const bookingId=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,200}$/.test(x);
+const validWindow=(w,id,now)=>w?.bookingId===id&&validTime(w.startsAt)&&validTime(w.endsAt)&&w.endsAt>w.startsAt&&w.endsAt>now&&w.endsAt-w.startsAt<=26*3600000;
 const validTime=x=>Number.isSafeInteger(x)&&x>0;
 function view(s,plan){
   const routing=plan.reason==='on-duty'||plan.reason==='reservation-override'?'on-duty':'off-duty';
@@ -12,7 +15,7 @@ function view(s,plan){
 // One instance per inbox. All status and alarm operations pass through the same serial queue.
 export class AvailabilityCoordinator {
   #tail=Promise.resolve();
-  constructor({storage,sync,now=Date.now}){this.storage=storage;this.sync=sync;this.now=now}
+  constructor({storage,sync,verifyReservation,now=Date.now}){this.storage=storage;this.sync=sync;this.now=now;this.verifyReservation=verifyReservation}
   #serial(fn){const next=this.#tail.then(fn,fn);this.#tail=next.catch(()=>{});return next}
   async #read(){return await this.storage.get(KEY)??initial()}
   async #save(state,alarm){
@@ -21,10 +24,30 @@ export class AvailabilityCoordinator {
     await this.storage.put(KEY,state);
   }
   async #reconcile(state){
-    const now=this.now();
+    let now=this.now(),reservationCheck=Infinity;
+    if(state.reservationApproval){
+      const approved=state.reservationApproval;
+      state.reservationOverride=null;
+      if(approved.endsAt<=now){state.reservationApproval=null;}
+      else if(state.status==='online'){
+        if(approved.startsAt>now)reservationCheck=approved.startsAt;
+        else{
+          let actual,failed=false;
+          try{actual=await this.verifyReservation(approved.bookingId)}catch{failed=true}
+          now=this.now();
+          if(failed){reservationCheck=Math.min(now+refreshMs,approved.endsAt)}
+          else if(!validWindow(actual,approved.bookingId,now)||actual.startsAt!==approved.startsAt||actual.endsAt!==approved.endsAt){state.reservationApproval=null}
+          else{
+            // A short, independently expiring lease bounds exposure if cancellation or a lookup outage occurs.
+            state.reservationOverride={confirmed:true,ownerApproved:true,startsAt:Math.max(approved.startsAt,now-60000),endsAt:Math.min(approved.endsAt,now+leaseMs)};
+            reservationCheck=Math.min(now+refreshMs,approved.endsAt);
+          }
+        }
+      }
+    }
     const plan=planAvailability({...state,now});
     const future=state.status==='online'&&state.reservationOverride?.startsAt>now?state.reservationOverride.startsAt:Infinity;
-    const boundary=Math.min(plan.expiresAt??Infinity,plan.shiftExpiresAt??Infinity,future);
+    const boundary=Math.min(plan.expiresAt??Infinity,plan.shiftExpiresAt??Infinity,future,reservationCheck);
     // Leave a recovery alarm in place throughout the network request.
     await this.#save(state,Math.min(now+retryMs,boundary));
     let result;
@@ -53,6 +76,7 @@ export class AvailabilityCoordinator {
       s.shiftStartedAt=null;
       s.mode=null;
       s.reservationOverride=null; // clear routing permission, not the reservation itself
+      s.reservationApproval=null;
     }else if(s.status==='offline'||s.shiftStartedAt===null||!s.mode){
       s.mode=mode??(status==='online'?'driving':'non-driving');
       s.shiftStartedAt=Math.min(eventAt,now);
@@ -71,6 +95,17 @@ export class AvailabilityCoordinator {
     const s=await this.#read();
     if(eventAt<=s.overrideAt)return {status:'stale'};
     s.overrideAt=eventAt;s.reservationOverride=window&&{confirmed:true,ownerApproved:true,startsAt:window.startsAt,endsAt:window.endsAt};
+    return this.#reconcile(s);
+  })}
+  // The owner authorizes exactly one confirmed booking ID; caller cannot supply times.
+  approveReservation(id){return this.#serial(async()=>{
+    const s=await this.#read(),now=this.now();
+    if(id===null){s.reservationApproval=null;s.reservationOverride=null;return this.#reconcile(s)}
+    if(!bookingId(id)||s.status==='offline'||typeof this.verifyReservation!=='function')return {status:'not-approved'};
+    let actual;try{actual=await this.verifyReservation(id)}catch{return {status:'not-approved'}}
+    if(!validWindow(actual,id,this.now()))return {status:'not-approved'};
+    s.reservationApproval={bookingId:id,startsAt:actual.startsAt,endsAt:actual.endsAt};
+    s.reservationOverride=null;
     return this.#reconcile(s);
   })}
   alarm(){return this.#serial(async()=>this.#reconcile(await this.#read()))}

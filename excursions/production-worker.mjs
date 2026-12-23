@@ -1,3 +1,4 @@
+import {readSonaReservationWindow} from './sona-reservation-window.mjs';
 import {createRiderPushStatus,notificationsEnabled} from './booking-notifications.mjs';
 import {readFinancialPage} from './financial-reconciliation.mjs';
 import {sharedLedgerEnabled} from './shared-payment-production-gate.mjs';
@@ -84,6 +85,7 @@ export function createProductionOwnerAuthenticator({ctx,env,request}={}){
 }
 export class ProductionBookingCoordinator extends DurableObject{
  constructor(ctx,env){super(ctx,env);this.bindings=env;this.impl=new BookingCoordinator(ctx,env,async id=>{const p=JSON.parse(await createProductionProfileStorage(env.RIDER_PROFILE_PRIVATE).get("profile:"+id));if(p?.riderId!==id||typeof p.notifyPref!=="string")throw Error("Push preference unavailable");return ["push","both"].includes(p.notifyPref)});this.pushStatus=createRiderPushStatus({loadProfile:async id=>JSON.parse(await createProductionProfileStorage(env.RIDER_PROFILE_PRIVATE).get("profile:"+id)),lookup:async id=>notificationsEnabled(env)?await env.PRIVATE_BOOKING_PUSH.checkRider(id):'unknown'})}
+ readSonaReservationWindow(id){if(!standardReady(this.bindings)||this.bindings.BRC_SONA_RESERVATION_LOOKUP_ENABLED!=='true')return null;return readSonaReservationWindow(this.impl.sql,id)}
  readStandardSettlement(actor,id){if(!standardSettlementEnabled(this.bindings)||!ownerMatches(actor,this.bindings))return null;return readStandardSettlement(this.impl,actor,id)}
  async settleStandardReceived(actor,command){if(!standardSettlementEnabled(this.bindings)||!ownerMatches(actor,this.bindings))return {status:"conflict"};await this.impl.scheduleNotices();return settleStandardReceived(this.impl,actor,command)}
  readFinancePage(actor,query){if(!paymentReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Finance unavailable');return readFinancialPage(this.impl.sql,{...query,shared:sharedLedgerEnabled(this.bindings)})}
@@ -334,3 +336,8 @@ export default {
 };
 
 
+
+ // Named binding only; exposes no booking record or write operation.
+ export class PrivateSonaReservationLookup extends WorkerEntrypoint {
+  readWindow(id){if(!standardReady(this.env)||this.env.BRC_SONA_RESERVATION_LOOKUP_ENABLED!=='true')return null;return this.env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).readSonaReservationWindow(id)}
+ }
