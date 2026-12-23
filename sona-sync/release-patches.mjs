@@ -20,14 +20,14 @@ export function patchGateway(source){
  return "import {handleSonaPreflight} from './quo-preflight.mjs';\nimport {handleSonaReservation} from './owner-reservation-hook.mjs';\nimport {attachSonaStatusReceipt} from './owner-status-hook.mjs';\nimport {enhanceSonaCommandCenter} from './command-center-availability.mjs';\n"+source;
 }
 export function patchBooking(source){
- source=once(source,' readStandardSettlement(actor,id){',` listSonaReservationWindows(){if(!standardReady(this.bindings)||this.bindings.BRC_SONA_RESERVATION_LOOKUP_ENABLED!=='true')throw Error('Reservation lookup disabled');return listSonaReservationWindows(this.impl.sql)}
- readSonaReservationWindow(id){if(!standardReady(this.bindings)||this.bindings.BRC_SONA_RESERVATION_LOOKUP_ENABLED!=='true')return null;return readSonaReservationWindow(this.impl.sql,id)}
+ source=once(source,' readStandardSettlement(actor,id){',` listSonaReservationWindows(){if(!standardReady(this.bindings))throw Error('Reservation lookup disabled');return listSonaReservationWindows(this.impl.sql)}
+ readSonaReservationWindow(id){if(!standardReady(this.bindings))return null;return readSonaReservationWindow(this.impl.sql,id)}
  readStandardSettlement(actor,id){`);
  for(const a of ['const standardReady=','import {DRIVER_LOCK_KEY}','export class PrivateDispatchReads extends WorkerEntrypoint'])if(source.split(a).length!==2)throw Error('Booking release anchor mismatch');
  return "import {readSonaReservationWindow,listSonaReservationWindows} from './sona-reservation-window.mjs';\n"+source+`
 export class PrivateSonaReservationLookup extends WorkerEntrypoint {
- listWindows(){if(!standardReady(this.env)||this.env.BRC_SONA_RESERVATION_LOOKUP_ENABLED!=='true')throw Error('Reservation lookup disabled');return this.env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).listSonaReservationWindows()}
- readWindow(id){if(!standardReady(this.env)||this.env.BRC_SONA_RESERVATION_LOOKUP_ENABLED!=='true')return null;return this.env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).readSonaReservationWindow(id)}
+ listWindows(){if(!standardReady(this.env))throw Error('Reservation lookup disabled');return this.env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).listSonaReservationWindows()}
+ readWindow(id){if(!standardReady(this.env))return null;return this.env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).readSonaReservationWindow(id)}
 }
 `;
 }
