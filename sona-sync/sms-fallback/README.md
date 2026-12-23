@@ -1,6 +1,6 @@
 # Availability-aware Overnight Dispatch SMS — production activated (2026-12-23 America/Chicago)
 
-Status: **deployed and configuration-verified**, pending first controlled incoming SMS/carrier-delivery acceptance test. This supersedes staged-policy status. Implementation checkpoint: `79b1c8c1776cb358ae905a5bc1e305f97c2e43ab`.
+Status: **deployed and live inbound-to-outbound verified**; handset receipt and live duplicate suppression pending owner confirmation. This supersedes staged-policy status. Implementation checkpoint: `79b1c8c1776cb358ae905a5bc1e305f97c2e43ab`.
 
 ## Active production versions (100%)
 | Worker | Active version | Prior rollback version |
@@ -24,4 +24,4 @@ Online: ordinary text intake remains manual and no automated fallback. Away/Limi
 Verification messages use original path. Existing/active or confirmed bookings, payments, opt-outs, ambiguous texts, and recent outbound threads are excluded. Uncertain state or lookup fails closed, including unresolved identity in the presence of an active excursion. Duplicate and replay protection is persistent; ambiguous sends are not retried. API acceptance is not carrier delivery confirmation. Native Sona voice remains separate. Routine Quo notifications remain active.
 
 ## Remaining acceptance
-No real inbound test or carrier delivery was performed in this session. Owner can use a separate test phone with no recent outgoing Quo conversation or existing reservation, while Command Center is Offline, to send “I need a ride now”; expected single reply, no duplicate on repeat, no auto-response while Online, and no interference with verification/reservations. Do not claim verified live SMS delivery until observed. If issue, use kill-switch version above before restoring native messaging.
+On Dec 23, 2026 at 5:18:51 AM Central, Dan sent a controlled immediate-ride inquiry. Quo recorded the exact approved automated outbound reply at 5:18:53 AM Central (1.969 seconds later); one outbound message observed. Handset receipt and live repeat suppression still require owner confirmation. Owner can use a separate test phone with no recent outgoing Quo conversation or existing reservation, while Command Center is Offline, to send “I need a ride now”; expected single reply, no duplicate on repeat, no auto-response while Online, and no interference with verification/reservations. Do not claim verified live SMS delivery until observed. If issue, use kill-switch version above before restoring native messaging.
