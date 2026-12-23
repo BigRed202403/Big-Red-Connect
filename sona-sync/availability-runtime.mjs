@@ -1,3 +1,4 @@
+import {readQuoPreflight} from './quo-preflight.mjs';
 import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
 import {AvailabilityCoordinator} from './availability-coordinator.mjs';
 import {syncAvailability} from './sona-availability.mjs';
@@ -18,6 +19,7 @@ export class SonaAvailabilityState extends DurableObject {
 }
 export class PrivateSonaAvailability extends WorkerEntrypoint {
   #stub(){if(this.env.BRC_SONA_RPC_ENABLED!=='true'||!this.env.SONA_AVAILABILITY||!/^PN[A-Za-z0-9_-]+$/.test(this.env.QUO_INBOX_ID??''))throw Error('Sona availability unavailable');return this.env.SONA_AVAILABILITY.getByName(this.env.QUO_INBOX_ID)}
+  preflight(){return readQuoPreflight({enabled:this.env.BRC_SONA_PREFLIGHT_ENABLED==='true',inboxId:this.env.QUO_INBOX_ID,apiKey:this.env.QUO_API_KEY,fetcher:(url,options)=>fetch(url,{...options,signal:AbortSignal.timeout(10000)})})}
   recordStatus(event){return this.#stub().recordStatus(event)}
   listReservations(){if(this.env.BRC_SONA_RESERVATION_OVERRIDE_ENABLED!=='true'||this.env.BRC_SONA_RPC_ENABLED!=='true'||!this.env.SONA_RESERVATION_LOOKUP)throw Error('Reservation lookup disabled');return this.env.SONA_RESERVATION_LOOKUP.listWindows()}
   approveReservation(id){if(this.env.BRC_SONA_RESERVATION_OVERRIDE_ENABLED!=='true')throw Error('Reservation override disabled');return this.#stub().approveReservation(id)}
