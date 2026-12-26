@@ -17,7 +17,8 @@ const commandCenterReadabilityStyle = `<style id="command-center-readability">
 .ride-card select{font-size:1rem}
 .music-request-popup-actions .btn{font-size:1.05rem}
 </style>`;
-const commandCenterReadableHTML = commandCenterHTML.replace('</head>', `${commandCenterReadabilityStyle}</head>`);
+const LED_RELAY_PANEL = "<details id=\"brc-led-relay-panel\" class=\"panel\" style=\"padding:12px\"><summary style=\"cursor:pointer;font-weight:700;padding:5px 0\">LED signs</summary><p style=\"font-size:.86rem;margin:8px 0\">Pair the Bluetooth gateway in Bluefy while parked. Existing dispatch remains available.</p><iframe title=\"Big Red LED sign controls\" loading=\"lazy\" referrerpolicy=\"no-referrer\" sandbox=\"allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox\" allow=\"clipboard-write\" src=\"https://bigred-led-gateway-sandbox.bigredtransportation.workers.dev/relay/message-control\" style=\"display:block;width:100%;height:720px;max-height:85vh;min-height:420px;border:1px solid #555;border-radius:8px;background:#101114\"></iframe><p style=\"font-size:.85rem\"><a href=\"https://bigred-led-gateway-sandbox.bigredtransportation.workers.dev/relay/message-control\" target=\"_blank\" rel=\"noopener noreferrer\">Open full-screen controls</a></p></details>";
+const commandCenterReadableHTML = commandCenterHTML.replace('</head>', `${commandCenterReadabilityStyle}</head>`).replace('<div class="control-column">','<div class="control-column">'+LED_RELAY_PANEL);
 
 const owner = 'bigredtransportation@icloud.com';
 const services = {
