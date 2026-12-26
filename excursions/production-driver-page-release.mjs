@@ -55,6 +55,12 @@ export function createDriverPageRelease({origin,loadPage,authenticate}={}){
      next=next.replace(/<\/body>/i,feature+'</body>');
     }catch{/* Existing standard console remains available if the manual catalog is not ready. */}
    }
+   // LED controls are disabled by default and mounted only after owner authentication.
+   // Bluetooth stays on the owner's device; no dispatch or payment APIs are used.
+   if(u.pathname==='/secure-admin/command-center'&&env.BRC_LED_PANEL_ENABLED==='true'&&/<\/body>/i.test(next)){
+    const led='<script type="module">import {mountLedController} from "/led-controller/command-center-panel.mjs";mountLedController();</script>';
+    next=next.replace(/<\/body>/i,led+'</body>');
+   }
    const h=new Headers(res.headers);for(const k of ['Content-Length','Content-Encoding','Age','ETag','Last-Modified'])h.delete(k);h.set('Cache-Control','no-store, private');h.set('X-Content-Type-Options','nosniff');
    return new Response(next,{headers:h});
   }catch{return new Response('Secure dispatch unavailable. Do not use a legacy write route.',{status:503,headers:{'Cache-Control':'no-store, private'}})}
