@@ -1,5 +1,21 @@
 --- a/dispatch-automation.js
 +++ b/dispatch-automation.js
+@@ -729,13 +729,13 @@
+   );
+ }
+ 
+-async function readActiveBookingsForConflict(env) {
++async function readActiveBookingsForConflict(env, excludeRequestedBookingId) {
+   if (!env.DISPATCH_BOOKINGS) {
+     throw new Error('Dispatch bookings binding unavailable');
+   }
+ 
+   const response = await env.DISPATCH_BOOKINGS.fetch(
+-    SERVICES.bookings + '/api/driver/bookings?scope=active',
++    SERVICES.bookings + '/api/driver/bookings?scope=active' + (excludeRequestedBookingId ? '&excludeRequestedBookingId='+encodeURIComponent(excludeRequestedBookingId) : ''),
+     {
+       method: 'GET',
+       headers: {
 @@ -870,6 +870,7 @@
  
  async function buildConflictCheck(env, input) {
@@ -8,6 +24,15 @@
  
    const candidateRoute = await googleDirections(
      env,
+@@ -882,7 +883,7 @@
+   const candidateEndMs =
+     candidateStartMs + candidateMinutes * 60 * 1000;
+ 
+-  const bookings = await readActiveBookingsForConflict(env);
++  const bookings = await readActiveBookingsForConflict(env, input.excludeRequestedBookingId);
+   const nearby = bookings
+     .filter(b => {
+       if (!b?.id) return false;
 @@ -905,6 +906,13 @@
    let hasConflict = false;
    let hasTight = false;
@@ -39,6 +64,15 @@
    );
  
    if (calendar.assessment === 'CONFLICT') hasConflict = true;
+@@ -1413,7 +1422,7 @@
+       response = await env.DISPATCH_WRITES.fetch(SERVICES.bookings+route.path,{method,redirect:'manual',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+     } else if (route.service === 'bookings' && env.DISPATCH_BOOKINGS) {
+       response = await env.DISPATCH_BOOKINGS.fetch(
+-        SERVICES.bookings + route.path,
++        SERVICES.bookings + route.path + (route.path === '/api/driver/bookings?scope=active' ? '&view=owner' : ''),
+         {
+           method,
+           redirect: 'manual',
 @@ -1629,13 +1638,33 @@
    return (Array.isArray(value) ? value : []).map(s => String(s?.address || s || '').trim()).filter(Boolean);
  }
@@ -74,7 +108,7 @@
    return normalizeConflictBody({scheduledFor:d.scheduledFor,pickup:d.pickup,dropoff:d.dropoff,stops:stopAddresses(d.stops),bufferMinutes:15})||{error:'Ride details incomplete for Conflict Guard'};
   }
   if(p.operation==='update'){
-@@ -1653,6 +1682,14 @@
+@@ -1653,6 +1682,17 @@
     return normalizeConflictBody({scheduledFor:d.scheduledFor,pickup:d.pickup,dropoff:d.dropoff,stops:stopAddresses(d.stops),bookingId:p.bookingId,bufferMinutes:15})||{error:'Ride details incomplete for Conflict Guard'};
    }
    let scheduledFor=existing.scheduledFor;
@@ -84,7 +118,10 @@
 +   // The private read projection deliberately omits source and positioning.
 +   // Recompute a conservative advisory window if absent; the secure host
 +   // independently requires actual MANUAL source and verified positioning.
-+   return immediateConflictInput(env,{pickup:existing.pickup?.address,dropoff:existing.dropoff?.address,stops:existing.stops,tracking:true},p.bookingId,positioning);
++   const input=await immediateConflictInput(env,{pickup:existing.pickup?.address,dropoff:existing.dropoff?.address,stops:existing.stops,tracking:true},p.bookingId,positioning);
++   if(input.error)return input;
++   if(existing.status==='REQUESTED')input.excludeRequestedBookingId=p.bookingId;
++   return input;
 +  }
    if(existing.metadata?.planBy==='dropoff'){
     const mins=existing.metrics?.minutes;
