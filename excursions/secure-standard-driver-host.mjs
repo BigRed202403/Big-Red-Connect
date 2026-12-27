@@ -42,15 +42,18 @@ export function createStandardDriverBookingHost({origin,authenticate,coordinator
     const rows=await (includePushStatus?coordinator.listDriverStandard(trustedActor,true):coordinator.listDriverStandard(trustedActor));if(!Array.isArray(rows))throw Error();return json({bookings:rows});
    }catch{return json({error:'dispatch unavailable'},503)}
   }
-  let b;try{b=await bounded(req);if(!id||!b||!statuses.has(b.status)||!WHOLE(b.expectedRevision)||!ID(b.commandId)||b.commandId.length>150||Object.keys(b).some(k=>!['status','expectedRevision','commandId','paymentMethod'].includes(k))||!['status','expectedRevision','commandId'].every(k=>Object.hasOwn(b,k))||(Object.hasOwn(b,'paymentMethod')&&(b.status!=='ACCEPTED'||!['square','cash','cash_app','venmo'].includes(b.paymentMethod))))throw Error()}catch{return json({error:'invalid command'},400)}
+  let b;try{b=await bounded(req);if(!id||!b||!statuses.has(b.status)||!WHOLE(b.expectedRevision)||!ID(b.commandId)||b.commandId.length>150||Object.keys(b).some(k=>!['status','expectedRevision','commandId','paymentMethod','bufferOverride'].includes(k))||!['status','expectedRevision','commandId'].every(k=>Object.hasOwn(b,k))||(Object.hasOwn(b,'paymentMethod')&&(b.status!=='ACCEPTED'||!['square','cash','cash_app','venmo'].includes(b.paymentMethod))))throw Error()}catch{return json({error:'invalid command'},400)}
   try{
+   if(Object.hasOwn(b,'bufferOverride')&&(b.bufferOverride!==true||b.status!=='ACCEPTED'||trustedActor.role!=='owner'))return json({error:'invalid buffer override'},400);
    const record=await coordinator.readDriverStandard(trustedActor,id);
    if(!record||record.booking?.id!==id)return json({error:'not found'},404);
+   if(b.bufferOverride===true&&record.booking.status!=='REQUESTED')return json({error:'buffer override requires pending acceptance'},409);
    // Revisions and terminal status are checked again atomically by the coordinator.
    let window;
    if(b.status==='ACCEPTED'&&record.booking.status==='REQUESTED')window=await resolveWindow({booking:record.booking,actor:trustedActor,now:clock()});
-   const result=await coordinator.transitionDriverStandard(trustedActor,{id,expectedRevision:b.expectedRevision,commandId:b.commandId,status:b.status,...(window?{window}:{}),...(b.paymentMethod?{paymentMethod:b.paymentMethod}:{})});
+   const result=await coordinator.transitionDriverStandard(trustedActor,{id,expectedRevision:b.expectedRevision,commandId:b.commandId,status:b.status,...(window?{window}:{}),...(b.paymentMethod?{paymentMethod:b.paymentMethod}:{}),...(b.bufferOverride===true?{bufferOverride:true}:{})});
    if(result?.status==='not_found')return json({error:'not found'},404);
+   if(result?.status==='buffer_override_required')return json({error:'Completed standard ride buffer in effect',code:'BUFFER_OVERRIDE_REQUIRED'},409);
    if(result?.status!=='updated')return json({error:'dispatch conflict'},409);
    return json({ok:true,revision:result.revision});
   }catch{return json({error:'dispatch unavailable'},503)}
