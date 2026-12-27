@@ -1,3 +1,4 @@
+import {enhanceSonaCommandCenter} from './command-center-availability.mjs';
 import {sharedLedgerOwnerAuthorized} from './shared-payment-production-gate.mjs';
 import {manualExcursionActorAuthorized} from './manual-excursion-gate.mjs';
 import {reviewedExcursionVenues} from './production-excursion-pricing.mjs';
@@ -54,6 +55,9 @@ export function createDriverPageRelease({origin,loadPage,authenticate}={}){
      const feature='<script type="module">import {mountPermanentManualExcursion} from "/excursions/permanent-manual-excursion.mjs";mountPermanentManualExcursion({venues:'+venues+',onCreated:()=>{'+refresh+'}});</script>';
      next=next.replace(/<\/body>/i,feature+'</body>');
     }catch{/* Existing standard console remains available if the manual catalog is not ready. */}
+   }
+   if(u.pathname==='/secure-admin/command-center'){
+    try{const flags=await env.PRIVATE_ROUTING.sonaUiFlags();if(flags?.enabled===true)next=enhanceSonaCommandCenter(next,{reservations:flags.reservations===true})}catch{/* Preserve existing owner page if optional Sona enhancement unavailable. */}
    }
    const h=new Headers(res.headers);for(const k of ['Content-Length','Content-Encoding','Age','ETag','Last-Modified'])h.delete(k);h.set('Cache-Control','no-store, private');h.set('X-Content-Type-Options','nosniff');
    return new Response(next,{headers:h});
