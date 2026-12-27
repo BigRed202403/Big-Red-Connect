@@ -28,3 +28,17 @@ test('not ready, excursions, invalid status, in-flight and unscheduled rides nev
 test('malformed provider results fail closed and do not expose errors',async()=>{
  for(const setupOptions of [{rows:null},{board:null}])assert.equal((await setup(setupOptions).request('/api/driver/bookings?scope=active')).status,503);
 });
+
+const asap={...row,booking:{...row.booking,id:'BR-asap',source:'MANUAL',type:'ASAP',scheduledFor:null}};
+test('owner display lists ASAP/in-flight with review marker; default conflict query still fails closed',async()=>{
+ const s=setup({rows:[asap,{...row,booking:{...row.booking,status:'PICKED_UP'}}]});
+ const r=await s.request('/api/driver/bookings?scope=active&view=owner');assert.equal(r.status,200);const result=await r.json();assert.equal(result.length,2);assert.ok(result.every(x=>x.conflictReviewRequired===true));assert.equal(result[0].rider.riderId,undefined);assert.equal((await s.request('/api/driver/bookings?scope=active')).status,503);
+});
+test('only exact requested owner ASAP can be excluded; other active unsafe rides, excursions, unknown or duplicate IDs fail closed',async()=>{
+ const query='/api/driver/bookings?scope=active&excludeRequestedBookingId=BR-asap';
+ const s=setup({rows:[asap,row]});const r=await s.request(query);assert.equal(r.status,200);assert.deepEqual((await r.json()).map(x=>x.id),['BR-test-1']);
+ for(const rows of [[row],[{...asap,booking:{...asap.booking,status:'ACCEPTED'}}],[{...asap,booking:{...asap.booking,source:'RIDE_REQUEST'}}],[asap,asap]])assert.equal((await setup({rows}).request(query)).status,409);
+ assert.equal((await setup({rows:[asap,{...asap,booking:{...asap.booking,id:'BR-other'}}]}).request(query)).status,503);
+ assert.equal((await setup({rows:[asap],board:{bookings:[{}]}}).request(query)).status,409);
+ assert.equal((await s.request(query+'&view=owner')).status,400);
+});
