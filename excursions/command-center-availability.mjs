@@ -26,6 +26,26 @@ export function enhanceSonaCommandCenter(html,{reservations=false}={}){
   replace('        <div class="vehicle-control" style="margin:12px 0;">',controls+'        <div class="vehicle-control" style="margin:12px 0;">');
   replace('async function loadStatus(){',shouldAnnounceSonaOnline.toString()+'\n'+sonaStatusSummary.toString()+`
 let sonaSavePending=false,sonaHealthRevision=0;
+let sonaStatusRefreshPending=false,sonaStatusWriteRevision=0;
+async function refreshSharedAvailability(){
+  if(document.hidden||sonaSavePending||sonaStatusRefreshPending)return;
+  sonaStatusRefreshPending=true;
+  const revision=sonaStatusWriteRevision;
+  try{
+    const data=await jsonFetch(`${API.status}/status?t=${Date.now()}`,{},'status');
+    if(sonaSavePending||revision!==sonaStatusWriteRevision||!['online','away','offline'].includes(data?.status))return;
+    const selected=$('statusSelect').value,dirty=selected!==state.status;
+    if(data.status!==state.status){
+      state.status=data.status;
+      renderStatus();
+      if(dirty)$('statusSelect').value=selected;
+      updateSonaModeControl();
+    }
+    state.lastStatus=data;
+    await loadSonaAvailability();
+  }catch{ /* Keep last verified status; jsonFetch marks health failure. */ }
+  finally{sonaStatusRefreshPending=false}
+}
 async function loadSonaAvailability(){
   const revision=++sonaHealthRevision;
   try{const data=await jsonFetch('/secure-admin/sona-availability');if(revision!==sonaHealthRevision)return;$('sonaReadout').textContent=sonaStatusSummary(data,state.status)}
@@ -40,6 +60,7 @@ async function loadStatus(){`);
   replace("  const wasOnline=state.status==='online';\n  try{\n    await jsonFetch(\`\${API.status}/status\`,{\n      method:'PUT',\n      headers:{'Content-Type':'application/json'},",`  const wasOnline=state.status==='online';
   if(sonaSavePending)return;
   sonaSavePending=true;
+  ++sonaStatusWriteRevision;
   $('saveStatusBtn').disabled=true;
   $('statusSelect').disabled=true;
   const mode=newStatus==='offline'?'':$('sonaMode').value;
@@ -63,7 +84,7 @@ async function loadStatus(){`);
   }
 }`);
   replace("$('saveStatusBtn').onclick=saveStatus;","$('saveStatusBtn').onclick=saveStatus;$('statusSelect').addEventListener('change',updateSonaModeControl);");
-  replace("setInterval(pollMusic,10000);","setInterval(pollMusic,10000);setInterval(()=>{if(!document.hidden&&!sonaSavePending)void loadSonaAvailability()},60000);");
+  replace("setInterval(pollMusic,10000);","setInterval(pollMusic,10000);setInterval(()=>{void refreshSharedAvailability()},15000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)void refreshSharedAvailability()});window.addEventListener('pageshow',()=>{void refreshSharedAvailability()});");
   if(reservations){
     replace('<p id="sonaReadout"',`<details id="sonaReservationPanel" style="margin:8px 0"><summary>Reservation exception</summary>
 <p style="font-size:.9rem">Extend Online intake for one confirmed reservation. Limited Availability and Offline still block immediate requests.</p>
