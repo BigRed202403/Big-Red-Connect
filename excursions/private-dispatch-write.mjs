@@ -30,7 +30,7 @@ export function createPrivateDispatchWriteHost({origin,isReady,manual,transition
     if(!keys(b,['action','expectedRevision','commandId','draft','estimateCents'])||!id(b.commandId)||!whole(b.expectedRevision)||b.expectedRevision<1||!(b.estimateCents===null||whole(b.estimateCents)))throw Error();
     path='/secure-admin/standard-bookings/edit';handler=edit;payload={id:bookingId,expectedRevision:b.expectedRevision,commandId:b.commandId,draft:b.draft,estimateCents:b.estimateCents};
    }else{
-    const fields=['action','expectedRevision','commandId','status',...(Object.hasOwn(b??{},'paymentMethod')?['paymentMethod']:[])];
+    const fields=['action','expectedRevision','commandId','status',...(Object.hasOwn(b??{},'paymentMethod')?['paymentMethod']:[]),...(Object.hasOwn(b??{},'bufferOverride')?['bufferOverride']:[])];
     if(b?.action!=='transition'||!keys(b,fields)||!id(b.commandId)||!whole(b.expectedRevision)||b.expectedRevision<1||!['ACCEPTED','ENROUTE','ARRIVED','PICKED_UP','COMPLETED','CANCELLED','DECLINED'].includes(b.status))throw Error();
     path='/secure-admin/standard-bookings?id='+encodeURIComponent(bookingId);handler=transition;const {action,...command}=b;payload=command;
    }
