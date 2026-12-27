@@ -1,0 +1,91 @@
+--- a/dispatch-automation.js
++++ b/dispatch-automation.js
+@@ -870,6 +870,7 @@
+ 
+ async function buildConflictCheck(env, input) {
+   const candidateStartMs = Date.parse(input.scheduledFor);
++  const dispatchStartMs = input.immediateDispatchStartMs ?? candidateStartMs;
+ 
+   const candidateRoute = await googleDirections(
+     env,
+@@ -905,6 +906,13 @@
+   let hasConflict = false;
+   let hasTight = false;
+   let hasReview = false;
++  if (input.immediateDispatchStartMs !== undefined) {
++    for (const b of bookings) {
++      if (!b?.id || String(b.id) === input.bookingId || !isConflictRelevantStatus(b.status) || b.type !== 'ASAP' || b.scheduledFor) continue;
++      checks.push({bookingId:b.id, assessment:'REVIEW', reason:'Other active immediate ride has no verified scheduled time'});
++      hasReview = true;
++    }
++  }
+ 
+   for (const booking of nearby) {
+     const otherStartMs = Date.parse(booking.scheduledFor);
+@@ -991,6 +999,7 @@
+       continue;
+     }
+ 
++    if (input.immediateDispatchStartMs !== undefined && otherStartMs < candidateEndMs && otherEndMs > dispatchStartMs) rawGapMinutes = Math.min(rawGapMinutes, -1);
+     let assessment = 'CLEAR';
+     if (rawGapMinutes < 0) {
+       assessment = 'CONFLICT';
+@@ -1020,7 +1029,7 @@
+   }
+ 
+   const calendar = await assessCalendarConflicts(
+-    env, input, candidateStartMs, candidateEndMs
++    env, input, dispatchStartMs, candidateEndMs
+   );
+ 
+   if (calendar.assessment === 'CONFLICT') hasConflict = true;
+@@ -1629,13 +1638,33 @@
+   return (Array.isArray(value) ? value : []).map(s => String(s?.address || s || '').trim()).filter(Boolean);
+ }
+ 
++// Null is the explicit, canonical owner-assisted ASAP draft. Derive the advisory
++// window on the server; do not replace the null draft timestamp or alter the
++// authoritative coordinator's independently verified atomic dispatch lock.
++async function immediateConflictInput(env,d,bookingId,verifiedPositioningMinutes){
++ const started=Date.now();
++ const routeInput=normalizeConflictBody({scheduledFor:new Date(started).toISOString(),pickup:d.pickup,dropoff:d.dropoff,stops:stopAddresses(d.stops),...(bookingId?{bookingId}:{}),bufferMinutes:15});
++ if(!routeInput)return {error:'Ride details incomplete for Conflict Guard'};
++ let positioning=verifiedPositioningMinutes;
++ if(positioning===undefined){
++  try{
++   const origin=d.tracking===true?(await getFreshDriverLocation(env)||HQ):HQ;
++   positioning=(await googleDirections(env,origin,routeInput.pickup)).minutes;
++   if(d.tracking===true&&origin!==HQ)positioning=Math.max(positioning,(await googleDirections(env,HQ,routeInput.pickup)).minutes);
++  }catch{return {error:'Immediate pickup positioning could not be verified; use secure Command Center'};}
++ }
++ if(typeof positioning!=='number'||!Number.isFinite(positioning)||positioning<0||positioning>1440)return {error:'Immediate pickup positioning could not be verified; use secure Command Center'};
++ const now=Date.now();
++ return {...routeInput,scheduledFor:new Date(now+Math.ceil(positioning)*60000).toISOString(),immediateDispatchStartMs:started};
++}
+ async function writeConflictInput(env,p){
+  if(!object(p))return null;
+  if(p.operation==='create'){
+   if(!validBookingBody(p.data,'POST'))return {error:'Secure quote/create command required'};
+   if(p.data.action==='quote')return null;
+   const d=p.data.draft;
+-  if(typeof d.scheduledFor!=='string'||!Number.isFinite(Date.parse(d.scheduledFor)))return {error:'Chat-created rides require a scheduled pickup; use secure Command Center for immediate rides'};
++  if(d.scheduledFor===null)return immediateConflictInput(env,d);
++  if(typeof d.scheduledFor!=='string'||!Number.isFinite(Date.parse(d.scheduledFor)))return {error:'Valid scheduled pickup or explicit ASAP required'};
+   return normalizeConflictBody({scheduledFor:d.scheduledFor,pickup:d.pickup,dropoff:d.dropoff,stops:stopAddresses(d.stops),bufferMinutes:15})||{error:'Ride details incomplete for Conflict Guard'};
+  }
+  if(p.operation==='update'){
+@@ -1653,6 +1682,14 @@
+    return normalizeConflictBody({scheduledFor:d.scheduledFor,pickup:d.pickup,dropoff:d.dropoff,stops:stopAddresses(d.stops),bookingId:p.bookingId,bufferMinutes:15})||{error:'Ride details incomplete for Conflict Guard'};
+   }
+   let scheduledFor=existing.scheduledFor;
++  if(scheduledFor===null&&existing.type==='ASAP'&&(existing.source===undefined||existing.source==='MANUAL')){
++   const positioning=existing.metadata?.verifiedPositioningMinutes;
++   if(positioning!==undefined&&(!Number.isSafeInteger(positioning)||positioning<0))return {error:'Immediate pickup positioning could not be verified; use secure Command Center'};
++   // The private read projection deliberately omits source and positioning.
++   // Recompute a conservative advisory window if absent; the secure host
++   // independently requires actual MANUAL source and verified positioning.
++   return immediateConflictInput(env,{pickup:existing.pickup?.address,dropoff:existing.dropoff?.address,stops:existing.stops,tracking:true},p.bookingId,positioning);
++  }
+   if(existing.metadata?.planBy==='dropoff'){
+    const mins=existing.metrics?.minutes;
+    if(!Number.isFinite(mins)||mins<=0||!Number.isFinite(Date.parse(scheduledFor)))return {error:'Unverified pickup time; use secure Command Center'};
