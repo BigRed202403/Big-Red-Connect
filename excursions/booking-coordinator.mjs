@@ -74,7 +74,7 @@ export class BookingCoordinator extends ReservationLock {
   this.standardRouteBudget=new StandardRouteBudget(this.storage,{dailyTotal:routeLimit(env.EXCURSION_ROUTE_DAILY_CAP),dailyPerRider:routeLimit(env.EXCURSION_ROUTE_RIDER_DAILY_CAP)});
   this.notices=new BookingNotifications(this.storage);
   this.noticeTask=null;
-  this.standardRiders=new StandardRiderBookingStore({storage:this.storage,commitDispatch:(c,now)=>this.commit(c,now),notice:(...args)=>this.notice(...args),requireFinancialTerms:env.EXCURSION_ENVIRONMENT==='production'&&env.EXCURSION_STANDARD_SETTLEMENT_ENABLED==='true'});
+  this.standardRiders=new StandardRiderBookingStore({storage:this.storage,commitDispatch:(c,now,options)=>this.commit(c,now,null,options),notice:(...args)=>this.notice(...args),requireFinancialTerms:env.EXCURSION_ENVIRONMENT==='production'&&env.EXCURSION_STANDARD_SETTLEMENT_ENABLED==='true'});
  }
  notice(...args){if(notificationsEnabled(this.env))this.notices.enqueue(...args)}
  noticeOwnedExcursion(id,revision,now,kind='update'){
@@ -1021,7 +1021,7 @@ export class BookingCoordinator extends ReservationLock {
    return this.commit(c,now);
   });
  }
- commit(c,now,provider=null){
+ commit(c,now,provider=null,options={}){
   const sql=this.sql, fail=error=>({ok:false,error});
   const payload=JSON.stringify(c);
   const previous=sql.exec('SELECT * FROM booking_commands WHERE command_id=?',c.commandId).toArray()[0];
@@ -1130,7 +1130,13 @@ export class BookingCoordinator extends ReservationLock {
   }catch{return fail('invalid lifecycle transition')}
   const reference=c.action==='confirm'?next.reservationReference:c.action==='settle'?next.finalPaymentReference:null;
   if(reference){try{assertCollectiblePaymentReference(sql,reference,provider)}catch{return fail('payment reference already used or requires reconciliation')}}
-  if(lock){const outcome=super.apply(lock,now);if(!outcome.ok)return outcome;}
+  if(lock){
+   // Only the authenticated owner transition can override a completed standard
+   // post-trip buffer. Other reservations, active rides and excursions stay protected.
+   const ownerApprovalAvailable=c.action==='standard_reserve'&&options.ownerCanOverrideCompletedStandardBuffer===true;
+   const completedStandardBuffers=ownerApprovalAvailable?sql.exec("SELECT r.id FROM reservations r JOIN booking_state b ON b.id=r.id WHERE r.state='buffer' AND r.end_ms>? AND r.start_ms<? AND r.end_ms>? AND json_extract(b.record,'$.kind')='standard' AND json_extract(b.record,'$.status')='completed'",now,lock.endMs,lock.startMs).toArray().map(r=>r.id):[];
+   const outcome=super.apply(lock,now,{completedStandardBuffers,bufferOverride:ownerApprovalAvailable&&input.bufferOverride===true});if(!outcome.ok)return outcome;
+  }
   if(reference)sql.exec('INSERT INTO payment_references VALUES (?,?)',reference,c.id);
   const revision=c.expectedRevision+1, record=JSON.stringify(next);
   sql.exec('INSERT INTO booking_state VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record',c.id,revision,record);
