@@ -5,7 +5,7 @@ const path='/secure-admin/standard-bookings';
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,200}$/.test(v);
 const statuses=new Set(['REQUESTED','ACCEPTED','ENROUTE','ARRIVED','PICKED_UP','COMPLETED','CANCELLED','DECLINED']);
 const closed=new Set(['COMPLETED','CANCELLED','DECLINED']);
-export function createSecureDriverBookingClient({fetcher=fetch,randomId=()=>crypto.randomUUID()}={}){
+export function createSecureDriverBookingClient({fetcher=fetch,randomId=()=>crypto.randomUUID(),confirmBufferOverride=globalThis.confirm}={}){
  const revisions=new Map(),commands=new Map();let refreshSequence=0;
  async function json(url,options={}){
   const r=await fetcher(url,{credentials:'same-origin',cache:'no-store',redirect:'error',...options});
@@ -54,7 +54,19 @@ export function createSecureDriverBookingClient({fetcher=fetch,randomId=()=>cryp
    if(paymentMethod!==undefined&&(status!=="ACCEPTED"||!["square","cash","cash_app","venmo"].includes(paymentMethod)))throw Error("Invalid payment method");
    const key=JSON.stringify([bookingId,revision,status,paymentMethod]);let c=commands.get(key);
    if(!c){c={id:bookingId,revision,commandId:randomId()};commands.set(key,c)}
-   const b=await json(path+'?id='+encodeURIComponent(bookingId),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({status,expectedRevision:revision,commandId:c.commandId,...(paymentMethod?{paymentMethod}:{})})});
+   const send=async(commandId,bufferOverride=false)=>{
+    const r=await fetcher(path+'?id='+encodeURIComponent(bookingId),{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify({status,expectedRevision:revision,commandId,...(paymentMethod?{paymentMethod}:{}),...(bufferOverride?{bufferOverride:true}:{})})});
+    let body;try{body=await r.json()}catch{throw Error('Secure dispatch unavailable: '+r.status)}
+    return {r,body};
+   };
+   let {r,body:b}=await send(c.commandId);
+   if(status==='ACCEPTED'&&r.status===409&&b?.code==='BUFFER_OVERRIDE_REQUIRED'){
+    if(typeof confirmBufferOverride!=='function'||!confirmBufferOverride('The prior ride has completed, but its 15-minute buffer is still in effect. Override this buffer for this ride?'))throw Error('Buffer override declined');
+    const overrideKey=JSON.stringify([bookingId,revision,status,paymentMethod,'bufferOverride']);let approved=commands.get(overrideKey);
+    if(!approved){approved={id:bookingId,revision,commandId:randomId()};commands.set(overrideKey,approved)}
+    ({r,body:b}=await send(approved.commandId,true));
+   }
+   if(!r.ok)throw Error('Secure dispatch unavailable: '+r.status);
    if(b?.ok!==true||!Number.isSafeInteger(b.revision)||b.revision<revision)throw Error('Dispatch update unconfirmed');
    refreshSequence++;revisions.set(bookingId,b.revision);commands.delete(key);return b;
   }
