@@ -1,3 +1,5 @@
+import {readSonaReservationWindow,listSonaReservationWindows} from './sona-reservation-window.mjs';
+import {protectedSmsReservation} from './sms-reservation-guard.mjs';
 import {createRiderPushStatus,notificationsEnabled} from './booking-notifications.mjs';
 import {readFinancialPage} from './financial-reconciliation.mjs';
 import {sharedLedgerEnabled} from './shared-payment-production-gate.mjs';
@@ -84,6 +86,10 @@ export function createProductionOwnerAuthenticator({ctx,env,request}={}){
 }
 export class ProductionBookingCoordinator extends DurableObject{
  constructor(ctx,env){super(ctx,env);this.bindings=env;this.impl=new BookingCoordinator(ctx,env,async id=>{const p=JSON.parse(await createProductionProfileStorage(env.RIDER_PROFILE_PRIVATE).get("profile:"+id));if(p?.riderId!==id||typeof p.notifyPref!=="string")throw Error("Push preference unavailable");return ["push","both"].includes(p.notifyPref)});this.pushStatus=createRiderPushStatus({loadProfile:async id=>JSON.parse(await createProductionProfileStorage(env.RIDER_PROFILE_PRIVATE).get("profile:"+id)),lookup:async id=>notificationsEnabled(env)?await env.PRIVATE_BOOKING_PUSH.checkRider(id):'unknown'})}
+ listSonaReservationWindows(){if(!standardReady(this.bindings))throw Error('Reservation lookup disabled');return listSonaReservationWindows(this.impl.sql)}
+ protectedSmsReservation(phone,riderId){if(!standardReady(this.bindings))return null;return protectedSmsReservation(this.impl.sql,phone,riderId)}
+
+ readSonaReservationWindow(id){if(!standardReady(this.bindings))return null;return readSonaReservationWindow(this.impl.sql,id)}
  readStandardSettlement(actor,id){if(!standardSettlementEnabled(this.bindings)||!ownerMatches(actor,this.bindings))return null;return readStandardSettlement(this.impl,actor,id)}
  async settleStandardReceived(actor,command){if(!standardSettlementEnabled(this.bindings)||!ownerMatches(actor,this.bindings))return {status:"conflict"};await this.impl.scheduleNotices();return settleStandardReceived(this.impl,actor,command)}
  readFinancePage(actor,query){if(!paymentReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Finance unavailable');return readFinancialPage(this.impl.sql,{...query,shared:sharedLedgerEnabled(this.bindings)})}
@@ -334,3 +340,10 @@ export default {
 };
 
 
+
+export class PrivateSonaReservationLookup extends WorkerEntrypoint {
+ listWindows(){if(!standardReady(this.env))throw Error('Reservation lookup disabled');return this.env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).listSonaReservationWindows()}
+ protectedSmsReservation(phone,riderId){if(!standardReady(this.env))return null;return this.env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).protectedSmsReservation(phone,riderId)}
+
+ readWindow(id){if(!standardReady(this.env))return null;return this.env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).readSonaReservationWindow(id)}
+}
