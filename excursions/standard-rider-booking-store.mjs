@@ -127,7 +127,7 @@ export class StandardRiderBookingStore{
   if(!operator(actor)||!id(bookingId))return null;
   const row=this.#row(bookingId);return row?{revision:row.revision,booking:JSON.parse(row.record)}:null;
  }
- #transition(row,nextStatus,{commandId,window,now,fareCents,paymentMethod}){
+ #transition(row,nextStatus,{commandId,window,now,fareCents,paymentMethod,ownerCanOverrideCompletedStandardBuffer=false,bufferOverride=false}){
   const before=JSON.parse(row.record);
   if(!states.has(nextStatus)||!allowed[before.status]?.includes(nextStatus))return {status:'conflict'};
   const lockRevision=this.sql.exec('SELECT revision FROM booking_state WHERE id=?',row.id).toArray()[0]?.revision||0;
@@ -140,21 +140,22 @@ export class StandardRiderBookingStore{
    if(!whole(fareCents)||!['square','cash','cash_app','venmo'].includes(paymentMethod))return {status:'conflict'};
    command.input={...command.input,fareCents,paymentMethod};
   }else if(fareCents!==undefined||paymentMethod!==undefined)return {status:'conflict'};
-  if(command){const result=this.commitDispatch(command,now);if(result?.ok!==true)return {status:'conflict'};}
+  if(command){if(bufferOverride){if(!ownerCanOverrideCompletedStandardBuffer||command.action!=='standard_reserve')return {status:'conflict'};command.input.bufferOverride=true;}const result=this.commitDispatch(command,now,{ownerCanOverrideCompletedStandardBuffer});if(result?.ok!==true)return {status:result?.error==='completed standard buffer approval required'?'buffer_override_required':'conflict'};}
   const revision=row.revision+1;
   this.sql.exec('UPDATE standard_rider_records SET revision=?,record=? WHERE id=?',revision,JSON.stringify(after),row.id);
   if(before.status!==nextStatus&&row.rider_id!=='unassigned')this.notice('standard:'+row.id+':'+revision,row.rider_id,'standard_'+nextStatus.toLowerCase(),now);
   return {status:'updated',revision};
  }
- transitionDriver(actor,{id:bookingId,expectedRevision,commandId,status,window,fareCents,paymentMethod}={},now=Date.now()){
+ transitionDriver(actor,{id:bookingId,expectedRevision,commandId,status,window,fareCents,paymentMethod,bufferOverride=false}={},now=Date.now()){
   if(!operator(actor)||!id(bookingId)||!id(commandId)||commandId.length>150||!whole(expectedRevision)||!whole(now))return {status:'conflict'};
-  const payload=JSON.stringify({actor:actor.id,bookingId,expectedRevision,status,fareCents,paymentMethod});
+  if(typeof bufferOverride!=='boolean'||(bufferOverride&&(actor.role!=='owner'||status!=='ACCEPTED')))return {status:'conflict'};
+  const payload=JSON.stringify({actor:actor.id,bookingId,expectedRevision,status,fareCents,paymentMethod,...(bufferOverride?{bufferOverride:true}:{})});
   return this.storage.transactionSync(()=>{
    const old=this.sql.exec('SELECT * FROM standard_rider_commands WHERE command_id=?',commandId).toArray()[0];
    if(old)return old.payload===payload?JSON.parse(old.result):{status:'conflict'};
    const row=this.#row(bookingId);if(!row)return {status:'not_found'};
    if(row.revision!==expectedRevision)return {status:'conflict'};
-   const result=this.#transition(row,status,{commandId:'standard-driver:'+commandId,window,now,fareCents,paymentMethod});
+   const result=this.#transition(row,status,{commandId:'standard-driver:'+commandId,window,now,fareCents,paymentMethod,ownerCanOverrideCompletedStandardBuffer:actor.role==='owner',bufferOverride});
    if(result.status==='updated')this.sql.exec('INSERT INTO standard_rider_commands VALUES (?,?,?)',commandId,payload,JSON.stringify(result));
    return result;
   });
