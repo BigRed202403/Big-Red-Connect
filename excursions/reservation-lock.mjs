@@ -15,19 +15,24 @@ export class ReservationLock {
     const result=this.storage.transactionSync(()=>this.apply(c,now));
     return Response.json(result,{status:result.ok?200:409});
   }
-  apply(c,now) {
+  apply(c,now,{completedStandardBuffers=[],bufferOverride=false}={}) {
     const sql=this.sql, valid=n=>Number.isSafeInteger(n)&&n>=0;
     const fail=error=>({ok:false,error});
     sql.exec("DELETE FROM reservations WHERE (state='hold' AND expires_ms<=?) OR (state='buffer' AND end_ms<=?)",now,now);
     const current=sql.exec("SELECT * FROM reservations WHERE id=?",c.id).toArray()[0];
-    const conflict=(start,end)=>sql.exec("SELECT id FROM reservations WHERE id<>? AND ((start_ms<? AND end_ms>?) OR (state='active' AND (end_ms<=? OR ?<=?))) LIMIT 1",c.id,end,start,now,start,now).toArray().length>0;
+    const candidates=new Set(c.action==="reserve"?completedStandardBuffers:[]);
+    const conflicts=(start,end)=>sql.exec("SELECT id,state FROM reservations WHERE id<>? AND ((start_ms<? AND end_ms>?) OR (state='active' AND (end_ms<=? OR ?<=?)))",c.id,end,start,now,start,now).toArray();
+    const conflict=(start,end)=>conflicts(start,end).length>0;
     if(c.action==="hold" || c.action==="reserve") {
       const {startMs,endMs,expiresMs,bufferMs=0}=c;
       if(!valid(startMs)||!valid(endMs)||endMs<=Math.max(startMs,now)||!valid(bufferMs)||bufferMs>=endMs-startMs) return fail("invalid window");
       if(current) return fail("reservation already exists");
       if(c.action==="hold"&&(!valid(expiresMs)||expiresMs<=now||expiresMs>=endMs)) return fail("invalid expiry");
-      if(conflict(startMs,endMs)) return fail("dispatch conflict");
+      const collisions=conflicts(startMs,endMs);
+      if(collisions.some(r=>r.state!=="buffer"||!candidates.has(r.id)))return fail("dispatch conflict");
+      if(collisions.length&&!bufferOverride)return fail("completed standard buffer approval required");
       sql.exec("INSERT INTO reservations VALUES (?,?,?,?,?,?)",c.id,startMs,endMs,c.action==="hold"?"hold":"confirmed",c.action==="hold"?expiresMs:null,bufferMs);
+      if(bufferOverride)for(const r of collisions)sql.exec("DELETE FROM reservations WHERE id=? AND state='buffer'",r.id);
       return {ok:true};
     }
     if(!current) return fail("reservation not found");
