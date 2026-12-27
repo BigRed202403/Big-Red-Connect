@@ -1,0 +1,66 @@
+--- a/dispatch-automation.js
++++ b/dispatch-automation.js
+@@ -2198,6 +2198,28 @@
+   return call(BASE + command.path, command.method, command.body, 'valid');
+ }
+ 
++// A trusted Dispatch Workflow invocation may synchronize only its own successful status write.
++// The interactive owner-only hook and public fail-closed receipt checks remain unchanged.
++export async function syncWorkflowStatusReceipt(env, receipt, requestedStatus) {
++  if (env.BRC_SONA_SYNC_ENABLED !== 'true') return { ok: true, sync: 'disabled' };
++  const status = receipt?.status?.status;
++  const eventAt = Date.parse(receipt?.status?.lastUpdated);
++  if (receipt?.ok !== true || !DRIVER_STATUSES.has(requestedStatus) ||
++      status !== requestedStatus || !Number.isFinite(eventAt)) {
++    return { ok: false, sync: 'invalid-receipt' };
++  }
++  let result;
++  try {
++    result = await env.SONA_AVAILABILITY_RPC.recordStatus({ status, eventAt });
++  } catch {
++    return { ok: false, sync: 'unavailable' };
++  }
++  const sync = ['updated','unchanged','dry-run','retry-pending','stale','unavailable'].includes(result?.status)
++    ? result.status : 'unavailable';
++  return { ok: ['updated','unchanged'].includes(sync) && result?.effectiveStatus === status,
++    sync, effectiveStatus: DRIVER_STATUSES.has(result?.effectiveStatus) ? result.effectiveStatus : null };
++}
++
+ export class DispatchAutomation extends WorkflowEntrypoint {
+   async run(event, step) {
+     const p =
+@@ -2307,6 +2329,11 @@
+             };
+           }
+ 
++          const synced = await syncWorkflowStatusReceipt(this.env, updateData, 'online');
++          if (!synced.ok) {
++            return { ok:false, status:{ok:false,changed:true,previousStatus,currentStatus:null,verified:false,sonaSync:synced.sync,error:'Sona status synchronization not verified'}, notification:{ok:false,sent:false,skipped:true,reason:'sona_sync_failed'} };
++          }
++
+           const verifyResponse = await this.call(
+             BASE + '/status',
+             'GET',
+@@ -2560,10 +2587,21 @@
+           };
+         }
+ 
++        const data = await response.json();
++        if (p.operation === 'setStatus' && response.ok) {
++          const synced = await syncWorkflowStatusReceipt(this.env, data, command.body.status);
++          if (!synced.ok) return {ok:false,status:409,data,sonaSync:synced.sync,error:'Sona status synchronization not verified'};
++          const verification = await this.call(BASE + '/status','GET',undefined,'valid');
++          let effective;
++          try { effective = await verification.json(); } catch {}
++          const verified = verification.ok && effective?.status === command.body.status;
++          return {ok:verified,status:verified?response.status:409,data,sonaSync:synced.sync,verified,
++            ...(verified?{}:{error:'Effective driver status could not be verified'})};
++        }
+         return {
+           ok: response.ok,
+           status: response.status,
+-          data: await response.json(),
++          data,
+           ...(conflictGuard ? { conflictGuard } : {})
+         };
+       }
