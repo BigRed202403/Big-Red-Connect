@@ -31,7 +31,11 @@ export function createPrivateDispatchReadHost({list,read,excursions,isReady}={})
   if(req.method!=='GET')return json({error:'Legacy dispatch writes disabled; use secure Command Center'},405);
   try{
    if(u.pathname==='/api/driver/bookings'){
-    if(u.searchParams.size!==1||u.searchParams.get('scope')!=='active')return json({error:'invalid scope'},400);
+    const exclude=u.searchParams.get('excludeRequestedBookingId'),view=u.searchParams.get('view');
+    if(u.searchParams.get('scope')!=='active'||u.searchParams.getAll('scope').length!==1||
+      (exclude!==null&&(!id(exclude)||u.searchParams.getAll('excludeRequestedBookingId').length!==1||view!==null))||
+      (view!==null&&(view!=='owner'||u.searchParams.getAll('view').length!==1))||
+      u.searchParams.size!==(exclude!==null||view!==null?2:1))return json({error:'invalid scope'},400);
     const [rows,board]=await Promise.all([list(),excursions()]);
     if(!Array.isArray(rows)||!Array.isArray(board?.bookings))throw Error('Dispatch unavailable');
     // The old conflict planner cannot represent excursion windows, an in-flight
@@ -39,6 +43,19 @@ export function createPrivateDispatchReadHost({list,read,excursions,isReady}={})
     if(board.bookings.length)return json({error:'Excursion present; review secure dispatch board'},409);
     const current=rows.filter(r=>!terminal.has(r?.booking?.status));
     if(current.length>=200)return json({error:'Active inventory requires manual review'},409);
+    // Display-only active reads can show minimal ASAP/in-flight projections
+    // without presenting them as verified windows to the conflict planner.
+    if(view==='owner')return json(current.map(r=>{
+     try{return project(r,{forConflict:true})}catch{return {...project(r),conflictReviewRequired:true}}
+    }));
+    // Only the current, requested owner-assisted ASAP ride may be excluded
+    // when its acceptance is being checked. Every OTHER ride remains strict.
+    if(exclude!==null){
+     const matches=current.filter(r=>r?.booking?.id===exclude);
+     if(matches.length!==1||matches[0].booking.status!=='REQUESTED'||matches[0].booking.type!=='ASAP'||matches[0].booking.source!=='MANUAL'||matches[0].booking.scheduledFor!==null)return json({error:'Invalid immediate acceptance candidate'},409);
+     project(matches[0]);
+     return json(current.filter(r=>r.booking.id!==exclude).map(r=>project(r,{forConflict:true})));
+    }
     return json(current.map(r=>project(r,{forConflict:true})));
    }
    const prefix='/api/bookings/',bookingId=u.pathname.startsWith(prefix)?u.pathname.slice(prefix.length):'';
@@ -49,3 +66,4 @@ export function createPrivateDispatchReadHost({list,read,excursions,isReady}={})
   }catch{return json({error:'Dispatch review required; use secure Command Center'},503)}
  };
 }
+
