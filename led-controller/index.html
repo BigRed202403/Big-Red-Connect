@@ -14,7 +14,7 @@ $('assignRole').onclick=()=>{
  if(!confirm('Assign the connected physical sign to '+role+'?'))return;
  const id=String(device.id).toUpperCase();for(const k of Object.keys(names))if(names[k]===role&&k!==id)delete names[k];names[id]=role;
  try{localStorage.setItem('brc-led-local-signs-v1',JSON.stringify(names))}catch(e){log('Sign mapping saved for this session only')}
- $('target').value=role;$('mode').value=role==='Front'?'6':'2';invalidate();profileNote();mappingStatus();update();
+ $('target').value=role;$('mode').value=role==='Front'?'6':'2';invalidate();profileNote();mappingStatus();$('connectionHelp').textContent='Connected and verified — '+role;update();
 };
 function capability(){
  const standalone=window.matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
@@ -25,13 +25,42 @@ function capability(){
 capability();
 function label(d){return d?(names[String(d.id).toUpperCase()]||d.name||'Unknown')+' '+d.id:'None'}
 function log(s){$('log').textContent=(new Date().toISOString()+' '+s+'\n'+$('log').textContent).slice(0,20000)}
-function update(){mappingStatus();$('status').textContent='Gateway '+(active?'testing':'idle')+' | WS '+(socket?.readyState===1?'connected':'offline')+' | BLE '+(device?.gatt?.connected?(verified?'connected / FFF1 verified':'connected / verifying'):stage==='connecting'?'connecting':'offline')+' | '+label(device)}
+function update(){mappingStatus();$('connect').disabled=busy||!!pendingGatt||choosing||!navigator.bluetooth?.requestDevice;$('rescan').disabled=busy||!!pendingGatt||choosing;$('reconnect').disabled=busy||!!pendingGatt||choosing;$('status').textContent='Gateway '+(active?'testing':'idle')+' | WS '+(socket?.readyState===1?'connected':'offline')+' | BLE '+(device?.gatt?.connected?(verified?'connected / FFF1 verified':'connected / verifying'):stage==='connecting'?'connecting':'offline')+' | '+label(device)}
 function lost(e){$('confirm').checked=false;$('send').disabled=true;if(e.target!==device)return;verified=false;stage='offline';nextTry=Date.now()+5000;log('GATT disconnected; wanted='+wanted);update()}
-function release(){$('confirm').checked=false;$('send').disabled=true;wanted=false;verified=false;if(device){device.removeEventListener('gattserverdisconnected',lost);try{device.gatt.disconnect()}catch(e){log(String(e))}}stage='offline';update()}
-let scanRequired=false;
-async function probe(){if(busy||!device||!wanted||scanRequired)return;busy=true;const d=device;let phase='GATT connect';stage='connecting';update();try{if(!d.gatt.connected)await d.gatt.connect();if(!wanted||d!==device){d.gatt.disconnect();return}phase='FFF0 service';let s=await d.gatt.getPrimaryService(service);phase='FFF1 characteristic';let c=await s.getCharacteristic(characteristic);if(!wanted||d!==device){d.gatt.disconnect();return}verified=!!d.gatt.connected;stage=verified?'verified':'offline';$('connectionHelp').textContent='Connected and verified';$('rescan').hidden=true;log('FFF1 verified; live='+d.gatt.connected+' read='+c.properties?.read+' writeWithoutResponse='+c.properties?.writeWithoutResponse)}catch(e){verified=false;stage='offline';wanted=false;scanRequired=true;$('connectionHelp').textContent='Connection failed at '+phase+'. Scan again and select the same sign.';$('rescan').hidden=false;log('Probe failed at '+phase+': '+String(e));try{if(d.gatt.connected)d.gatt.disconnect()}catch{}}finally{busy=false;nextTry=Date.now()+10000;update()}}
-async function choose(d,fresh=false){if(busy)return;if(device&&verified&&device.gatt.connected&&String(device.id).toUpperCase()===String(d.id).toUpperCase()){log('Reusing verified connection');return}scanRequired=false;$('rescan').hidden=true;$('connectionHelp').textContent=fresh?'Connecting from fresh scan':'Connecting remembered device';$('confirm').checked=false;$('send').disabled=true;if(device!==d)release();else device.removeEventListener('gattserverdisconnected',lost);device=d;const profile=names[String(d.id).toUpperCase()];if(profile){$('target').value=profile;$('mode').value=profile==='Front'?'6':'2';invalidate();profileNote()}device.addEventListener('gattserverdisconnected',lost);wanted=true;log('Selected '+label(d));await probe()}
-$('connect').onclick=async()=>{if(busy)return;try{await choose(await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[service]}),true)}catch(e){log(String(e))}};
+function release(){$('confirm').checked=false;$('send').disabled=true;wanted=false;verified=false;++connectionEpoch;if(device){device.removeEventListener?.('gattserverdisconnected',lost);try{device.gatt.disconnect()}catch(e){log(String(e))}}stage='offline';update()}
+let scanRequired=false, pendingGatt=null, connectionEpoch=0, choosing=false;
+async function bounded(p,ms,phase){let timer;try{return await Promise.race([p,new Promise((_,reject)=>timer=setTimeout(()=>reject(Error(phase+" timed out")),ms))])}finally{clearTimeout(timer)}}
+async function probe(){
+ if(busy||pendingGatt||!device||!wanted||scanRequired)return;
+ busy=true;const d=device,epoch=connectionEpoch;let phase='GATT connect';
+ const current=()=>wanted&&d===device&&epoch===connectionEpoch;
+ stage='connecting';$('connectionHelp').textContent='Connecting to '+label(d)+'…';update();
+ try{
+  if(!d.gatt)throw Error('No GATT interface');
+  if(!d.gatt.connected){
+   const p=Promise.resolve(d.gatt.connect());pendingGatt=p;
+   p.then(()=>{if(pendingGatt===p)pendingGatt=null;if(!current())try{if(d.gatt.connected)d.gatt.disconnect()}catch{};update()},()=>{if(pendingGatt===p)pendingGatt=null;update()});
+   await bounded(p,12000,phase);
+  }
+  if(!current())return;
+  phase='FFF0 service';$('connectionHelp').textContent='Bluetooth connected; checking service…';update();
+  const srv=await bounded(d.gatt.getPrimaryService(service),7000,phase);
+  if(!current())return;
+  phase='FFF1 characteristic';$('connectionHelp').textContent='Checking sign communication…';
+  const c=await bounded(srv.getCharacteristic(characteristic),5000,phase);
+  if(!current())return;
+  if(!d.gatt.connected)throw Error('Sign disconnected during verification');
+  verified=true;stage='verified';
+  $('connectionHelp').textContent=names[String(d.id).toUpperCase()]?'Connected and verified — '+names[String(d.id).toUpperCase()]:'Connected and verified — choose its physical sign and tap Remember selected sign.';
+  $('rescan').hidden=true;log('FFF1 verified; live='+d.gatt.connected+' read='+c.properties?.read+' writeWithoutResponse='+c.properties?.writeWithoutResponse);
+ }catch(e){
+  if(current()){verified=false;stage='offline';wanted=false;++connectionEpoch;scanRequired=true;
+  $('connectionHelp').textContent='Connection failed at '+phase+': '+(e?.message||String(e))+(pendingGatt?' — wait for the pending connection to settle or reload Bluefy.':' — scan again.');$('rescan').hidden=false;
+  log('Probe failed at '+phase+': '+String(e));try{if(d.gatt.connected)d.gatt.disconnect()}catch{}}
+ }finally{busy=false;nextTry=Date.now()+10000;update()}
+}
+async function choose(d,fresh=false){if(busy||pendingGatt)return;if(device&&verified&&device.gatt.connected&&String(device.id).toUpperCase()===String(d.id).toUpperCase()){log('Reusing verified connection');return}scanRequired=false;$('rescan').hidden=true;$('connectionHelp').textContent=fresh?'Connecting from fresh scan':'Connecting remembered device';$('confirm').checked=false;$('send').disabled=true;if(device!==d)release();else device.removeEventListener?.('gattserverdisconnected',lost);device=d;const profile=names[String(d.id).toUpperCase()];if(profile){$('target').value=profile;$('mode').value=profile==='Front'?'6':'2';invalidate();profileNote()}device.addEventListener?.('gattserverdisconnected',lost);wanted=true;log('Selected '+label(d));await probe()}
+$('connect').onclick=async()=>{if(busy||pendingGatt||choosing)return;choosing=true;try{const d=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[service]});await choose(d,true)}catch(e){$('connectionHelp').textContent='Sign selection failed: '+(e?.message||String(e));log(String(e))}finally{choosing=false;update()}};
 $('remember').onclick=async()=>{try{let ds=await navigator.bluetooth.getDevices();$('saved').replaceChildren();for(let d of ds){if(!names[String(d.id).toUpperCase()]&&!String(d.name).startsWith('CoolLED'))continue;let b=document.createElement('button');b.textContent=label(d);b.onclick=()=>choose(d);$('saved').append(b)}log('Remembered devices: '+ds.length)}catch(e){log(String(e))}};
 $('rescan').onclick=$('connect').onclick;$('reconnect').onclick=()=>{if(scanRequired){$('connect').onclick();return}wanted=true;probe()};$('disconnect').onclick=release;
 async function dim(v){if(typeof navigator.bluetooth?.setScreenDimEnabled!=='function'){log('Dimming API unavailable');return}try{await navigator.bluetooth.setScreenDimEnabled(v);log('Dimming '+v)}catch(e){log(String(e))}}
@@ -40,7 +69,7 @@ function ws(){if(!active||Date.now()>deadline||socket?.readyState===0||socket?.r
 function stop(){active=false;clearTimeout(retry);const s=socket;socket=null;s?.close();release();update()}
 $('auto').onclick=()=>{if(!device){log('Select a sign first');return}active=true;wanted=true;deadline=Date.now()+300000;ws();probe();update()};$('endauto').onclick=stop;
 document.addEventListener('visibilitychange',()=>{log('Visibility '+document.visibilityState+' BLE='+!!device?.gatt?.connected);if(document.visibilityState==='visible'){ws();if(wanted&&!device?.gatt?.connected)probe()}});
-navigator.bluetooth?.addEventListener('backgroundstatechanged',()=>log('Bluefy native background event'));
+navigator.bluetooth?.addEventListener?.('backgroundstatechanged',()=>log('Bluefy native background event'));
 setInterval(()=>{if(active&&Date.now()>deadline){stop();return}if(wanted&&!busy&&Date.now()>=nextTry&&(!device?.gatt?.connected||!verified)&&document.visibilityState==='visible')probe();update()},1000);
 log('Bluetooth available: '+!!navigator.bluetooth+' | Bluefy dim API: '+(typeof navigator.bluetooth?.setScreenDimEnabled==='function'));update();
 
@@ -240,7 +269,7 @@ $('prepare').onclick=()=>{
  }catch(e){invalidate();$('plan').textContent=String(e)}
 };
 profileNote();
-function quickPrepare(platform){if(busy||uploadRunning)return;if(!verified||!device?.gatt?.connected||names[String(device.id).toUpperCase()]!=='Front'){$('quickHelp').textContent='Connect the known front sign first.';return}if(platform&&!pickupName($('quickName').value)){$('quickHelp').textContent='Enter the rider first name.';return}if(platform){$('target').value='Front';$('pickup').value=platform;$('pickup').onchange();$('rider').value=$('quickName').value;$('prepare').onclick()}else{$('restoreFront').onclick()}$('quickHelp').textContent=prepared?'Ready — confirm and send below.':'Unable to prepare message.';if(prepared)$('quickName').value=''};$('quickUber').onclick=()=>quickPrepare('Uber');$('quickLyft').onclick=()=>quickPrepare('Lyft');$('quickRestore').onclick=()=>quickPrepare('');
+function quickPrepare(platform){if(busy||uploadRunning)return;if(!verified||!device?.gatt?.connected){$('quickHelp').textContent='Connect and verify the sign first. Check connection status above.';return}if(!names[String(device.id).toUpperCase()]){$('quickHelp').textContent='Sign connected. Choose Front under Identify connected sign and tap Remember selected sign.';return}if(names[String(device.id).toUpperCase()]!=='Front'){$('quickHelp').textContent='The connected sign is not the front sign. Select the front sign first.';return}if(platform&&!pickupName($('quickName').value)){$('quickHelp').textContent='Enter the rider first name.';return}if(platform){$('target').value='Front';$('pickup').value=platform;$('pickup').onchange();$('rider').value=$('quickName').value;$('prepare').onclick()}else{$('restoreFront').onclick()}$('quickHelp').textContent=prepared?'Ready — confirm and send below.':'Unable to prepare message.';if(prepared)$('quickName').value=''};$('quickUber').onclick=()=>quickPrepare('Uber');$('quickLyft').onclick=()=>quickPrepare('Lyft');$('quickRestore').onclick=()=>quickPrepare('');
 $('send').onclick=async()=>{
  if(uploadRunning||busy)return;
  if(!prepared||prepared.signature!==settings()||!$('confirm').checked){$('result').textContent='Preview and confirm first.';return}
