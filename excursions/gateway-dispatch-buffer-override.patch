@@ -1,0 +1,13 @@
+--- a/dispatch-automation.js
++++ b/dispatch-automation.js
+@@ -1213,8 +1213,8 @@
+  if(method!=='PUT'||!dispatchCommandId(body.commandId)||!dispatchWhole(body.expectedRevision)||body.expectedRevision<1)return false;
+  if(body.action==='edit')return dispatchKeys(body,['action','draft','commandId','expectedRevision','estimateCents'])&&object(body.draft)&&(body.estimateCents===null||dispatchWhole(body.estimateCents));
+  if(body.action!=='transition'||!RIDE_STATUSES.has(body.status)||body.status==='REQUESTED')return false;
+- const keys=['action','commandId','expectedRevision','status',...(Object.hasOwn(body,'paymentMethod')?['paymentMethod']:[])];
+- return dispatchKeys(body,keys)&&(!Object.hasOwn(body,'paymentMethod')||(body.status==='ACCEPTED'&&['square','cash','cash_app','venmo'].includes(body.paymentMethod)));
++ const keys=['action','commandId','expectedRevision','status',...(Object.hasOwn(body,'paymentMethod')?['paymentMethod']:[]),...(Object.hasOwn(body,'bufferOverride')?['bufferOverride']:[])];
++ return dispatchKeys(body,keys)&&(!Object.hasOwn(body,'bufferOverride')||(body.status==='ACCEPTED'&&body.bufferOverride===true))&&(!Object.hasOwn(body,'paymentMethod')||(body.status==='ACCEPTED'&&['square','cash','cash_app','venmo'].includes(body.paymentMethod)));
+ }
+ async function dispatchWriteAuthorized(request,env){
+  // Access still authenticates the existing service token at the edge. Recheck
