@@ -60,7 +60,7 @@ export function createDriverPageRelease({origin,loadPage,authenticate}={}){
    if(u.pathname==='/secure-admin/command-center'){
     try{const flags=await env.PRIVATE_ROUTING.sonaUiFlags();if(flags?.enabled===true)next=enhanceSonaCommandCenter(next,{reservations:flags.reservations===true})}catch{/* Preserve existing owner page if optional Sona enhancement unavailable. */}
    }
-   if(u.pathname==='/secure-admin/command-center'&&env.BRC_LED_PANEL_ENABLED==='true')next=enhanceOwnerLed(next);
+   if(u.pathname==='/secure-admin/command-center')next=enhanceOwnerLed(next);
    const h=new Headers(res.headers);for(const k of ['Content-Length','Content-Encoding','Age','ETag','Last-Modified'])h.delete(k);h.set('Cache-Control','no-store, private');h.set('X-Content-Type-Options','nosniff');
    return new Response(next,{headers:h});
   }catch{return new Response('Secure dispatch unavailable. Do not use a legacy write route.',{status:503,headers:{'Cache-Control':'no-store, private'}})}
