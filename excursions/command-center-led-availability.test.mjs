@@ -78,8 +78,8 @@ test('combined release keeps LED feature owner-only, default off, and separate f
  const host=actor=>createDriverPageRelease({origin,authenticate:async()=>actor,loadPage:async path=>new Response(releasePages[path],{headers:{'Content-Type':'text/html'}})});
  const owner=host({role:'owner',id:'owner'});
  const req=new Request(origin+'/secure-admin/command-center');
- const off=await(await owner(req,env)).text();assert.doesNotMatch(off,/mountLedController/);assert.match(off,/refreshSharedAvailability/);
- const on=await(await owner(req,{...env,BRC_LED_PANEL_ENABLED:'true'})).text();assert.match(on,/mountLedController/);assert.match(on,/refreshSharedAvailability/);assert.match(on,/__brcUnifiedDispatchRelease/);
- const fallback=await(await owner(new Request(origin+'/secure-admin/driver'),{...env,BRC_LED_PANEL_ENABLED:'true'})).text();assert.doesNotMatch(fallback,/mountLedController/);
+ const off=await(await owner(req,env)).text();assert.doesNotMatch(off,/brc-led-owner-script/);assert.match(off,/refreshSharedAvailability/);
+ const on=await(await owner(req,{...env,BRC_LED_PANEL_ENABLED:'true'})).text();assert.match(on,/brc-led-owner-script/);assert.match(on,/refreshSharedAvailability/);assert.match(on,/__brcUnifiedDispatchRelease/);
+ const fallback=await(await owner(new Request(origin+'/secure-admin/driver'),{...env,BRC_LED_PANEL_ENABLED:'true'})).text();assert.doesNotMatch(fallback,/brc-led-owner-script/);
  assert.equal((await host(null)(req,{...env,BRC_LED_PANEL_ENABLED:'true'})).status,404);
 });
