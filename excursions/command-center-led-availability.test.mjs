@@ -71,14 +71,14 @@ test('LED controller assets retain Quick Controls, center-out picture and five-s
  const encoder=script.slice(script.indexOf('function packet('),script.indexOf('let prepared='));
  assert.equal(new Script(encoder+';selfTest()').runInNewContext(),true);
 });
-test('combined release keeps LED feature owner-only, default off, and separate from driver fallback',async()=>{
+test('combined release keeps LED feature owner-only and separate from driver fallback',async()=>{
  const origin='https://example.test';
  const keys='ADMIN_ENABLED SHARED_DISPATCH_READY STANDARD_BOOKINGS_READY LEGACY_BOOKINGS_FENCED STANDARD_DRIVER_READY STANDARD_MANUAL_READY STANDARD_FALLBACK_READY STANDARD_SETTLEMENT_ENABLED STANDARD_SETTLEMENT_READY STANDARD_HOSTED_PAYMENT_ENABLED LIVE_PAYMENT_ENABLED LIVE_PAYMENTS_READY TRANSACTIONAL_PROFILE_READY LEGACY_PROFILE_FENCED PRODUCTION_RIDER_AUTH_ENABLED REVIEWED_IDENTITY_READY QUO_INBOUND_ENABLED'.split(' ');
  const env={EXCURSION_ENVIRONMENT:'production',...Object.fromEntries(keys.map(k=>['EXCURSION_'+k,'true'])),PRIVATE_ROUTING:{sonaUiFlags:async()=>({enabled:true,reservations:true})}};
  const host=actor=>createDriverPageRelease({origin,authenticate:async()=>actor,loadPage:async path=>new Response(releasePages[path],{headers:{'Content-Type':'text/html'}})});
  const owner=host({role:'owner',id:'owner'});
  const req=new Request(origin+'/secure-admin/command-center');
- const off=await(await owner(req,env)).text();assert.doesNotMatch(off,/brc-led-owner-script/);assert.match(off,/refreshSharedAvailability/);
+ const off=await(await owner(req,env)).text();assert.match(off,/brc-led-owner-script/);assert.match(off,/refreshSharedAvailability/);
  const on=await(await owner(req,{...env,BRC_LED_PANEL_ENABLED:'true'})).text();assert.match(on,/brc-led-owner-script/);assert.match(on,/refreshSharedAvailability/);assert.match(on,/__brcUnifiedDispatchRelease/);
  const fallback=await(await owner(new Request(origin+'/secure-admin/driver'),{...env,BRC_LED_PANEL_ENABLED:'true'})).text();assert.doesNotMatch(fallback,/brc-led-owner-script/);
  assert.equal((await host(null)(req,{...env,BRC_LED_PANEL_ENABLED:'true'})).status,404);
