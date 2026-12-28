@@ -73,14 +73,14 @@ const riderStyles=`
 const formatDuration=m=>Math.floor(m/60)+' hr'+(m%60?' '+m%60+' min':'');
 function renderRequest(container,{fetcher,refresh,venues,serverNowMs,placesLoader}){
  const doc=container.ownerDocument,form=doc.createElement('form');
- const intro=doc.createElement('p');intro.className='brc-excursion-note';intro.textContent='$60/hr per vehicle · Up to 4 riders';form.append(intro);
+ const intro=doc.createElement('p');intro.className='brc-excursion-note';intro.textContent='$60/hr per vehicle · Up to 4 riders · Dedicated service, including waiting and stops';form.append(intro);
  const fields={},wrappers={};
  function field(key,label,type='text'){
   const wrapper=doc.createElement('label'),input=doc.createElement('input');wrapper.textContent=label;input.type=type;input.required=true;input.name=key;wrapper.append(input);form.append(wrapper);fields[key]=input;wrappers[key]=wrapper;return input;
  }
  field('pickupMs','Pickup date and time','datetime-local');
  const pickup=field('pickup','Pickup address');pickup.maxLength=300;pickup.autocomplete='street-address';
- const description=field('description','Event or outing name');description.maxLength=100;description.placeholder='Christmas lights, sightseeing, etc.';
+ const description=field('description','Event or outing name');description.maxLength=100;description.placeholder='Date night, concert, casino, sightseeing, etc.';
  const venueList=Array.isArray(venues)?venues:[];
  const availableAt=(v,ms)=>!v.availabilityWindow||(Number.isSafeInteger(ms)&&ms>=v.availabilityWindow.fromMs&&ms<v.availabilityWindow.toMs);
  const seasonal=doc.createElement('details'),seasonalTitle=doc.createElement('summary'),label=doc.createElement('label'),select=doc.createElement('select');seasonalTitle.textContent='Seasonal destination suggestions';seasonal.append(seasonalTitle);label.textContent='Choose a destination';select.name='venueId';select.required=true;
@@ -410,7 +410,7 @@ export function mountRiderExcursions(container,{fetcher=fetch,allowRequest=false
    container.replaceChildren(...nodes);
    if(allowRequest&&board.requestsEnabled===true){
     if(requestEntry&&requestPanel&&!requestPanel.hidden){container.append(requestEntry,requestPanel)}else{
-    const entry=doc.createElement('button'),name=doc.createElement('strong'),caption=doc.createElement('span'),panel=doc.createElement('div');entry.type='button';entry.className='brc-excursion-entry';name.textContent='Private Excursions';caption.textContent='Private hourly transportation · $60/hr';entry.append(name,caption);panel.hidden=true;entry.setAttribute('aria-expanded','false');
+    const entry=doc.createElement('button'),name=doc.createElement('strong'),caption=doc.createElement('span'),panel=doc.createElement('div');entry.type='button';entry.className='brc-excursion-entry';name.textContent='Private Excursions';caption.textContent='Dedicated driver · $60/hr · Waiting included';entry.append(name,caption);panel.hidden=true;entry.setAttribute('aria-expanded','false');
     entry.addEventListener('click',()=>{panel.hidden=!panel.hidden;entry.setAttribute('aria-expanded',String(!panel.hidden));if(!panel.hidden&&!panel.childElementCount)renderRequest(panel,{fetcher,refresh:()=>{panel.hidden=true;return refresh()},venues:board.venues,serverNowMs:board.serverNowMs,placesLoader})});
     requestEntry=entry;requestPanel=panel;container.append(entry,panel);
     }
