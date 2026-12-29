@@ -393,7 +393,7 @@
 
   </main>
 
-  <script src="song-game.js?v=20261229-song1"></script>
+  <script src="song-game.js?v=20261229-song2"></script>
   <script>
   (() => {
     "use strict";
@@ -1009,7 +1009,7 @@
       if(songGame && grid && !doc.getElementById("songGameCard")){
         const card=doc.createElement("button");
         card.id="songGameCard";card.type="button";card.className="game-card";
-        card.innerHTML="<strong>What’s That Song?</strong><span>Guess the song · 20 seconds</span>";
+        card.innerHTML="<strong>What’s That Song?</strong><span>Guess the song · 45 seconds</span>";
         card.addEventListener("click",()=>{
           clearTimeout(scheduleTimer);
           doc.querySelector("#gamesPanel [data-home-reset]")?.click();
