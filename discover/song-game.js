@@ -738,7 +738,7 @@
     "story": "Someone feels exuberant and newly confident because they believe their romantic feelings are returned."
   }
 ];
-  const QUESTION_MS=20000, REVEAL_MS=5000, INACTIVE_MS=180000, RESULTS_MS=8000;
+  const QUESTION_MS=45000, REVEAL_MS=5000, INACTIVE_MS=180000, RESULTS_MS=8000;
   const genres=[...new Set(BANK.map(q=>q.genre))];
   function shuffle(items){const a=[...items];for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;}
   function create({onClose}){
@@ -795,7 +795,7 @@
       const wrap=node("div","","song-select"), label=node("label","Pick a music category");label.htmlFor="songGenre";const sel=document.createElement("select");sel.id="songGenre";
       for(const [value,name] of [["","Mystery Mix"],...genres.map(g=>[g,g])]){let o=node("option",name);o.value=value;sel.append(o);}
       const modes=node("div","","song-modes");
-      function modeButton(title,count){let btn=button(title,()=>start(sel.value,count,"manual"));btn.append(node("small",count+" questions · 20 sec each"));return btn;}
+      function modeButton(title,count){let btn=button(title,()=>start(sel.value,count,"manual"));btn.append(node("small",count+" questions · "+(QUESTION_MS/1000)+" sec each"));return btn;}
       modes.append(modeButton("Quick Play",5),modeButton("Road Trip Challenge",15));
       function syncModes(){const available=sel.value?BANK.filter(q=>q.genre===sel.value).length:BANK.length;modes.lastChild.disabled=available<15;modes.lastChild.style.opacity=available<15?".45":"1";modes.lastChild.title=available<15?"Choose Mystery Mix or a larger category":"";}
       sel.addEventListener("change",syncModes);syncModes();wrap.append(label,sel,modes,node("p","Choose the song that best matches the story. If time runs out, the answer is revealed automatically."));body.append(wrap);
@@ -807,7 +807,7 @@
     function render(){
       clear();if(mode==="manual"&&Date.now()-lastAction>=INACTIVE_MS){close();return;}
       phase="question";const q=deck[position];body.replaceChildren();
-      const meta=node("div","","song-meta"), left=node("span",mode==="attract"?"MUSIC TRIVIA":`Question ${position+1} of ${deck.length} · Score ${score}`), cat=node("span",q.genre), countdown=node("span","20s");countdown.id="songCountdown";meta.append(left,cat,countdown);
+      const meta=node("div","","song-meta"), left=node("span",mode==="attract"?"MUSIC TRIVIA":`Question ${position+1} of ${deck.length} · Score ${score}`), cat=node("span",q.genre), countdown=node("span",QUESTION_MS/1000+"s");countdown.id="songCountdown";meta.append(left,cat,countdown);
       const track=node("div","","song-track"), fill=node("span","");track.append(fill);track.setAttribute("aria-hidden","true");
       const story=node("p",q.story,"song-story");
       const options=node("div","","song-options");let pool=BANK.filter(x=>x.genre===q.genre&&x.title!==q.title);let choices=shuffle([q,...shuffle(pool).slice(0,3)]);
