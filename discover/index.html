@@ -393,6 +393,7 @@
 
   </main>
 
+  <script src="song-game.js?v=20261229-song1"></script>
   <script>
   (() => {
     "use strict";
@@ -407,6 +408,8 @@
     const cutinCopy = document.getElementById("cutinCopy");
     const cutinOpenBtn = document.getElementById("cutinOpenBtn");
     const cutinDismissBtn = document.getElementById("cutinDismissBtn");
+
+    const songGame = window.DiscoverSongGame?.create({onClose:()=>scheduleNext()});
 
     const statusStack = document.getElementById("statusStack");
     const statusToggle = document.getElementById("statusToggle");
@@ -455,6 +458,7 @@
     ];
 
     const prompts = [
+      {target:"songGame", songTrivia:true},
       {
         target:"weatherBtn",
         eyebrow:"CHECK THE RIDE AHEAD",
@@ -476,7 +480,7 @@
         eyebrow:"WANT TO PLAY?",
         icon:"🎮",
         title:"Make the ride a little quicker",
-        copy:"Trivia, Would You Rather, and Word Scramble are ready when you are.",
+        copy:"Trivia, What’s That Song?, Would You Rather, and Word Scramble are ready when you are.",
         action:"Play a Game"
       },
       {
@@ -745,7 +749,7 @@
         Date.now() - pageStartedAt >= timing.tipAfter;
 
       return prompts.filter(
-        prompt => !prompt.lateOnly || tipUnlocked
+        prompt => (!prompt.lateOnly || tipUnlocked) && (!prompt.songTrivia || songGame)
       );
     }
 
@@ -919,11 +923,17 @@
     function showCutin(prompt){
       if(
         !prompt ||
+        songGame?.active() ||
         !frameReady ||
         cutinWrap.classList.contains("show") ||
         visibleInnerPanel()
       ){
         scheduleNext(12000);
+        return;
+      }
+
+      if(prompt.songTrivia){
+        songGame.attract();
         return;
       }
 
@@ -947,6 +957,7 @@
     function runNextFeatureSlot(){
       if(
         !frameReady ||
+        songGame?.active() ||
         visibleInnerPanel() ||
         cutinWrap.classList.contains("show")
       ){
@@ -992,6 +1003,21 @@
       ].join("");
 
       doc.head.appendChild(style);
+
+      // Add the new game without changing the established iframe game engines.
+      const grid = doc.querySelector("#gamesPanel .game-grid");
+      if(songGame && grid && !doc.getElementById("songGameCard")){
+        const card=doc.createElement("button");
+        card.id="songGameCard";card.type="button";card.className="game-card";
+        card.innerHTML="<strong>What’s That Song?</strong><span>Guess the song · 20 seconds</span>";
+        card.addEventListener("click",()=>{
+          clearTimeout(scheduleTimer);
+          doc.querySelector("#gamesPanel [data-home-reset]")?.click();
+          songGame.menu();
+        });
+        grid.appendChild(card);
+        style.textContent += "@media(min-width:901px){#gamesPanel .game-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}@media(min-width:481px) and (max-width:900px){#gamesPanel .game-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}";
+      }
 
       const badge =
         doc.getElementById("loadLocalProgramBtn");
