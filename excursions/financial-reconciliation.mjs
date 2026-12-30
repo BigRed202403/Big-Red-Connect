@@ -45,7 +45,7 @@ function summarize(row){
   if(whole(b.finalFare.totalCents))finalFare=b.finalFare.totalCents;else flags.add('invalid_financial_record');
   if(kind==='standard'&&(b.finalFare.surchargeCents!==0||finalFare!==b.fareCents))flags.add('standard_fare_mismatch');
  }
- if(kind==='standard'&&b.status==='completed'&&b.paymentStatus==='awaiting_payment'){
+ if(kind==='standard'&&b.status==='completed'&&['awaiting_payment','venue_balance_due'].includes(b.paymentStatus)){
   outstanding=amount(b.finalFare?.totalCents,flags);
   if(outstanding===0||paid!==0)flags.add('standard_balance_mismatch');
  }else if(kind==='excursion'&&b.status==='awaiting_balance'){
@@ -80,7 +80,7 @@ function summarize(row){
  if(!tracked)status='untracked';
  else if(refundDue>0||row.refund_state==='pending'||row.refund_state==='review')status='refund_pending';
  else if(b.refundStatus==='completed')status='refunded';
- else if(outstanding>0)status='balance_due';
+ else if(outstanding>0)status=b.payerKind==='venue'?'venue_balance_due':'balance_due';
  else if(reservationDue>0)status='reservation_due';
  else if(b.status==='completed')status='paid';
  else if(b.status==='cancelled'&&received>0)status='retained_payment';
@@ -155,6 +155,7 @@ export function readRiderPayment(sql,id,options={}){
  if(options.shared){const view=sharedPaymentView(sql,id,options.now??Date.now());if(view)return view}
  const v=readDriverPayment(sql,id,options);
  if(!v)return null;
+ if(v.status==='venue_balance_due')return {bookingId:v.bookingId,revision:v.revision,rideKind:v.rideKind,status:'not_due',paymentMethod:null,finalFareCents:null,receivedCents:null,refundedCents:null,balanceDueCents:0,reservationDueCents:0,refundDueCents:0,receiptAvailable:false};
  const review=v.reviewRequired||v.status==='untracked';
  return {bookingId:v.bookingId,revision:v.revision,rideKind:v.rideKind,status:v.status,
   paymentMethod:v.paymentMethod,finalFareCents:review?null:v.finalFareCents,

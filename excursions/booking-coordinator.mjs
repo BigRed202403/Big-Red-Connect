@@ -1,3 +1,4 @@
+import {VenueReceivableStore,configuredVenueAccount} from './venue-billing.mjs';
 import {createLiveRefundAdapter} from './production-refunds.mjs';
 import {sharedPaymentView,readAlternatePaymentApproval,alternatePaymentProjection} from './shared-payment-view.mjs';
 import {SharedSquareCheckout} from './shared-square-checkout.mjs';
@@ -74,7 +75,8 @@ export class BookingCoordinator extends ReservationLock {
   this.standardRouteBudget=new StandardRouteBudget(this.storage,{dailyTotal:routeLimit(env.EXCURSION_ROUTE_DAILY_CAP),dailyPerRider:routeLimit(env.EXCURSION_ROUTE_RIDER_DAILY_CAP)});
   this.notices=new BookingNotifications(this.storage);
   this.noticeTask=null;
-  this.standardRiders=new StandardRiderBookingStore({storage:this.storage,commitDispatch:(c,now,options)=>this.commit(c,now,null,options),notice:(...args)=>this.notice(...args),requireFinancialTerms:env.EXCURSION_ENVIRONMENT==='production'&&env.EXCURSION_STANDARD_SETTLEMENT_ENABLED==='true'});
+  this.venueReceivables=new VenueReceivableStore(this.storage);this.venueReceivables.initialize();
+  this.standardRiders=new StandardRiderBookingStore({storage:this.storage,commitDispatch:(c,now,options)=>this.commit(c,now,null,options),notice:(...args)=>this.notice(...args),venueStore:this.venueReceivables,resolveVenueAccount:id=>configuredVenueAccount(env,id),requireFinancialTerms:env.EXCURSION_ENVIRONMENT==='production'&&env.EXCURSION_STANDARD_SETTLEMENT_ENABLED==='true'});
  }
  notice(...args){if(notificationsEnabled(this.env))this.notices.enqueue(...args)}
  noticeOwnedExcursion(id,revision,now,kind='update'){
@@ -851,6 +853,7 @@ export class BookingCoordinator extends ReservationLock {
    const row=this.sql.exec('SELECT record FROM booking_state WHERE id=?',id).toArray()[0];
    if(!row)return false; // unaccepted or legacy history has no canonical collection obligation
    const b=JSON.parse(row.record);
+   if(b.payerKind==='venue')return b.status==='completed';
    const h=readCoordinatorPaymentHistory(this.sql,id,now);
    if(readAlternatePaymentApproval(this.sql,id)||this.sql.exec("SELECT refund_key FROM shared_refund_attempts WHERE booking_id=? AND state!='APPLIED'",id).toArray().length)return true;
    if(!h?.tracked)return !!(this.paymentAttempts.get(id)||this.paymentIntents.get(id,'reservation')||this.paymentIntents.get(id,'balance')||this.hostedCheckout.get(id)||this.hostedBalance.get(id)||this.sql.exec('SELECT attempt_id FROM shared_square_checkouts WHERE booking_id=? LIMIT 1',id).toArray().length); // legacy dispatch-only, no unresolved provider claim
@@ -1038,7 +1041,10 @@ export class BookingCoordinator extends ReservationLock {
     if(![startMs,endMs,bufferMs].every(whole))return fail('invalid standard window');
     next={id:c.id,kind:'standard',status:'confirmed',window:{startMs,endMs},bufferMs};
     // Optional financial terms preserve legacy dispatch-only records.
-    if(input.fareCents!==undefined){
+    if(input.payerKind!==undefined){
+     if(input.payerKind!=='venue'||options.ownerVenueApproved!==true||!whole(input.fareCents)||input.fareCents===0||input.paymentMethod!==undefined)return fail('invalid venue payer');
+     next={...next,payerKind:'venue',fareCents:input.fareCents,paymentStatus:'not_due',paidCents:0};
+    }else if(input.fareCents!==undefined){
      if(!whole(input.fareCents)||!['square','cash','cash_app','venmo'].includes(input.paymentMethod))return fail('invalid standard fare or payment method');
      next={...next,fareCents:input.fareCents,paymentMethod:input.paymentMethod,paymentStatus:'not_due',paidCents:0};
     }
@@ -1046,7 +1052,7 @@ export class BookingCoordinator extends ReservationLock {
    }else if(old?.kind==='standard'){
     if(c.action==='standard_reschedule'){
      const {startMs,endMs,bufferMs}=input;
-     if(old.status!=='confirmed'||![startMs,endMs,bufferMs].every(whole))return fail('invalid standard reschedule');
+     if(old.payerKind==='venue'||old.status!=='confirmed'||![startMs,endMs,bufferMs].every(whole))return fail('invalid standard reschedule');
      if(old.reservationRequiredCents>0||old.sharedPaymentVersion||this.sql.exec('SELECT attempt_id FROM shared_square_checkouts WHERE booking_id=? LIMIT 1',c.id).toArray().length)return fail('reservation change requires review');
      if(input.fareCents!==undefined&&(!whole(input.fareCents)||!whole(old.fareCents)||this.paymentIntents.get(c.id,'balance')||this.paymentIntents.get(c.id,'reservation')||this.hostedBalance.get(c.id)||this.hostedCheckout.get(c.id)))return fail('fare change requires review');
      next={...old,window:{startMs,endMs},bufferMs,...(input.fareCents!==undefined?{fareCents:input.fareCents}:{})};
@@ -1059,7 +1065,7 @@ export class BookingCoordinator extends ReservationLock {
     next={...old,status:rule[1]};
     if(['standard_finish','standard_close'].includes(c.action)&&old.fareCents!==undefined){
      const fare=paymentQuote({rideKind:'standard',fareCents:old.fareCents});
-     next={...next,finalFare:fare,paymentStatus:fare.totalCents===(old.paidCents??0)?'paid':'awaiting_payment'};
+     next={...next,finalFare:fare,paymentStatus:old.payerKind==='venue'?'venue_balance_due':fare.totalCents===(old.paidCents??0)?'paid':'awaiting_payment'};
     }
     if(['standard_cancel','standard_abort'].includes(c.action)&&old.fareCents!==undefined){next.paymentStatus='not_due';if(old.sharedPaymentVersion&&old.paidCents>0)next={...next,refundDueCents:old.paidCents,refundStatus:'pending'}}
     lock={action:rule[2],id:c.id};

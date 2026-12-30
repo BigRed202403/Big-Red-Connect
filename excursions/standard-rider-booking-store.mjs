@@ -1,3 +1,4 @@
+import {approveVenuePayer,noVenueTenderEvidence} from './venue-billing.mjs';
 import {standardFareTerms} from './production-standard-settlement.mjs';
 import {standardDispatchTransition} from './standard-dispatch-cutover.mjs';
 // Private durable storage, in the SAME coordinator object/transaction as dispatch slots.
@@ -24,9 +25,9 @@ export function validateLegacySnapshotPlan(plan,now=Date.now()){
 }
 const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
 export class StandardRiderBookingStore{
- constructor({storage,commitDispatch,notice=()=>{},requireFinancialTerms=false}){
+ constructor({storage,commitDispatch,notice=()=>{},requireFinancialTerms=false,venueStore=null,resolveVenueAccount=()=>null}){
   if(!storage?.sql||typeof storage.transactionSync!=='function'||typeof commitDispatch!=='function')throw Error('Private dispatch transaction required');
-  this.storage=storage;this.sql=storage.sql;this.commitDispatch=commitDispatch;this.notice=notice;this.requireFinancialTerms=requireFinancialTerms;
+  this.storage=storage;this.sql=storage.sql;this.commitDispatch=commitDispatch;this.notice=notice;this.requireFinancialTerms=requireFinancialTerms;this.venueStore=venueStore;this.resolveVenueAccount=resolveVenueAccount;
   this.sql.exec('CREATE TABLE IF NOT EXISTS standard_rider_records (id TEXT PRIMARY KEY, rider_id TEXT NOT NULL, request_key TEXT NOT NULL, draft_hash TEXT NOT NULL, revision INTEGER NOT NULL, record TEXT NOT NULL, UNIQUE(rider_id,request_key))');
   this.sql.exec('CREATE INDEX IF NOT EXISTS standard_rider_owner_idx ON standard_rider_records(rider_id)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS standard_rider_commands (command_id TEXT PRIMARY KEY, payload TEXT NOT NULL, result TEXT NOT NULL)');
@@ -97,6 +98,7 @@ export class StandardRiderBookingStore{
    if(after.rider?.riderId!==before.rider?.riderId||after.rider?.phone!==before.rider?.phone||!['RESERVATION','ASAP'].includes(after.type)||!['REQUESTED','ACCEPTED','ENROUTE','ARRIVED','PICKED_UP'].includes(before.status))return {status:'conflict'};
    const routeKey=b=>JSON.stringify([b.type,b.scheduledFor,b.pickup,b.dropoff,b.stops,b.metrics,b.pricing,b.metadata?.verifiedPositioningMinutes]);
    const routeChanged=routeKey(before)!==routeKey(after);
+   if(routeChanged&&this.venueStore?.approval(bookingId))return {status:'conflict'};
    if(routeChanged&&!['REQUESTED','ACCEPTED'].includes(before.status))return {status:'conflict'};
    if(routeChanged&&before.status==='ACCEPTED'){
     const revision=this.sql.exec('SELECT revision FROM booking_state WHERE id=?',bookingId).toArray()[0]?.revision||0;
@@ -118,44 +120,66 @@ export class StandardRiderBookingStore{
   if(!ownerId(owner))throw Error('Invalid owner');
   return this.sql.exec('SELECT record FROM standard_rider_records WHERE rider_id=? ORDER BY json_extract(record,\'$.createdAt\') DESC,id DESC LIMIT 200',owner).toArray().map(r=>JSON.parse(r.record));
  }
+ #venueOwnerView(actor,bookingId){
+  if(actor.role!=='owner'||!this.venueStore)return {};
+  const venue=this.venueStore.approval(bookingId);
+  if(!venue)return {};
+  const journal=this.sql.exec('SELECT state FROM venue_receivables WHERE booking_id=?',bookingId).toArray()[0];
+  return {venueBilling:{accountId:venue.approval.accountId,approvedFareCents:venue.approval.fareCents,status:journal?.state??'approved'}};
+ }
  // For a trusted driver gateway only. Existing UI can retain its legacy record shape.
  listDriver(actor){
   if(!operator(actor))return null;
-  return this.sql.exec("SELECT revision,record FROM standard_rider_records ORDER BY CASE WHEN json_extract(record,'$.status') IN ('COMPLETED','CANCELLED','DECLINED') THEN 1 ELSE 0 END,json_extract(record,'$.updatedAt') DESC,id DESC LIMIT 200").toArray().map(r=>({revision:r.revision,booking:JSON.parse(r.record)}));
+  return this.sql.exec("SELECT revision,record FROM standard_rider_records ORDER BY CASE WHEN json_extract(record,'$.status') IN ('COMPLETED','CANCELLED','DECLINED') THEN 1 ELSE 0 END,json_extract(record,'$.updatedAt') DESC,id DESC LIMIT 200").toArray().map(r=>{const booking=JSON.parse(r.record);return {revision:r.revision,booking:{...booking,...this.#venueOwnerView(actor,booking.id)}}});
  }
  readDriver(actor,bookingId){
   if(!operator(actor)||!id(bookingId))return null;
-  const row=this.#row(bookingId);return row?{revision:row.revision,booking:JSON.parse(row.record)}:null;
+  const row=this.#row(bookingId);return row?{revision:row.revision,booking:{...JSON.parse(row.record),...this.#venueOwnerView(actor,bookingId)}}:null;
  }
- #transition(row,nextStatus,{commandId,window,now,fareCents,paymentMethod,ownerCanOverrideCompletedStandardBuffer=false,bufferOverride=false}){
+ #transition(row,nextStatus,{commandId,window,now,fareCents,paymentMethod,ownerCanOverrideCompletedStandardBuffer=false,bufferOverride=false,actor,sponsor}){
   const before=JSON.parse(row.record);
   if(!states.has(nextStatus)||!allowed[before.status]?.includes(nextStatus))return {status:'conflict'};
   const lockRevision=this.sql.exec('SELECT revision FROM booking_state WHERE id=?',row.id).toArray()[0]?.revision||0;
   const after={...before,status:nextStatus,updatedAt:new Date(now).toISOString()};
+  let venueApproval;
+  const existingVenue=this.venueStore?.approval(row.id);
+  if(sponsor!==undefined){
+   if(existingVenue||nextStatus!=='ACCEPTED'||before.status!=='REQUESTED'||fareCents!==undefined||paymentMethod!==undefined||!this.venueStore||!this.requireFinancialTerms||!noVenueTenderEvidence(this.sql,row.id))return {status:'conflict'};
+   try{venueApproval=approveVenuePayer({actor,booking:before,revision:row.revision,account:this.resolveVenueAccount(sponsor.accountId),requesterVerified:sponsor.requesterVerified,sponsorshipConfirmed:sponsor.sponsorshipConfirmed,reviewedFareCents:sponsor.reviewedFareCents,now})}catch{return {status:'conflict'};}
+  }
+  if(existingVenue&&nextStatus==='COMPLETED'&&(actor?.role!=='owner'||before.status!=='PICKED_UP'||existingVenue.serviceStartMs===null||!noVenueTenderEvidence(this.sql,row.id)))return {status:'conflict'};
   let command;
   try{command=standardDispatchTransition({before,after,window,revision:lockRevision,commandId,now})}catch{return {status:'conflict'}}
-  if(command?.action==='standard_reserve'&&this.requireFinancialTerms){
+  if(venueApproval){
+   if(command?.action!=='standard_reserve')return {status:'conflict'};
+   command.input={...command.input,fareCents:venueApproval.fareCents,payerKind:'venue'};
+  }else if(command?.action==='standard_reserve'&&this.requireFinancialTerms){
    try{const terms=standardFareTerms(before,paymentMethod);if(fareCents!==undefined&&fareCents!==terms.fareCents)return {status:'conflict'};command.input={...command.input,...terms}}catch{return {status:'conflict'}}
   }else if(command?.action==='standard_reserve'&&fareCents!==undefined){
    if(!whole(fareCents)||!['square','cash','cash_app','venmo'].includes(paymentMethod))return {status:'conflict'};
    command.input={...command.input,fareCents,paymentMethod};
   }else if(fareCents!==undefined||paymentMethod!==undefined)return {status:'conflict'};
-  if(command){if(bufferOverride){if(!ownerCanOverrideCompletedStandardBuffer||command.action!=='standard_reserve')return {status:'conflict'};command.input.bufferOverride=true;}const result=this.commitDispatch(command,now,{ownerCanOverrideCompletedStandardBuffer});if(result?.ok!==true)return {status:result?.error==='completed standard buffer approval required'?'buffer_override_required':'conflict'};}
+  let applied;
+  if(command){if(bufferOverride){if(!ownerCanOverrideCompletedStandardBuffer||command.action!=='standard_reserve')return {status:'conflict'};command.input.bufferOverride=true;}const result=this.commitDispatch(command,now,{ownerCanOverrideCompletedStandardBuffer,ownerVenueApproved:!!venueApproval});applied=result;if(result?.ok!==true)return {status:result?.error==='completed standard buffer approval required'?'buffer_override_required':'conflict'};}
   const revision=row.revision+1;
+  if(venueApproval)this.venueStore.recordApproval(venueApproval);
+  if(existingVenue&&nextStatus==='PICKED_UP')this.venueStore.markPickup(row.id,now);
+  if(existingVenue&&nextStatus==='COMPLETED')this.venueStore.journal({actor,approval:existingVenue.approval,before,after:{...after,canonical:applied?.booking},completionRevision:revision,serviceStartMs:existingVenue.serviceStartMs,completedAt:now,financialEvidenceClear:noVenueTenderEvidence(this.sql,row.id)});
   this.sql.exec('UPDATE standard_rider_records SET revision=?,record=? WHERE id=?',revision,JSON.stringify(after),row.id);
   if(before.status!==nextStatus&&row.rider_id!=='unassigned')this.notice('standard:'+row.id+':'+revision,row.rider_id,'standard_'+nextStatus.toLowerCase(),now);
   return {status:'updated',revision};
  }
- transitionDriver(actor,{id:bookingId,expectedRevision,commandId,status,window,fareCents,paymentMethod,bufferOverride=false}={},now=Date.now()){
+ transitionDriver(actor,{id:bookingId,expectedRevision,commandId,status,window,fareCents,paymentMethod,bufferOverride=false,sponsor}={},now=Date.now()){
   if(!operator(actor)||!id(bookingId)||!id(commandId)||commandId.length>150||!whole(expectedRevision)||!whole(now))return {status:'conflict'};
   if(typeof bufferOverride!=='boolean'||(bufferOverride&&(actor.role!=='owner'||status!=='ACCEPTED')))return {status:'conflict'};
-  const payload=JSON.stringify({actor:actor.id,bookingId,expectedRevision,status,fareCents,paymentMethod,...(bufferOverride?{bufferOverride:true}:{})});
+  if(sponsor!==undefined&&(!sponsor||typeof sponsor!=='object'||Object.keys(sponsor).sort().join(',')!=='accountId,requesterVerified,reviewedFareCents,sponsorshipConfirmed'||actor.role!=='owner'||status!=='ACCEPTED'))return {status:'conflict'};
+  const payload=JSON.stringify({actor:actor.id,bookingId,expectedRevision,status,fareCents,paymentMethod,...(bufferOverride?{bufferOverride:true}:{}),...(sponsor?{sponsor:canonical(sponsor)}:{})});
   return this.storage.transactionSync(()=>{
    const old=this.sql.exec('SELECT * FROM standard_rider_commands WHERE command_id=?',commandId).toArray()[0];
    if(old)return old.payload===payload?JSON.parse(old.result):{status:'conflict'};
    const row=this.#row(bookingId);if(!row)return {status:'not_found'};
    if(row.revision!==expectedRevision)return {status:'conflict'};
-   const result=this.#transition(row,status,{commandId:'standard-driver:'+commandId,window,now,fareCents,paymentMethod,ownerCanOverrideCompletedStandardBuffer:actor.role==='owner',bufferOverride});
+   const result=this.#transition(row,status,{commandId:'standard-driver:'+commandId,window,now,fareCents,paymentMethod,ownerCanOverrideCompletedStandardBuffer:actor.role==='owner',bufferOverride,actor,sponsor});
    if(result.status==='updated')this.sql.exec('INSERT INTO standard_rider_commands VALUES (?,?,?)',commandId,payload,JSON.stringify(result));
    return result;
   });

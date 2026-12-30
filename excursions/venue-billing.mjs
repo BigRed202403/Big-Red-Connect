@@ -49,8 +49,22 @@ export class VenueReceivableStore{
  }
  initialize(){
   this.sql.exec('CREATE TABLE IF NOT EXISTS venue_receivables (booking_id TEXT PRIMARY KEY, account_id TEXT NOT NULL, period_start TEXT NOT NULL, record TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN (\'unbilled\',\'frozen\',\'review\')))'); 
+  this.sql.exec('CREATE TABLE IF NOT EXISTS venue_payer_approvals (booking_id TEXT PRIMARY KEY, approval TEXT NOT NULL, service_start_ms INTEGER)');
   this.sql.exec('CREATE INDEX IF NOT EXISTS venue_receivables_period ON venue_receivables(account_id,period_start,state)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS venue_billing_batches (account_id TEXT NOT NULL, period_start TEXT NOT NULL, plan TEXT NOT NULL, PRIMARY KEY(account_id,period_start))');
+ }
+ approval(bookingId){
+  const row=rows(this.sql,'SELECT approval,service_start_ms FROM venue_payer_approvals WHERE booking_id=?',bookingId)[0];
+  return row?{approval:JSON.parse(row.approval),serviceStartMs:row.service_start_ms}:null;
+ }
+ recordApproval(approval){
+  if(!id(approval?.bookingId)||this.approval(approval.bookingId))return fail();
+  this.sql.exec('INSERT INTO venue_payer_approvals (booking_id,approval) VALUES (?,?)',approval.bookingId,JSON.stringify(approval));
+ }
+ markPickup(bookingId,ms){
+  const row=this.approval(bookingId);
+  if(!row||row.serviceStartMs!==null||!timestamp(ms)||ms<row.approval.approvedAt)return fail();
+  this.sql.exec('UPDATE venue_payer_approvals SET service_start_ms=? WHERE booking_id=?',ms,bookingId);
  }
  journal(input){
   const r=venueReceivable(input),record=JSON.stringify(r);
@@ -94,4 +108,20 @@ export async function venueIdempotencyKey(kind,...parts){
  const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(['brc-venue-billing-v1',kind,...parts])));
  // Square Orders supports 45-character keys; line UID is limited to 60.
  return 'brcv-'+Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join('').slice(0,40);
+}
+
+// Production mapping is private, deny-by-default, and contains only active account aliases.
+// Owner review remains necessary on every ride. Terms are not inferred from caller ID.
+export function configuredVenueAccount(env,accountId){
+ if(env?.EXCURSION_ENVIRONMENT!=='production'||env.EXCURSION_VENUE_BILLING_ENABLED!=='true'||!id(accountId))return null;
+ try{
+  const v=JSON.parse(env.EXCURSION_VENUE_ACCOUNTS||'null');
+  const a=Object.hasOwn(v??{},accountId)?v[accountId]:null;
+  return a?.active===true&&typeof a.customerId==='string'&&a.customerId.trim()===a.customerId&&a.customerId.length>0?{id:accountId,active:true}:null;
+ }catch{return null;}
+}
+export function noVenueTenderEvidence(sql,bookingId){
+ // Every listed table already belongs to the canonical payment coordinator.
+ const tables=['charge_intents','hosted_checkout_intents','hosted_balance_intents','shared_square_checkouts','shared_payment_receipts','shared_payment_refunds','shared_refund_attempts','alternate_payment_approvals','reservation_payment_dispositions','standard_payment_settlements','payment_references','refund_queue'];
+ return tables.every(t=>!rows(sql,'SELECT booking_id FROM '+t+' WHERE booking_id=? LIMIT 1',bookingId).length);
 }
