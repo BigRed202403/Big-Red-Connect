@@ -1,0 +1,97 @@
+// Private coordinator-only venue receivable primitives. No HTTP route, public data,
+// default payer override, or production activation is provided by this module.
+const id=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(v);
+const owner=a=>a?.role==='owner'&&typeof a.id==='string'&&a.id.length>0&&a.id.length<=200&&!/[\u0000-\u001f\u007f]/.test(a.id);
+const positive=v=>Number.isSafeInteger(v)&&v>0;
+const timestamp=v=>Number.isSafeInteger(v)&&v>=0&&v<=8640000000000000;
+const fail=()=>{throw Error('Venue billing requires review')};
+const fmt=new Intl.DateTimeFormat('en-US',{timeZone:'America/Chicago',year:'numeric',month:'2-digit',day:'2-digit'});
+export function centralServiceDate(ms){
+ if(!timestamp(ms))return fail();
+ const p=Object.fromEntries(fmt.formatToParts(new Date(ms)).map(x=>[x.type,x.value]));
+ return p.year+'-'+p.month+'-'+p.day;
+}
+function dateMs(date){
+ if(typeof date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(date))return fail();
+ const ms=Date.parse(date+'T00:00:00Z');
+ if(!Number.isFinite(ms)||new Date(ms).toISOString().slice(0,10)!==date)return fail();
+ return ms;
+}
+const dateAt=ms=>new Date(ms).toISOString().slice(0,10);
+const day=86400000;
+export function venueWeek(date){
+ const ms=dateMs(date),start=ms-((new Date(ms).getUTCDay()+6)%7)*day;
+ return Object.freeze({start:dateAt(start),end:dateAt(start+6*day),close:dateAt(start+7*day)});
+}
+// The caller supplies only private account configuration after owner-authorized
+// requester review, rather than sourcing payer identity from phone or text.
+export function approveVenuePayer({actor,booking,revision,account,requesterVerified,sponsorshipConfirmed,reviewedFareCents,now}={}){
+ if(!owner(actor)||!id(booking?.id)||booking.status!=='REQUESTED'||!positive(revision)||!id(account?.id)||account.active!==true||requesterVerified!==true||sponsorshipConfirmed!==true||!positive(reviewedFareCents)||!timestamp(now)||typeof booking.pricing?.estimate!=='number'||Math.abs(booking.pricing.estimate*100-reviewedFareCents)>0.000001||booking.metadata?.paymentPreference)return fail();
+ return Object.freeze({bookingId:booking.id,accountId:account.id,approvedRevision:revision,fareCents:reviewedFareCents,approvedAt:now,approvedBy:actor.id});
+}
+// Server-derived actual service start, not quote time, completion time, client
+// timestamp, or scheduled time. A trip crossing midnight belongs to its start date.
+export function venueReceivable({actor,approval,before,after,completionRevision,serviceStartMs,completedAt,financialEvidenceClear}={}){
+ if(!owner(actor)||!approval||!id(approval.accountId)||!id(approval.bookingId)||approval.bookingId!==before?.id||before.id!==after?.id||before.status!=='PICKED_UP'||after.status!=='COMPLETED'||!positive(approval.fareCents)||!positive(approval.approvedRevision)||!positive(completionRevision)||completionRevision<=approval.approvedRevision||!timestamp(serviceStartMs)||!timestamp(completedAt)||serviceStartMs>completedAt||serviceStartMs<approval.approvedAt||financialEvidenceClear!==true)return fail();
+ const b=after.canonical;
+ if(b?.kind!=='standard'||b.id!==after.id||b.status!=='completed'||b.payerKind!=='venue'||b.paymentMethod!==undefined||b.paymentStatus!=='venue_balance_due'||b.paidCents!==0||b.finalFare?.totalCents!==approval.fareCents||b.fareCents!==approval.fareCents||b.finalFare?.surchargeCents!==0)return fail();
+ const serviceDate=centralServiceDate(serviceStartMs);
+ return Object.freeze({bookingId:after.id,accountId:approval.accountId,serviceDate,periodStart:venueWeek(serviceDate).start,fareCents:approval.fareCents,completionRevision,completedAt,verifiedBy:actor.id});
+}
+const rows=(sql,q,...args)=>sql.exec(q,...args).toArray();
+// Uses the existing BookingCoordinator's private SQLite storage. initialize()
+// is called alongside its schema; journal() MUST be called inside the same
+// outer transaction as the authoritative booking completion, never after it.
+export class VenueReceivableStore{
+ constructor(storage){
+  if(!storage?.sql||typeof storage.transactionSync!=='function')return fail();
+  this.storage=storage;this.sql=storage.sql;
+ }
+ initialize(){
+  this.sql.exec('CREATE TABLE IF NOT EXISTS venue_receivables (booking_id TEXT PRIMARY KEY, account_id TEXT NOT NULL, period_start TEXT NOT NULL, record TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN (\'unbilled\',\'frozen\',\'review\')))'); 
+  this.sql.exec('CREATE INDEX IF NOT EXISTS venue_receivables_period ON venue_receivables(account_id,period_start,state)');
+  this.sql.exec('CREATE TABLE IF NOT EXISTS venue_billing_batches (account_id TEXT NOT NULL, period_start TEXT NOT NULL, plan TEXT NOT NULL, PRIMARY KEY(account_id,period_start))');
+ }
+ journal(input){
+  const r=venueReceivable(input),record=JSON.stringify(r);
+  const existing=rows(this.sql,'SELECT record,state FROM venue_receivables WHERE booking_id=?',r.bookingId)[0];
+  if(existing){if(existing.record!==record)return fail();return {status:existing.state,replayed:true};}
+  const frozen=rows(this.sql,'SELECT account_id FROM venue_billing_batches WHERE account_id=? AND period_start=?',r.accountId,r.periodStart)[0];
+  const state=frozen?'review':'unbilled';
+  this.sql.exec('INSERT INTO venue_receivables VALUES (?,?,?,?,?)',r.bookingId,r.accountId,r.periodStart,record,state);
+  return {status:state,replayed:false};
+ }
+ freeze({actor,accountId,periodStart,now}={}){
+  if(!owner(actor)||!id(accountId)||!timestamp(now))return fail();
+  const week=venueWeek(periodStart);
+  if(week.start!==periodStart||centralServiceDate(now)<week.close)return fail();
+  return this.storage.transactionSync(()=>{
+   const old=rows(this.sql,'SELECT plan FROM venue_billing_batches WHERE account_id=? AND period_start=?',accountId,periodStart)[0];
+   if(old)return JSON.parse(old.plan);
+   const incoming=rows(this.sql,"SELECT record FROM venue_receivables WHERE account_id=? AND period_start=? AND state='unbilled' ORDER BY booking_id",accountId,periodStart).map(x=>JSON.parse(x.record));
+   if(!incoming.length)return null;
+   const plan=venueBatch({accountId,periodStart,receivables:incoming});
+   this.sql.exec('INSERT INTO venue_billing_batches VALUES (?,?,?)',accountId,periodStart,JSON.stringify(plan));
+   this.sql.exec("UPDATE venue_receivables SET state='frozen' WHERE account_id=? AND period_start=? AND state='unbilled'",accountId,periodStart);
+   return plan;
+  });
+ }
+}
+export function venueBatch({accountId,periodStart,receivables}={}){
+ const week=venueWeek(periodStart);
+ if(!id(accountId)||week.start!==periodStart||!Array.isArray(receivables)||receivables.length<1||receivables.length>500)return fail();
+ const seen=new Set();let totalCents=0;
+ const lines=receivables.map(r=>{
+  if(!id(r?.bookingId)||seen.has(r.bookingId)||r.accountId!==accountId||r.periodStart!==periodStart||venueWeek(r.serviceDate).start!==periodStart||!positive(r.fareCents)||!positive(r.completionRevision))return fail();
+  seen.add(r.bookingId);totalCents+=r.fareCents;
+  if(!positive(totalCents))return fail();
+  return {bookingId:r.bookingId,serviceDate:r.serviceDate,fareCents:r.fareCents,completionRevision:r.completionRevision};
+ }).sort((a,b)=>a.bookingId<b.bookingId?-1:a.bookingId>b.bookingId?1:0);
+ return {accountId,periodStart,periodEnd:week.end,totalCents,lines};
+}
+export async function venueIdempotencyKey(kind,...parts){
+ if(!['order','append','invoice','publish','line','period'].includes(kind)||!parts.length)return fail();
+ const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(['brc-venue-billing-v1',kind,...parts])));
+ // Square Orders supports 45-character keys; line UID is limited to 60.
+ return 'brcv-'+Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join('').slice(0,40);
+}
