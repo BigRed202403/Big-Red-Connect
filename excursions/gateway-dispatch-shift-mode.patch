@@ -1,0 +1,86 @@
+--- a/dispatch-automation.js
++++ b/dispatch-automation.js
+@@ -1780,6 +1780,7 @@
+   }
+ 
+   if (p.operation === 'setStatus') {
++    validateWorkflowShiftMode(p.status, p.mode);
+     const normalized = normalizeStatusBody({
+       status: p.status
+     });
+@@ -2200,7 +2201,15 @@
+ 
+ // A trusted Dispatch Workflow invocation may synchronize only its own successful status write.
+ // The interactive owner-only hook and public fail-closed receipt checks remain unchanged.
+-export async function syncWorkflowStatusReceipt(env, receipt, requestedStatus) {
++function validateWorkflowShiftMode(status, mode) {
++  if (mode !== undefined && (!['online','away'].includes(status) ||
++      !['driving','non-driving'].includes(mode))) {
++    throw new Error('Operating mode not allowed for status');
++  }
++}
++
++export async function syncWorkflowStatusReceipt(env, receipt, requestedStatus, mode) {
++  validateWorkflowShiftMode(requestedStatus, mode);
+   if (env.BRC_SONA_SYNC_ENABLED !== 'true') return { ok: true, sync: 'disabled' };
+   const status = receipt?.status?.status;
+   const eventAt = Date.parse(receipt?.status?.lastUpdated);
+@@ -2210,14 +2219,16 @@
+   }
+   let result;
+   try {
+-    result = await env.SONA_AVAILABILITY_RPC.recordStatus({ status, eventAt });
++    result = await env.SONA_AVAILABILITY_RPC.recordStatus({ status, eventAt, ...(mode !== undefined ? { mode } : {}) });
+   } catch {
+     return { ok: false, sync: 'unavailable' };
+   }
+   const sync = ['updated','unchanged','dry-run','retry-pending','stale','unavailable'].includes(result?.status)
+     ? result.status : 'unavailable';
+   return { ok: ['updated','unchanged'].includes(sync) && result?.effectiveStatus === status,
+-    sync, effectiveStatus: DRIVER_STATUSES.has(result?.effectiveStatus) ? result.effectiveStatus : null };
++    sync, effectiveStatus: DRIVER_STATUSES.has(result?.effectiveStatus) ? result.effectiveStatus : null,
++    operatingMode: ['driving','non-driving'].includes(result?.operatingMode) ? result.operatingMode : null,
++    shiftExpiresAt: Number.isFinite(result?.shiftExpiresAt) ? result.shiftExpiresAt : null };
+ }
+ 
+ export class DispatchAutomation extends WorkflowEntrypoint {
+@@ -2229,6 +2240,7 @@
+ 
+     // BRING_BIG_RED_ONLINE_V1
+     if (p?.operation === 'bringOnline') {
++      validateWorkflowShiftMode('online', p.mode);
+       return await step.do(
+         'bring Big Red online',
+         {
+@@ -2329,9 +2341,9 @@
+             };
+           }
+ 
+-          const synced = await syncWorkflowStatusReceipt(this.env, updateData, 'online');
++          const synced = await syncWorkflowStatusReceipt(this.env, updateData, 'online', p.mode);
+           if (!synced.ok) {
+-            return { ok:false, status:{ok:false,changed:true,previousStatus,currentStatus:null,verified:false,sonaSync:synced.sync,error:'Sona status synchronization not verified'}, notification:{ok:false,sent:false,skipped:true,reason:'sona_sync_failed'} };
++            return { ok:false, status:{ok:false,changed:true,previousStatus,currentStatus:synced.effectiveStatus??null,verified:false,sonaSync:synced.sync,sonaOperatingMode:synced.operatingMode??null,sonaShiftExpiresAt:synced.shiftExpiresAt??null,error:'Sona status synchronization not verified'}, notification:{ok:false,sent:false,skipped:true,reason:'sona_sync_failed'} };
+           }
+ 
+           const verifyResponse = await this.call(
+@@ -2589,13 +2601,17 @@
+ 
+         const data = await response.json();
+         if (p.operation === 'setStatus' && response.ok) {
+-          const synced = await syncWorkflowStatusReceipt(this.env, data, command.body.status);
+-          if (!synced.ok) return {ok:false,status:409,data,sonaSync:synced.sync,error:'Sona status synchronization not verified'};
++          const synced = await syncWorkflowStatusReceipt(this.env, data, command.body.status, p.mode);
++          if (!synced.ok) return {ok:false,status:409,data,sonaSync:synced.sync,verified:false,
++            effectiveStatus:synced.effectiveStatus??null,sonaOperatingMode:synced.operatingMode??null,
++            sonaShiftExpiresAt:synced.shiftExpiresAt??null,error:'Sona status synchronization not verified'};
+           const verification = await this.call(BASE + '/status','GET',undefined,'valid');
+           let effective;
+           try { effective = await verification.json(); } catch {}
+           const verified = verification.ok && effective?.status === command.body.status;
+           return {ok:verified,status:verified?response.status:409,data,sonaSync:synced.sync,verified,
++            effectiveStatus:DRIVER_STATUSES.has(effective?.status)?effective.status:null,
++            sonaOperatingMode:synced.operatingMode??null,sonaShiftExpiresAt:synced.shiftExpiresAt??null,
+             ...(verified?{}:{error:'Effective driver status could not be verified'})};
+         }
+         return {
