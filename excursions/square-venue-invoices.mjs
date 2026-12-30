@@ -1,0 +1,150 @@
+// Private provider adapter. Reuse existing secret bindings; no card-on-file charge,
+// public endpoint, automatic publishing, or customer messages. Provider mutation
+// calls require a separate enable gate; caller must persist exact requests before
+// submission and reconcile unknown results rather than inventing new keys.
+import {venueBatch,venueIdempotencyKey,venueWeek} from './venue-billing.mjs';
+const bases={sandbox:'https://connect.squareupsandbox.com/v2',production:'https://connect.squareup.com/v2'};
+const valid=(s,max=200)=>typeof s==='string'&&s.length>0&&s.length<=max&&s.trim()===s;
+const money=(m,c)=>m?.currency==='USD'&&m.amount===c;
+const whole=n=>Number.isSafeInteger(n)&&n>=0;
+const actor=a=>a?.role==='owner'&&valid(a.id);
+const error=()=>{throw Error('Venue Square operation requires review')};
+const segment=id=>{if(!valid(id)||/[/?#\u0000-\u001f]/.test(id))return error();return encodeURIComponent(id)};
+const paymentMethods={card:true,square_gift_card:false,bank_account:false,buy_now_pay_later:false,cash_app_pay:true};
+const approvedMethods=m=>m&&Object.keys(paymentMethods).every(k=>m[k]===paymentMethods[k]);
+function checked(plan){
+ const p=venueBatch({accountId:plan?.accountId,periodStart:plan?.periodStart,receivables:plan?.lines?.map(x=>({...x,accountId:plan.accountId,periodStart:plan.periodStart}))});
+ if(p.totalCents!==plan.totalCents||p.periodEnd!==plan.periodEnd)return error();
+ return p;
+}
+async function expectedOrder(plan,locationId,customerId){
+ const p=checked(plan),reference=(await venueIdempotencyKey('period',p.accountId,p.periodStart)).slice(0,40);
+ const line_items=await Promise.all(p.lines.map(async r=>{
+  const uid=await venueIdempotencyKey('line',r.bookingId);
+  return {uid,name:'Transportation '+r.serviceDate+' '+uid.slice(-12),quantity:'1',base_price_money:{amount:r.fareCents,currency:'USD'}};
+ }));
+ return {location_id:locationId,customer_id:customerId,reference_id:reference,state:'OPEN',pricing_options:{auto_apply_discounts:false,auto_apply_taxes:false},line_items};
+}
+function verifyOrder(order,expected,plan,{draftOnly=true}={}){
+ if(!valid(order?.id)||!whole(order.version)||order.location_id!==expected.location_id||order.customer_id!==expected.customer_id||order.reference_id!==expected.reference_id||!(draftOnly?order.state==='OPEN':['OPEN','COMPLETED'].includes(order.state))||!money(order.total_money,plan.totalCents)||!Array.isArray(order.line_items)||order.line_items.length!==expected.line_items.length)return error();
+ const byId=new Map(order.line_items.map(x=>[x.uid,x]));
+ if(byId.size!==expected.line_items.length)return error();
+ for(const l of expected.line_items){const v=byId.get(l.uid);if(v?.name!==l.name||v.quantity!=='1'||!money(v.base_price_money,l.base_price_money.amount)||!money(v.total_money,l.base_price_money.amount))return error();}
+ return order;
+}
+function verifyInvoice(invoice,order,plan,dueDate,{draftOnly=true}={}){
+ const pr=invoice?.payment_requests;
+ if(!valid(invoice?.id)||!whole(invoice.version)||invoice.location_id!==order.location_id||invoice.order_id!==order.id||invoice.title!=='Transportation Services | '+plan.periodStart+'–'+plan.periodEnd||invoice.primary_recipient?.customer_id!==order.customer_id||!Array.isArray(pr)||pr.length!==1||pr[0].request_type!=='BALANCE'||pr[0].due_date!==dueDate||pr[0].automatic_payment_source!=='NONE'||pr[0].tipping_enabled!==false||pr[0].reminders?.length||pr[0].card_id||invoice.scheduled_at||invoice.delivery_method!=='SHARE_MANUALLY'||invoice.store_payment_method_enabled!==false||!approvedMethods(invoice.accepted_payment_methods)||!money(pr[0].computed_amount_money,plan.totalCents)||!whole(pr[0].total_completed_amount_money?.amount)||pr[0].total_completed_amount_money.currency!=='USD'||pr[0].total_completed_amount_money.amount>plan.totalCents||(draftOnly&&(invoice.status!=='DRAFT'||pr[0].total_completed_amount_money.amount!==0)))return error();
+ return invoice;
+}
+export function createSquareVenueInvoices({environment='sandbox',accessToken,locationId,apiVersion,liveEnabled=false,fetcher=fetch}={}){
+ if(!Object.hasOwn(bases,environment)||!valid(accessToken,500)||!valid(locationId)||!/^\d{4}-\d{2}-\d{2}$/.test(apiVersion||'')||typeof fetcher!=='function')return error();
+ const write=()=>{if(environment==='production'&&liveEnabled!==true)return error();};
+ async function call(path,method='GET',body){
+  try{
+   const r=await fetcher(bases[environment]+path,{method,redirect:'error',signal:AbortSignal.timeout(12000),headers:{Authorization:'Bearer '+accessToken,'Square-Version':apiVersion,'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});
+   if(!r.ok)throw Error();
+   const v=await r.json();
+   if(!v||v.errors?.length)throw Error();
+   return v;
+  }catch{return error();}
+ }
+ const getOrder=async id=>(await call('/orders/'+segment(id))).order;
+ const getInvoice=async id=>(await call('/invoices/'+segment(id))).invoice;
+ async function verifyAccount(customerId){
+  const loc=(await call('/locations/'+segment(locationId))).location;
+  if(loc?.id!==locationId||loc.currency!=='USD'||loc.status!=='ACTIVE'||!valid(loc.merchant_id))return error();
+  const customer=(await call('/customers/'+segment(customerId))).customer;
+  if(customer?.id!==customerId)return error();
+  // SearchOrders is read-only, despite the POST method. No item/order is created.
+  await call('/orders/search','POST',{location_ids:[locationId],limit:1});
+  await call('/invoices?'+new URLSearchParams({location_id:locationId,limit:'1'}));
+  return {status:'read_verified',merchantId:loc.merchant_id,locationId,customerId,writeScopesVerified:false};
+ }
+ async function createOrder({plan,customerId,authorization}={}){
+  write();
+  const p=checked(plan);
+  if(authorization?.verified!==true||authorization.accountId!==p.accountId||authorization.customerId!==customerId)return error();
+  const expected=await expectedOrder(p,locationId,customerId);
+  const key=await venueIdempotencyKey('order',p.accountId,p.periodStart);
+  const result=(await call('/orders','POST',{idempotency_key:key,order:expected})).order;
+  if(!valid(result?.id))return error();
+  return verifyOrder(await getOrder(result.id),expected,p);
+ }
+ // Append only to a verified OPEN order matching the previously persisted
+ // exact line set. Never append after an invoice is linked or after freezing.
+ async function appendOrder({orderId,previousPlan,nextPlan,customerId,authorization}={}){
+  write();
+  const prior=checked(previousPlan),next=checked(nextPlan);
+  if(authorization?.verified!==true||authorization.accountId!==next.accountId||authorization.customerId!==customerId||authorization.invoiceLinked!==false||authorization.frozen!==false||prior.accountId!==next.accountId||prior.periodStart!==next.periodStart||next.lines.length<=prior.lines.length)return error();
+  const priorById=new Map(prior.lines.map(l=>[l.bookingId,JSON.stringify(l)]));
+  if(prior.lines.some(l=>!next.lines.some(n=>n.bookingId===l.bookingId&&JSON.stringify(n)===priorById.get(l.bookingId))))return error();
+  const expectedNext=await expectedOrder(next,locationId,customerId),expectedPrior=await expectedOrder(prior,locationId,customerId);
+  const current=await getOrder(orderId);
+  // Lost response recovery: an exact next snapshot is already synced.
+  try{verifyOrder(current,expectedNext,next);return current;}catch{/* inspect prior */}
+  verifyOrder(current,expectedPrior,prior);
+  const oldUids=new Set(expectedPrior.line_items.map(l=>l.uid)),additions=expectedNext.line_items.filter(l=>!oldUids.has(l.uid));
+  const key=await venueIdempotencyKey('append',orderId,current.version,additions.map(l=>l.uid));
+  await call('/orders/'+segment(orderId),'PUT',{idempotency_key:key,order:{location_id:locationId,version:current.version,line_items:additions}});
+  return verifyOrder(await getOrder(orderId),expectedNext,next);
+ }
+ async function createDraft({plan,customerId,orderId,dueDate,authorization}={}){
+  write();
+  const p=checked(plan);
+  if(authorization?.verified!==true||authorization.accountId!==p.accountId||authorization.customerId!==customerId||authorization.frozen!==true||authorization.termsConfirmed!==true||authorization.deliveryMethod!=='SHARE_MANUALLY'||authorization.dueDate!==dueDate||!approvedMethods(authorization.acceptedPaymentMethods)||dueDate<venueWeek(p.periodStart).close||venueWeek(dueDate).start<venueWeek(p.periodStart).close)return error();
+  const expected=await expectedOrder(p,locationId,customerId),order=verifyOrder(await getOrder(orderId),expected,p);
+  const request={idempotency_key:await venueIdempotencyKey('invoice',p.accountId,p.periodStart),invoice:{
+   location_id:locationId,order_id:order.id,primary_recipient:{customer_id:customerId},title:'Transportation Services | '+p.periodStart+'–'+p.periodEnd,
+   delivery_method:'SHARE_MANUALLY',accepted_payment_methods:paymentMethods,store_payment_method_enabled:false,
+   payment_requests:[{request_type:'BALANCE',due_date:dueDate,automatic_payment_source:'NONE',tipping_enabled:false}]
+  }};
+  const result=(await call('/invoices','POST',request)).invoice;
+  if(!valid(result?.id))return error();
+  return verifyInvoice(await getInvoice(result.id),order,p,dueDate);
+ }
+ async function publishReviewed({plan,customerId,orderId,invoiceId,dueDate,expectedVersion,approval}={}){
+  write();
+  const p=checked(plan);
+  if(!actor(approval?.actor)||approval.explicitPublish!==true||approval.termsConfirmed!==true||approval.deliveryMethod!=='SHARE_MANUALLY'||approval.invoiceId!==invoiceId||approval.invoiceVersion!==expectedVersion||approval.totalCents!==p.totalCents||approval.accountId!==p.accountId||approval.customerId!==customerId||approval.periodStart!==p.periodStart||approval.dueDate!==dueDate||!approvedMethods(approval.acceptedPaymentMethods)||!whole(expectedVersion))return error();
+  const order=verifyOrder(await getOrder(orderId),await expectedOrder(p,locationId,customerId),p,{draftOnly:false});
+  const current=verifyInvoice(await getInvoice(invoiceId),order,p,dueDate,{draftOnly:false});
+  // A lost publish response must never cause a second publish attempt.
+  if(current.status!=='DRAFT'){
+   if(current.version>expectedVersion&&['UNPAID','PARTIALLY_PAID','PAID','PAYMENT_PENDING'].includes(current.status))return {status:'already_published',invoiceId,version:current.version};
+   return error();
+  }
+  if(order.state!=='OPEN'||current.version!==expectedVersion)return error();
+  verifyInvoice(current,order,p,dueDate);
+  await call('/invoices/'+segment(invoiceId)+'/publish','POST',{version:expectedVersion,idempotency_key:await venueIdempotencyKey('publish',invoiceId,expectedVersion)});
+  const after=verifyInvoice(await getInvoice(invoiceId),order,p,dueDate,{draftOnly:false});
+  if(after.version<=expectedVersion||!['UNPAID','PARTIALLY_PAID','PAID','PAYMENT_PENDING'].includes(after.status))return error();
+  return {status:'published',invoiceId,version:after.version};
+ }
+ // Independently read the invoice, order, and every provider payment supplied
+ // by a trusted event/reconciliation layer. Partial/credit/dispute discrepancies
+ // never become a paid booking merely because an event claims success.
+ async function reconcile({plan,customerId,orderId,invoiceId,dueDate,paymentIds,merchantId,eventMerchantId}={}){
+  const p=checked(plan);
+  if(!valid(merchantId)||merchantId!==eventMerchantId||!Array.isArray(paymentIds)||paymentIds.length>500||new Set(paymentIds).size!==paymentIds.length)return error();
+  const check=await verifyAccount(customerId);
+  if(check.merchantId!==merchantId)return error();
+  const order=verifyOrder(await getOrder(orderId),await expectedOrder(p,locationId,customerId),p,{draftOnly:false});
+  const invoice=verifyInvoice(await getInvoice(invoiceId),order,p,dueDate,{draftOnly:false});
+  let paid=0,refunded=0;const references=[];
+  for(const id of paymentIds){
+   const v=(await call('/payments/'+segment(id))).payment;
+   if(v?.id!==id||v.order_id!==orderId||v.location_id!==locationId||v.status!=='COMPLETED'||v.amount_money?.currency!=='USD'||!whole(v.amount_money.amount)||!money(v.total_money,v.amount_money.amount)||(v.tip_money&&!money(v.tip_money,0))||(v.refunded_money&&(!whole(v.refunded_money.amount)||v.refunded_money.currency!=='USD'||v.refunded_money.amount>v.amount_money.amount)))return error();
+   paid+=v.amount_money.amount;refunded+=v.refunded_money?.amount??0;if(!whole(paid)||!whole(refunded))return error();
+   references.push({id,amountCents:v.amount_money.amount,refundedCents:v.refunded_money?.amount??0});
+  }
+  const completed=invoice.payment_requests[0].total_completed_amount_money.amount;
+  const net=paid-refunded;
+  const review=refunded>0||paid!==completed||paid>p.totalCents||!['UNPAID','PARTIALLY_PAID','PAID'].includes(invoice.status)||(invoice.status==='PAID'&&net!==p.totalCents)||(invoice.status!=='PAID'&&net===p.totalCents);
+  return {status:review?'review':net===p.totalCents?'paid':net?'partial':'outstanding',totalCents:p.totalCents,paidCents:paid,refundedCents:refunded,outstandingCents:Math.max(0,p.totalCents-net),references};
+ }
+ return Object.freeze({verifyAccount,createOrder,appendOrder,createDraft,publishReviewed,reconcile});
+}
+export function createProductionVenueInvoiceTransport(env,fetcher){
+ return createSquareVenueInvoices({environment:'production',accessToken:env.SQUARE_LIVE_ACCESS_TOKEN,locationId:env.SQUARE_LIVE_LOCATION_ID,apiVersion:env.SQUARE_LIVE_API_VERSION,liveEnabled:env.EXCURSION_VENUE_BILLING_LIVE_ENABLED==='true',fetcher});
+}
