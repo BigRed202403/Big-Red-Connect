@@ -7,7 +7,7 @@ import {handleReturningSms,explicitReturningRide,isReturningAcceptanceText,match
 import {probeReturningSms} from './sms-returning-preflight.mjs';
 import {createQuoSmsAdapter} from './sms-quo-adapter.mjs';
 import {smsRecipientDigest} from './sms-durable-claims.mjs';
-import {ReturningQueue,RETURNING_QUEUE_KEY} from './sms-returning-queue.mjs';
+import {ReturningQueue} from './sms-returning-queue.mjs';
 const smsEnabled=e=>e.BRC_SMS_FALLBACK_ENABLED==='true'&&e.BRC_SMS_SOLE_RESPONDER_VERIFIED==='true'&&e.BRC_SONA_RPC_ENABLED==='true';
 
 // The deployed Workers runtime rejected the original fetch options. Use a portable
@@ -31,8 +31,9 @@ export class SonaAvailabilityState extends DurableObject {
   recordStatus(event){return this.coordinator.recordStatus(event)}
   morningTransition(){return this.coordinator.morningTransition()}
   approveReservation(id){return this.coordinator.approveReservation(id)}
+  #queueInstance(){return this.ctx.id.toString()===this.env.SONA_AVAILABILITY.idFromName('returning-queue:'+this.env.QUO_INBOX_ID).toString()}
   async alarm(){
-    if(await this.ctx.storage.get(RETURNING_QUEUE_KEY)===undefined)return this.coordinator.alarm();
+    if(!this.#queueInstance())return this.coordinator.alarm();
     const jobs=await this.queue.takeDue();
     if(!smsEnabled(this.env))return;
     // No retries of dequeued work; the canonical inbox owns all send claims.
@@ -40,10 +41,10 @@ export class SonaAvailabilityState extends DurableObject {
       try{await this.env.SONA_AVAILABILITY.getByName(this.env.QUO_INBOX_ID).processReturning(job)}catch{}
     }
   }
-  enqueueReturning(job){return this.queue.enqueue(job)}
+  enqueueReturning(job){if(!this.#queueInstance())return 'excluded';return this.queue.enqueue(job)}
   async processReturning(job){
     const e=this.env;
-    if(!smsEnabled(e)||!e.SONA_RESERVATION_LOOKUP)return 'disabled';
+    if(this.#queueInstance()||!smsEnabled(e)||!e.SONA_RESERVATION_LOOKUP)return 'disabled';
     if(!Number.isSafeInteger(job?.dueAt)||Date.now()<job.dueAt||Date.now()-job.eventAt>300000)return 'excluded';
     try{
       const adapter=createQuoSmsAdapter({apiKey:e.QUO_API_KEY,inboxId:e.QUO_INBOX_ID,businessPhone:job.businessPhone});
