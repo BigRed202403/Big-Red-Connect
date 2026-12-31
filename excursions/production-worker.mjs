@@ -178,7 +178,7 @@ export class ProductionBookingCoordinator extends DurableObject{
     const managed=await manager.sponsorship(s.accountId,s.reviewedFareCents,s.aboveThresholdApproved===true);
     if(!requester||!managed||requester.activatedAt!==managed.activatedAt)return {status:'conflict'};
     const {manualRequesterPhone,...approval}=s;
-    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(command.id));
+    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([command.id,s.accountId,requester.revision,manualRequesterPhone])));
     const inquiryId='MANUAL-'+Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
     await this.impl.scheduleNotices();
     return this.impl.transitionDriverStandard(actor,{...command,sponsor:{...approval,inquiryId}},Date.now(),managed);
