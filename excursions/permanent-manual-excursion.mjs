@@ -10,7 +10,7 @@ export function mountPermanentManualExcursion({doc=document,venues=[],client=cre
  if(![create,estimate,phone,time,pickup,dropoff,party].every(Boolean))return;
  const make=(tag,txt)=>{const el=doc.createElement(tag);if(txt)el.textContent=txt;return el};
  const field=(label,el)=>{const l=make('label',label+' ');l.style.display='block';el.classList.add('field');l.append(el);return l};
- const selector=make('select');for(const [value,label] of [['standard','Standard ride'],['excursion','Hourly private excursion']]){const o=make('option',label);o.value=value;selector.append(o)}
+ const selector=make('select');for(const [value,label] of [['standard','Standard ride'],['excursion','Hourly private excursion'],['sponsored','Venue-sponsored ride']]){const o=make('option',label);o.value=value;selector.append(o)}
  const type=field('Ride type',selector),panel=make('div');type.classList.add('span2');panel.classList.add('span2');type.style.margin='8px 0';panel.hidden=true;panel.style.margin='8px 0';
  const eventName=make('input'),eventAddress=make('input'),duration=make('select'),venue=make('select'),consent=make('select'),status=make('div');
  eventName.maxLength=120;eventAddress.maxLength=200;
@@ -30,6 +30,15 @@ export function mountPermanentManualExcursion({doc=document,venues=[],client=cre
  const dollars=c=>'$'+(c/100).toFixed(2);
  function show(){const v=client.view();status.textContent=v.completed?'Excursion requested for review. No payment taken.':v.needsRecovery?'Creation unconfirmed. Tap Retry to resolve the same request.':v.estimate?'Estimated '+dollars(v.estimate.estimatedTotalCents)+' · Reservation '+dollars(v.estimate.reservationCents)+' · Remaining '+dollars(v.estimate.estimatedAfterReservationCents):'Enter a future pickup time and excursion details, then estimate.';create.textContent=v.needsRecovery?'Retry same request':'Create excursion';}
  const originalCreate=create.textContent,originalEstimate=estimate.textContent;
+ const sponsored=make('div'),sponsorStatus=make('p','Venue sponsorship is unavailable until an approved venue is active.');
+ sponsored.classList.add('span2');sponsored.hidden=true;sponsorStatus.setAttribute('role','status');sponsored.append(sponsorStatus);anchor.before(sponsored);
+ selector.addEventListener('change',()=>{sponsored.hidden=selector.value!=='sponsored';});
+ for(const button of [estimate,create])button.addEventListener('click',e=>{
+  if(selector.value!=='sponsored')return;
+  e.preventDefault();e.stopImmediatePropagation();
+  sponsorStatus.textContent='Sponsored ride entry is not yet enabled. Do not create a passenger-paid ride for venue billing.';
+ },true);
+
  function freeze(on){if(on){locked=Array.from(container.querySelectorAll('input,select,textarea,button')).filter(e=>!e.disabled);locked.forEach(e=>e.disabled=true)}else{locked.forEach(e=>e.disabled=false);locked=[];if(client.view().needsRecovery){for(const e of container.querySelectorAll('input,select,textarea,button'))if(e!==create){e.disabled=true;locked.push(e)}create.disabled=false}}}
  function invalidate(e){if(!inExcursion()||busy||e.target===consent||e.target===selector)return;try{client.setDraft(draft());consent.value='';show()}catch{status.textContent='Resolve the pending request before editing.'}}
  selector.addEventListener('change',()=>{panel.hidden=!inExcursion();if(standardSummary)standardSummary.hidden=inExcursion();standardOnly.forEach(e=>e.disabled=inExcursion());create.textContent=inExcursion()?'Create excursion':originalCreate;estimate.textContent=inExcursion()?'Estimate excursion':originalEstimate;if(inExcursion()){try{client.reset();consent.value='';show()}catch{selector.value='excursion'}}});
