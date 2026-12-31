@@ -32,7 +32,26 @@ export function mountPermanentManualExcursion({doc=document,venues=[],client=cre
  const originalCreate=create.textContent,originalEstimate=estimate.textContent;
  const sponsored=make('div'),sponsorStatus=make('p','Venue sponsorship is unavailable until an approved venue is active.');
  sponsored.classList.add('span2');sponsored.hidden=true;sponsorStatus.setAttribute('role','status');sponsored.append(sponsorStatus);anchor.before(sponsored);
- selector.addEventListener('change',()=>{sponsored.hidden=selector.value!=='sponsored';});
+ const sponsorVenue=make('select'),sponsorRep=make('select');
+ sponsored.prepend(field('Venue account',sponsorVenue),field('Authorized requester',sponsorRep));
+ let eligible=[],generation=0;
+ const option=(select,value,label)=>{const o=make('option',label);o.value=value;select.append(o)};
+ function selectRequester(){sponsorRep.replaceChildren();option(sponsorRep,'','Select authorized requester');for(const rep of eligible.find(a=>a.id===sponsorVenue.value)?.representatives??[])option(sponsorRep,rep.phone,rep.name)}
+ sponsorVenue.addEventListener('change',selectRequester);
+ selector.addEventListener('change',async()=>{
+  sponsored.hidden=selector.value!=='sponsored';const current=++generation;
+  if(sponsored.hidden)return;
+  eligible=[];sponsorVenue.replaceChildren();option(sponsorVenue,'','Loading approved venues');selectRequester();
+  try{
+   const response=await fetch('/secure-admin/standard-bookings/venue-accounts',{credentials:'same-origin',cache:'no-store'});
+   if(!response.ok)throw Error();const data=await response.json();
+   if(current!==generation)return;
+   eligible=data.status==='ok'&&data.globalActivationReady===true?data.accounts.filter(a=>a.status==='active'&&a.requestersConfirmed===true&&a.termsConfirmed===true):[];
+   sponsorVenue.replaceChildren();option(sponsorVenue,'',eligible.length?'Select venue':'No active venues');
+   for(const a of eligible)option(sponsorVenue,a.id,a.name);
+   sponsorStatus.textContent=eligible.length?'Select the venue and authorized requester. Sponsored creation remains disabled pending integrated confirmation.':'No approved venue is active. Sponsored ride creation is unavailable.';
+  }catch{if(current===generation){sponsorVenue.replaceChildren();option(sponsorVenue,'','Venue registry unavailable');sponsorStatus.textContent='Unable to verify venue authorization. Sponsored creation unavailable.'}}
+ });
  for(const button of [estimate,create])button.addEventListener('click',e=>{
   if(selector.value!=='sponsored')return;
   e.preventDefault();e.stopImmediatePropagation();
