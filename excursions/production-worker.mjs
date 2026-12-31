@@ -1,3 +1,4 @@
+import {normalizeProductionEnv} from './production-config.mjs';
 import {readSonaReservationWindow,listSonaReservationWindows} from './sona-reservation-window.mjs';
 import {protectedSmsReservation} from './sms-reservation-guard.mjs';
 import {createRiderPushStatus,notificationsEnabled} from './booking-notifications.mjs';
@@ -85,7 +86,7 @@ export function createProductionOwnerAuthenticator({ctx,env,request}={}){
  };
 }
 export class ProductionBookingCoordinator extends DurableObject{
- constructor(ctx,env){super(ctx,env);this.bindings=env;this.impl=new BookingCoordinator(ctx,env,async id=>{const p=JSON.parse(await createProductionProfileStorage(env.RIDER_PROFILE_PRIVATE).get("profile:"+id));if(p?.riderId!==id||typeof p.notifyPref!=="string")throw Error("Push preference unavailable");return ["push","both"].includes(p.notifyPref)});this.pushStatus=createRiderPushStatus({loadProfile:async id=>JSON.parse(await createProductionProfileStorage(env.RIDER_PROFILE_PRIVATE).get("profile:"+id)),lookup:async id=>notificationsEnabled(env)?await env.PRIVATE_BOOKING_PUSH.checkRider(id):'unknown'})}
+ constructor(ctx,env){super(ctx,env);env=normalizeProductionEnv(env);this.bindings=env;this.impl=new BookingCoordinator(ctx,env,async id=>{const p=JSON.parse(await createProductionProfileStorage(env.RIDER_PROFILE_PRIVATE).get("profile:"+id));if(p?.riderId!==id||typeof p.notifyPref!=="string")throw Error("Push preference unavailable");return ["push","both"].includes(p.notifyPref)});this.pushStatus=createRiderPushStatus({loadProfile:async id=>JSON.parse(await createProductionProfileStorage(env.RIDER_PROFILE_PRIVATE).get("profile:"+id)),lookup:async id=>notificationsEnabled(env)?await env.PRIVATE_BOOKING_PUSH.checkRider(id):'unknown'})}
  listSonaReservationWindows(){if(!standardReady(this.bindings))throw Error('Reservation lookup disabled');return listSonaReservationWindows(this.impl.sql)}
  protectedSmsReservation(phone,riderId){if(!standardReady(this.bindings))return null;return protectedSmsReservation(this.impl.sql,phone,riderId)}
 
@@ -163,7 +164,7 @@ export class ProductionBookingCoordinator extends DurableObject{
  alarm(){return this.impl.alarm()}
 }
 export class ProductionRiderAuth extends DurableObject{
- constructor(ctx,env){super(ctx,env);this.ctxRef=ctx;this.bindings=env}
+ constructor(ctx,env){super(ctx,env);env=normalizeProductionEnv(env);this.ctxRef=ctx;this.bindings=env}
  async precutoverIdentityReview(actor,input){
   const env=this.bindings;
   if(!ownerMatches(actor,env)||env.EXCURSION_ADMIN_ENABLED!=='true'||!migrationEnabled(env)||productionRiderAuthReady(env))return {status:'unavailable'};
@@ -239,7 +240,7 @@ async function readReview(req){
 // Accessible only through an explicitly configured named Worker service binding.
 export class PrivateDispatchReads extends WorkerEntrypoint {
  async fetch(req){
-  const env=this.env;
+  const env=normalizeProductionEnv(this.env);
   if(!standardReady(env)||env.EXCURSION_PRIVATE_DISPATCH_READ_ENABLED!=='true'||!ownerEmail(env))return hidden();
   const coordinator=standardBookingCoordinatorBinding(env),actor={id:ownerEmail(env),role:'owner'};
   return createPrivateDispatchReadHost({list:()=>coordinator.listDriverStandard(actor),read:id=>coordinator.readDriverStandard(actor,id),excursions:()=>coordinator.readOperationalBoard(actor),isReady:()=>true})(req,env);
@@ -251,7 +252,7 @@ const privateWritesReady=e=>manualReady(e)&&e.EXCURSION_PRIVATE_DISPATCH_WRITE_E
 // continues to reject every mutation, even after this gate is enabled.
 export class PrivateDispatchWrites extends WorkerEntrypoint {
  async fetch(req){
-  const env=this.env;
+  const env=normalizeProductionEnv(this.env);
   if(!privateWritesReady(env))return hidden();
   try{
    const origin=env.EXCURSION_RIDER_ORIGIN,actor={id:ownerEmail(env),role:'owner'},authenticate=async()=>actor;
@@ -269,6 +270,7 @@ export class PrivateDispatchWrites extends WorkerEntrypoint {
 
 export default {
  async fetch(req,env,ctx){
+  try{env=normalizeProductionEnv(env)}catch{return fail()}
   if(!production(env))return hidden();
   try{
    const u=new URL(req.url),origin=env.EXCURSION_RIDER_ORIGIN;
@@ -342,8 +344,8 @@ export default {
 
 
 export class PrivateSonaReservationLookup extends WorkerEntrypoint {
- listWindows(){if(!standardReady(this.env))throw Error('Reservation lookup disabled');return this.env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).listSonaReservationWindows()}
- protectedSmsReservation(phone,riderId){if(!standardReady(this.env))return null;return this.env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).protectedSmsReservation(phone,riderId)}
+ listWindows(){if(!standardReady(normalizeProductionEnv(this.env)))throw Error('Reservation lookup disabled');return this.env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).listSonaReservationWindows()}
+ protectedSmsReservation(phone,riderId){if(!standardReady(normalizeProductionEnv(this.env)))return null;return this.env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).protectedSmsReservation(phone,riderId)}
 
- readWindow(id){if(!standardReady(this.env))return null;return this.env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).readSonaReservationWindow(id)}
+ readWindow(id){if(!standardReady(normalizeProductionEnv(this.env)))return null;return this.env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).readSonaReservationWindow(id)}
 }
