@@ -27,6 +27,8 @@ export function createDriverPageRelease({origin,loadPage,authenticate}={}){
    // Dispatch integration is presentation-only; standard and excursion commands remain isolated.
    if(u.pathname==='/secure-admin/command-center'){
     next=next.replace(marker,marker+'<script>window.__brcUnifiedDispatchRelease = true;</script>');
+    // Reuse the existing manual drawer in both owner display modes.
+    next=next.replace('<div class="dispatch-head">','<div class="dispatch-head"><button class="btn small" type="button" data-open="manual">➕ Manual Ride</button>');
     next=next.replace('<article class="ride-card ${b.status', '<article data-brc-start="${Date.parse(b.scheduledFor||b.createdAt)||0}" data-brc-standard-status="${esc(b.status)}" data-brc-payment-review="${b.historyPaymentReview===false?"false":"true"}" class="ride-card ${b.status');
     next=next.replace("let rides=state.scope==='all'?state.bookings:state.bookings.filter(b=>['REQUESTED','ACCEPTED','ENROUTE','ARRIVED','PICKED_UP'].includes(b.status));","let rides=state.bookings;");
     next=next.replace(".list(state.scope);if(data===null)",".list('all');if(data===null)");
