@@ -28,7 +28,7 @@ export function morningWindow(now=Date.now()){
  const {day}=local(now),wall=day+480*60000;
  let at=wall;
  for(let j=0;j<3;j++){const x=local(at);at+=wall-(x.day+x.minute*60000);}
- return now>=at&&now<at+7200000?at:null;
+ return now>=at&&now<at+3600000?at:null;
 }
 function closed(){return Object.fromEntries(DAYS.map(d=>[d,null]))}
 const effective=(start,end,now)=>Number.isFinite(start)&&Number.isFinite(end)&&start<=now&&now<end&&end-start<=26*3600000;

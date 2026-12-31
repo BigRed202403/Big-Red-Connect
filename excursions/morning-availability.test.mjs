@@ -13,7 +13,7 @@ function fixture(at='2026-12-31T13:50:00Z',enabled=true){
 test('08:00 Central window uses CST, CDT, DST transition days, new year and bounded delayed execution',()=>{
  for(const [iso,expected] of [
  ['2026-12-31T13:59:59Z',null],['2026-12-31T14:00:00Z','2026-12-31T14:00:00Z'],
- ['2027-01-01T14:59:59Z','2027-01-01T14:00:00Z'],['2027-01-01T15:15:00Z','2027-01-01T14:00:00Z'],['2027-01-01T16:00:00Z',null],
+ ['2027-01-01T14:59:59Z','2027-01-01T14:00:00Z'],['2027-01-01T15:00:00Z',null],
  ['2027-03-14T13:00:00Z','2027-03-14T13:00:00Z'],['2027-11-07T14:00:00Z','2027-11-07T14:00:00Z'],
  ['2027-07-01T13:00:00Z','2027-07-01T13:00:00Z']])assert.equal(morningWindow(ms(iso)),expected===null?null:ms(expected));
 });
@@ -46,7 +46,7 @@ test('expired overnight shift may start a new non-driving morning and later manu
 test('unknown receipt, disabled flag and late execution fail closed',async()=>{
  const f=fixture('2026-12-31T14:10:00Z');assert.equal((await f.c.morningTransition()).status,'newer-or-unknown-receipt');
  const g=fixture('2026-12-31T13:50:00Z',false);await g.setStatus('offline');g.set('2026-12-31T14:01:00Z');assert.equal((await g.c.morningTransition()).status,'disabled');
- f.set('2026-12-31T16:01:00Z');assert.equal((await f.c.morningTransition()).status,'outside-window');
+ f.set('2026-12-31T15:01:00Z');assert.equal((await f.c.morningTransition()).status,'outside-window');
 });
 test('status projection permits only exact verified non-driving morning, never online or an active ride override',async()=>{
  const raw={status:'offline',online:false,message:'Offline',lastUpdated:'2026-12-30T21:27:19.698Z',activeRideId:null,vehicle:{code:'BIG_RED'}};
