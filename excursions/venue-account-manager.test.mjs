@@ -60,3 +60,14 @@ test('manager refuses unauthenticated/cross-origin callers and serves private br
  const post=(from)=>new Request(origin+venueManagerPath,{method:'POST',headers:{Origin:from,'Content-Type':'application/json'},body:JSON.stringify({action:'list'})});
  assert.equal((await host(actor)(post('https://evil.test'),pre)).status,404);assert.equal((await host(actor)(post(origin),pre)).status,200);assert.deepEqual(calls,[{action:'list'}]);
 });
+
+test('manual requester requires owner, live gates, active confirmed venue and exact registered phone',async()=>{
+ const {manager,cmd}=await make(live);
+ await save(cmd);
+ assert.equal(await manager.manualRequester(actor,'fixture','+15555550123'),null);
+ await cmd('verify','fixture',1);await cmd('activate','fixture',2,{explicitActivation:true});
+ assert.deepEqual(await manager.manualRequester(actor,'fixture','+15555550123'),{id:'fixture',active:true,activatedAt:now,revision:3});
+ for(const [who,id,phone] of [[{role:'rider',id:'rider'},'fixture','+15555550123'],[actor,'fixture','+15555550124'],[actor,'fixture','5555550123'],[actor,'unknown','+15555550123']])assert.equal(await manager.manualRequester(who,id,phone),null);
+ await cmd('suspend','fixture',3);assert.equal(await manager.manualRequester(actor,'fixture','+15555550123'),null);
+ const off=await make(pre);await save(off.cmd);assert.equal(await off.manager.manualRequester(actor,'fixture','+15555550123'),null);
+});
