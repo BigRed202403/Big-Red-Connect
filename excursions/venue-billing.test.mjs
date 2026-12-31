@@ -117,3 +117,15 @@ test('independent payment reconciliation refuses mismatch and flags refund for r
  m.payment('payment01',2050);m.mutateInvoice(v=>{v.status='PAID';v.payment_requests[0].total_completed_amount_money.amount=2050;});assert.equal((await s.reconcile(args)).status,'paid');
  m.payment('payment01',2050,10);assert.equal((await s.reconcile(args)).status,'review');
 });
+
+test('manual sponsorship reference is unique, atomic and linked to completed venue receivable',()=>{
+ const s=storage(),ledger=new VenueReceivableStore(s);ledger.initialize();
+ const v=input(),ref='MANUAL-'+'a'.repeat(64);
+ s.transactionSync(()=>ledger.recordApproval(v.approval,ref));
+ assert.deepEqual(ledger.approval(v.approval.bookingId).approval,v.approval);
+ assert.throws(()=>s.transactionSync(()=>ledger.recordApproval(input('ride02').approval,ref)));
+ assert.throws(()=>s.transactionSync(()=>ledger.recordApproval(input('ride03').approval,'MANUAL-invalid')));
+ assert.equal(ledger.approval('ride02'),null);assert.equal(ledger.approval('ride03'),null);
+ s.transactionSync(()=>{ledger.markPickup(v.approval.bookingId,start);ledger.journal(v)});
+ assert.equal(ledger.freeze({actor,accountId:account.id,periodStart,now:close}).totalCents,2050);
+});
