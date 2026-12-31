@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {handleReturningSms,RETURNING_TEXT,explicitReturningRide} from '../workers/quo-sms/sms-returning-fallback.mjs';
+import {handleReturningSms,RETURNING_TEXT,explicitReturningRide,isReturningAcceptanceText,matchesReturningAcceptance} from '../workers/quo-sms/sms-returning-fallback.mjs';
 import {handleOffDutySms,FALLBACK_TEXT} from '../workers/quo-sms/sms-fallback.mjs';
 import {createQuoSmsAdapter} from '../workers/quo-sms/sms-quo-adapter.mjs';
 import {claimSms} from '../workers/quo-sms/sms-durable-claims.mjs';
@@ -81,4 +81,18 @@ test('coordinator only enables verified online shift, serializes claims and supp
  await c.recordStatus({status:'online',mode:'driving',eventAt:t});const duty=await c.smsDuty();assert.equal(duty.verified,true);assert.match(duty.onDutyEpoch,/^on-/);
  const input={key:digest,epoch:duty.onDutyEpoch,eventId:'ACunique'};assert.deepEqual(await Promise.all([c.smsClaim(input),c.smsClaim(input)]),[true,false]);
  t=Date.parse('2027-01-01T10:00:00Z');assert.equal((await c.smsDuty()).onDutyEpoch,null);assert.equal(await c.smsClaim({...input,eventId:'ACnext'}),false);
+});
+
+test('owner acceptance challenge is private, exact, and time-bounded',async()=>{
+ const text='I need a ride tonight BRC TEST '+'ab'.repeat(16),event={...msg,text};
+ const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(phone+'\n'+text));
+ const digest=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
+ const config={digest,startsAt:now-60000,expiresAt:now+60000};
+ assert.equal(isReturningAcceptanceText(text),true);
+ assert.equal(isReturningAcceptanceText(msg.text),false);
+ assert.equal(await matchesReturningAcceptance(event,JSON.stringify(config),()=>now),true);
+ for(const bad of [{...event,phone:'+12025550125'},{...event,text:text+'!'},{...event,eventAt:now-61000}])
+  assert.equal(await matchesReturningAcceptance(bad,JSON.stringify(config),()=>now),false);
+ for(const bad of [null,'invalid',JSON.stringify({...config,expiresAt:now}),JSON.stringify({...config,startsAt:now+1}),JSON.stringify({...config,expiresAt:now+900000})])
+  assert.equal(await matchesReturningAcceptance(event,bad,()=>now),false);
 });

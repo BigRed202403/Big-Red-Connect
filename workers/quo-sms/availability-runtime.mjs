@@ -3,7 +3,7 @@ import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
 import {AvailabilityCoordinator} from './availability-coordinator.mjs';
 import {syncAvailability} from './sona-availability.mjs';
 import {handleOffDutySms} from './sms-fallback.mjs';
-import {handleReturningSms} from './sms-returning-fallback.mjs';
+import {handleReturningSms,isReturningAcceptanceText,matchesReturningAcceptance} from './sms-returning-fallback.mjs';
 import {probeReturningSms} from './sms-returning-preflight.mjs';
 import {createQuoSmsAdapter} from './sms-quo-adapter.mjs';
 import {smsRecipientDigest} from './sms-durable-claims.mjs';
@@ -43,6 +43,15 @@ export class SonaAvailabilityState extends DurableObject {
         recipientKey:p=>smsRecipientDigest(e.BIGRED_ADMIN_SECRET,p),
         getRecentOutbound:adapter.getRecentOutbound,
         send:adapter.send};
+      // Reserved acceptance messages cannot fall through to either automated
+      // acknowledgement, even after expiry or with a wrong phone/challenge.
+      if(isReturningAcceptanceText(event.text)){
+        if(!await matchesReturningAcceptance(event,e.BRC_SMS_RETURNING_TEST_CONFIG))return 'excluded';
+        return handleReturningSms({...shared,enabled:true,returningThreadEvidence:adapter.returningThreadEvidence,send:async message=>{
+          if(!await matchesReturningAcceptance(event,e.BRC_SMS_RETURNING_TEST_CONFIG))throw Error('Acceptance window closed');
+          return adapter.send(message);
+        }});
+      }
       const off=await handleOffDutySms({...shared,enabled:true,soleResponderVerified:true});
       if(off!=='not-off-duty')return off;
       return handleReturningSms({...shared,enabled:e.BRC_SMS_RETURNING_FALLBACK_ENABLED==='true',returningThreadEvidence:adapter.returningThreadEvidence});

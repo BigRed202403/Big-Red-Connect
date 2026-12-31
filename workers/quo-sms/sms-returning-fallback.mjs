@@ -7,6 +7,23 @@ const phone=p=>typeof p==='string'&&/^\+1[2-9]\d{9}$/.test(p);
 const id=v=>typeof v==='string'&&/^AC[A-Za-z0-9_-]{1,126}$/.test(v);
 const epoch=v=>typeof v==='string'&&/^on-\d{1,16}$/.test(v);
 const online=d=>d?.routing==='on-duty'&&d.effectiveStatus==='online'&&d.verified===true&&epoch(d.onDutyEpoch);
+// A deliberately unique, short-lived owner acceptance message can be enabled
+// without enabling ordinary returning-customer replies. Only its digest is
+// configured, never the owner's phone or the challenge in source or logs.
+export function isReturningAcceptanceText(text){
+ return typeof text==='string'&&/\bBRC TEST\b/i.test(text);
+}
+export async function matchesReturningAcceptance(event,config,now=Date.now){
+ try{
+  const t=now();
+  if(!phone(event?.phone)||!/^I need a ride tonight BRC TEST [a-f0-9]{32}$/.test(event.text??'')||!Number.isSafeInteger(t)||!Number.isSafeInteger(event.eventAt))return false;
+  const c=JSON.parse(config??'null');
+  if(!c||!Number.isSafeInteger(c.startsAt)||!Number.isSafeInteger(c.expiresAt)||c.expiresAt<=c.startsAt||c.expiresAt-c.startsAt>900000||t<c.startsAt||t>=c.expiresAt||event.eventAt<c.startsAt||event.eventAt>=c.expiresAt||! /^[a-f0-9]{64}$/.test(c.digest??''))return false;
+  const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(event.phone+'\n'+event.text));
+  const digest=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
+  return digest===c.digest;
+ }catch{return false}
+}
 export function explicitReturningRide(text){
  if(!eligibleRideText(text))return false;
  // Keep the existing RED workflow, personal conversations, and ambiguous
