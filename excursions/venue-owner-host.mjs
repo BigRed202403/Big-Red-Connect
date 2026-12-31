@@ -12,6 +12,12 @@ export function privateVenueAccount(env,accountId){
  }catch{return null}
 }
 export const venueOwnerEnabled=e=>e?.EXCURSION_ENVIRONMENT==='production'&&e.EXCURSION_ADMIN_ENABLED==='true'&&e.EXCURSION_VENUE_BILLING_ENABLED==='true'&&e.BRC_VENUE_INTAKE_ENABLED==='true';
+// A read-only acceptance mode, mutually exclusive with all activation flags.
+export const venuePreflightEnabled=e=>e?.EXCURSION_ENVIRONMENT==='production'&&e.EXCURSION_ADMIN_ENABLED==='true'&&e.EXCURSION_VENUE_PREFLIGHT_ENABLED==='true'&&[e.EXCURSION_VENUE_BILLING_ENABLED,e.BRC_VENUE_INTAKE_ENABLED,e.EXCURSION_VENUE_BILLING_LIVE_ENABLED].every(v=>v===undefined||v==='false');
+function inactiveVenueCustomer(env,accountId){
+ if(!id(accountId))return null;
+ try{const records=JSON.parse(env.EXCURSION_VENUE_ACCOUNTS??'null');const a=Object.hasOwn(records??{},accountId)?records[accountId]:null;return a?.active===false&&a.termsConfirmed===false&&typeof a.customerId==='string'&&a.customerId.length>0&&a.customerId.length<=200&&a.customerId.trim()===a.customerId?a.customerId:null;}catch{return null;}
+}
 export const venueProviderEnabled=e=>venueOwnerEnabled(e)&&e.EXCURSION_VENUE_BILLING_LIVE_ENABLED==='true';
 const json=(v,status=200)=>Response.json(v,{status,headers:{'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff'}});
 async function bounded(req){
@@ -23,12 +29,14 @@ async function bounded(req){
 export function createVenueOwnerHost({origin,authenticate,listInquiries,dispatch}){
  return async(req,env)=>{
   const u=new URL(req.url);
-  if(!venueOwnerEnabled(env)||u.origin!==origin||u.pathname!==venueOwnerPath||u.search||req.headers.get('Sec-Fetch-Site')==='cross-site'||(req.headers.has('Origin')&&req.headers.get('Origin')!==origin))return json({error:'not found'},404);
+  const enabled=venueOwnerEnabled(env),preflight=venuePreflightEnabled(env);
+  if((!enabled&&!preflight)||u.origin!==origin||u.pathname!==venueOwnerPath||u.search||req.headers.get('Sec-Fetch-Site')==='cross-site'||(req.headers.has('Origin')&&req.headers.get('Origin')!==origin))return json({error:'not found'},404);
   const actor=await authenticate(req,env);if(actor?.role!=='owner'||!actor.id)return json({error:'unauthorized'},401);
-  if(req.method==='GET'){try{return json({inquiries:await listInquiries(actor),batches:await dispatch(actor,{action:'list'})})}catch{return json({error:'unavailable'},503)}}
+  if(req.method==='GET'){if(!enabled)return json({status:'preflight_only'});try{return json({inquiries:await listInquiries(actor),batches:await dispatch(actor,{action:'list'})})}catch{return json({error:'unavailable'},503)}}
   if(req.method!=='POST'||req.headers.get('Origin')!==origin)return json({error:'forbidden'},403);
   try{
    const b=await bounded(req);if(!b||!id(b.accountId)||!['probe','sync','publish','reconcile'].includes(b.action))throw Error();
+   if(!enabled&&b.action!=='probe')return json({error:'not found'},404);
    let keys=['action','accountId'];
    if(b.action!=='probe'){if(venueWeek(b.periodStart).start!==b.periodStart)throw Error();keys.push('periodStart')}
    if(b.action==='publish'){if((typeof b.invoiceId!=='string'||!/^[-A-Za-z0-9_:]{1,200}$/.test(b.invoiceId))||!Number.isSafeInteger(b.expectedVersion)||b.expectedVersion<0||!Number.isSafeInteger(b.totalCents)||b.totalCents<=0||b.explicitPublish!==true)throw Error();keys.push('invoiceId','expectedVersion','totalCents','explicitPublish')}
@@ -38,7 +46,12 @@ export function createVenueOwnerHost({origin,authenticate,listInquiries,dispatch
  };
 }
 export async function runVenueOwnerCommand({env,actor,command,outbox,provider,now=Date.now()}){
- if(!venueOwnerEnabled(env)||actor?.role!=='owner')return {status:'unavailable'};
+ if(actor?.role!=='owner')return {status:'unavailable'};
+ if(venuePreflightEnabled(env)){
+  const customerId=command.action==='probe'?inactiveVenueCustomer(env,command.accountId):null;
+  return customerId?provider.verifyPermissions(customerId):{status:'unavailable'};
+ }
+ if(!venueOwnerEnabled(env))return {status:'unavailable'};
  if(command.action==='list')return outbox.list(actor);
  const account=privateVenueAccount(env,command.accountId);
  if(!account)return {status:'unavailable'};

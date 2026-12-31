@@ -95,3 +95,17 @@ test('venue endpoints fail closed on actual production runtime with activation a
   assert.equal(r.status,404);
  }
 });
+
+test('signed Square preflight uses actual Worker, no activation or provider call',async t=>{
+ const secret='fixture-only-preflight-key-1234',path='/webhooks/square/venue-billing',url=origin+path;
+ const mf=fixture(t,{EXCURSION_ENVIRONMENT:'production',EXCURSION_ADMIN_ENABLED:'true',EXCURSION_VENUE_PREFLIGHT_ENABLED:'true',EXCURSION_VENUE_WEBHOOK_SIGNATURE_KEY:secret});
+ const body=JSON.stringify({event_id:'fixture-event',merchant_id:'fixture-merchant',type:'invoice.payment_made',data:{id:'inv:fixture',object:{invoice:{id:'inv:fixture'}}}});
+ const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+ const signature=Buffer.from(await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(url+body))).toString('base64');
+ const send=(sig,text=body)=>mf.dispatchFetch(url,{method:'POST',headers:{'x-square-hmacsha256-signature':sig},body:text});
+ assert.equal((await send('forged')).status,401);
+ assert.equal((await send(signature,body+' ')).status,401);
+ assert.equal((await send(signature)).status,204);
+ assert.equal((await send(signature)).status,204);
+ assert.equal((await mf.dispatchFetch(url)).status,404);
+});

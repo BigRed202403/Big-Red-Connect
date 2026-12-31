@@ -3,6 +3,7 @@
 // calls require a separate enable gate; caller must persist exact requests before
 // submission and reconcile unknown results rather than inventing new keys.
 import {venueBatch,venueIdempotencyKey,venueWeek} from './venue-billing.mjs';
+export const venueRequiredSquareScopes=Object.freeze(['MERCHANT_PROFILE_READ','CUSTOMERS_READ','ORDERS_READ','ORDERS_WRITE','INVOICES_READ','INVOICES_WRITE','PAYMENTS_READ','DISPUTES_READ']);
 const bases={sandbox:'https://connect.squareupsandbox.com/v2',production:'https://connect.squareup.com/v2'};
 const valid=(s,max=200)=>typeof s==='string'&&s.length>0&&s.length<=max&&s.trim()===s;
 const money=(m,c)=>m?.currency==='USD'&&m.amount===c;
@@ -61,6 +62,19 @@ export function createSquareVenueInvoices({environment='sandbox',accessToken,loc
   await call('/invoices?'+new URLSearchParams({location_id:locationId,limit:'1'}));
   if(reconciliation){await call('/payments?'+new URLSearchParams({location_id:locationId,limit:'1'}));await call('/disputes?'+new URLSearchParams({location_id:locationId,limit:'1'}));}
   return {status:'read_verified' ,merchantId:loc.merchant_id,locationId,customerId,writeScopesVerified:false};
+ }
+ // Token introspection is read-only even though Square uses POST. Verify the
+ // actual configured access token, not merely the application's dashboard.
+ async function verifyPermissions(customerId){
+  if(environment!=='production')return error();
+  const account=await verifyAccount(customerId,{reconciliation:true});
+  try{
+   const r=await fetcher('https://connect.squareup.com/oauth2/token/status',{method:'POST',redirect:'error',signal:AbortSignal.timeout(12000),headers:{Authorization:'Bearer '+accessToken,'Square-Version':apiVersion,'Content-Type':'application/json'}});
+   if(!r.ok)throw Error();const status=await r.json();
+   if(!status||status.errors?.length||status.merchant_id!==account.merchantId||!Array.isArray(status.scopes)||status.scopes.some(x=>typeof x!=='string')||(status.expires_at&&!(Date.parse(status.expires_at)>Date.now())))throw Error();
+   const missingScopes=venueRequiredSquareScopes.filter(scope=>!status.scopes.includes(scope));
+   return {status:missingScopes.length?'permissions_missing':'permissions_verified',readVerified:true,writeScopesVerified:!missingScopes.length,missingScopes};
+  }catch{return error();}
  }
  async function createOrder({plan,customerId,authorization}={}){
   write();
@@ -155,7 +169,7 @@ export function createSquareVenueInvoices({environment='sandbox',accessToken,loc
   const review=disputed||refunded>0||paid!==completed||paid>p.totalCents||!['UNPAID','PARTIALLY_PAID','PAID'].includes(invoice.status)||(invoice.status==='PAID'&&net!==p.totalCents)||(invoice.status!=='PAID'&&net===p.totalCents);
   return {status:review?'review':net===p.totalCents?'paid':net?'partial':'outstanding',totalCents:p.totalCents,paidCents:paid,refundedCents:refunded,outstandingCents:Math.max(0,p.totalCents-net),references};
  }
- return Object.freeze({verifyAccount,createOrder,appendOrder,createDraft,publishReviewed,reconcile});
+ return Object.freeze({verifyAccount,verifyPermissions,createOrder,appendOrder,createDraft,publishReviewed,reconcile});
 }
 export function createProductionVenueInvoiceTransport(env,fetcher){
  return createSquareVenueInvoices({environment:'production',accessToken:env.SQUARE_LIVE_ACCESS_TOKEN,locationId:env.SQUARE_LIVE_LOCATION_ID,apiVersion:env.SQUARE_LIVE_API_VERSION,liveEnabled:env.EXCURSION_VENUE_BILLING_LIVE_ENABLED==='true',fetcher});

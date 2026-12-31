@@ -1,5 +1,5 @@
 import {createVenueSquareWebhook,venueSquareWebhookPath} from './venue-square-webhook.mjs';
-import {createVenueOwnerHost,venueOwnerPath,venueOwnerEnabled,venueProviderEnabled,privateVenueAccount,runVenueOwnerCommand} from './venue-owner-host.mjs';
+import {createVenueOwnerHost,venueOwnerPath,venueOwnerEnabled,venueProviderEnabled,venuePreflightEnabled,privateVenueAccount,runVenueOwnerCommand} from './venue-owner-host.mjs';
 import {VenueInvoiceOutbox} from './venue-invoice-outbox.mjs';
 import {createProductionVenueInvoiceTransport} from './square-venue-invoices.mjs';
 import {normalizeProductionEnv} from './production-config.mjs';
@@ -144,7 +144,8 @@ export class ProductionBookingCoordinator extends DurableObject{
   return inquiries.map(i=>({...i,state:this.impl.sql.exec('SELECT booking_id FROM venue_inquiry_links WHERE inquiry_id=?',i.provider_message_id).toArray().length?'REVIEWED':i.state}));
  }
  async runVenueCommand(actor,command){
-  if(!standardReady(this.bindings)||!ownerMatches(actor,this.bindings)||!venueOwnerEnabled(this.bindings))return {status:'unavailable'};
+  if(!standardReady(this.bindings)||!ownerMatches(actor,this.bindings)||(!venueOwnerEnabled(this.bindings)&&!venuePreflightEnabled(this.bindings)))return {status:'unavailable'};
+  if(venuePreflightEnabled(this.bindings))return runVenueOwnerCommand({env:this.bindings,actor,command,provider:createProductionVenueInvoiceTransport(this.bindings)});
   return runVenueOwnerCommand({env:this.bindings,actor,command,outbox:this.#venueOutbox(),provider:this.venueProvider});
  }
  async transitionDriverStandard(actor,command){
@@ -334,8 +335,10 @@ export default {
   try{
    const u=new URL(req.url),origin=env.EXCURSION_RIDER_ORIGIN;
    if(u.pathname===venueSquareWebhookPath){
-    if(!venueProviderEnabled(env)||!env.EXCURSION_VENUE_WEBHOOK_SIGNATURE_KEY)return hidden();
-    return createVenueSquareWebhook({origin,secret:env.EXCURSION_VENUE_WEBHOOK_SIGNATURE_KEY,dispatch:event=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).venueSquareEvent(event)})(req);
+    const live=venueProviderEnabled(env),preflight=venuePreflightEnabled(env);
+    if((!live&&!preflight)||!env.EXCURSION_VENUE_WEBHOOK_SIGNATURE_KEY)return hidden();
+    // During preflight only signature/schema are tested, never ledger writes.
+    return createVenueSquareWebhook({origin,secret:env.EXCURSION_VENUE_WEBHOOK_SIGNATURE_KEY,dispatch:live?event=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).venueSquareEvent(event):async()=>({status:'preflight_only'})})(req);
    }
    const preflight=await productionQuoPreflight(req,env);if(preflight)return preflight;
    const authenticate=createProductionOwnerAuthenticator({ctx,env,request:req});
