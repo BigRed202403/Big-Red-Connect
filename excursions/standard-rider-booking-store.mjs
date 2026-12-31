@@ -144,6 +144,7 @@ export class StandardRiderBookingStore{
   const after={...before,status:nextStatus,updatedAt:new Date(now).toISOString()};
   let venueApproval;
   const existingVenue=this.venueStore?.approval(row.id);
+  if(nextStatus==='ACCEPTED'&&before.metadata?.venueSponsorshipRequired===true&&sponsor===undefined)return {status:'conflict'};
   if(sponsor!==undefined){
    if(existingVenue||nextStatus!=='ACCEPTED'||before.status!=='REQUESTED'||fareCents!==undefined||paymentMethod!==undefined||!this.venueStore||!this.requireFinancialTerms||!noVenueTenderEvidence(this.sql,row.id))return {status:'conflict'};
    try{venueApproval=approveVenuePayer({actor,booking:before,revision:row.revision,account:trustedVenue===undefined?this.resolveVenueAccount(sponsor.accountId):trustedVenue?.id===sponsor.accountId?trustedVenue:null,requesterVerified:sponsor.requesterVerified,sponsorshipConfirmed:sponsor.sponsorshipConfirmed,reviewedFareCents:sponsor.reviewedFareCents,now})}catch{return {status:'conflict'};}
