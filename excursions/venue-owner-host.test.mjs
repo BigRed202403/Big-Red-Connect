@@ -76,3 +76,11 @@ test('Square venue transport rejects redirects without forwarding credentials',a
  const provider=createSquareVenueInvoices({environment:'production',accessToken:'fixture-only',locationId:'fixture-location',apiVersion:'2026-01-22',fetcher:async(url,opt)=>{calls++;assert.equal(opt.redirect,'manual');return new Response(null,{status:302,headers:{Location:'https://example.invalid/'}})}});
  await assert.rejects(provider.verifyPermissions('fixture-customer'));assert.equal(calls,1);
 });
+
+test('manual billing gates are independent of disabled SMS intake',async()=>{
+ const {venueOwnerEnabled,venueProviderEnabled}=await import('./venue-owner-host.mjs');
+ const manual={...env,BRC_VENUE_INTAKE_ENABLED:'false',EXCURSION_VENUE_BILLING_LIVE_ENABLED:'true'};
+ assert.equal(venueOwnerEnabled(manual),true);assert.equal(venueProviderEnabled(manual),true);
+ for(const key of ['EXCURSION_ADMIN_ENABLED','EXCURSION_VENUE_BILLING_ENABLED','EXCURSION_VENUE_BILLING_LIVE_ENABLED'])assert.equal(venueProviderEnabled({...manual,[key]:'false'}),false);
+ assert.equal(venueProviderEnabled({...manual,EXCURSION_ENVIRONMENT:'staging'}),false);
+});
