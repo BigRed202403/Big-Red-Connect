@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {handleReturningSms,RETURNING_TEXT,explicitReturningRide,isReturningAcceptanceText,matchesReturningAcceptance} from '../workers/quo-sms/sms-returning-fallback.mjs';
+import {handleReturningSms,RETURNING_TEXT,LEGACY_RETURNING_TEXT,explicitReturningRide,isReturningAcceptanceText,matchesReturningAcceptance} from '../workers/quo-sms/sms-returning-fallback.mjs';
 import {handleOffDutySms,FALLBACK_TEXT} from '../workers/quo-sms/sms-fallback.mjs';
 import {createQuoSmsAdapter} from '../workers/quo-sms/sms-quo-adapter.mjs';
 import {claimSms} from '../workers/quo-sms/sms-durable-claims.mjs';
@@ -22,6 +22,9 @@ test('returning fallback only accepts clear requests, never RED, private prefix,
 test('on-duty fallback sends exact non-confirmation only for verified prior engagement',async()=>{
  const {options,sent}=setup();assert.equal(await handleReturningSms(options),'sent');assert.deepEqual(sent,[{to:phone,text:RETURNING_TEXT}]);
  assert.match(RETURNING_TEXT,/not confirmed/);
+ assert.match(RETURNING_TEXT,/missing ride details:\nPickup location:\nDestination:\nPassenger count:\nPickup date\/time:/);
+ assert.match(RETURNING_TEXT,/Dan will review.*Dan confirms/);
+ assert.doesNotMatch(RETURNING_TEXT,/\bRed (will|confirms)/);
  for(const [key,value,expected] of [['enabled',false,'disabled'],['getDuty',async()=>offline,'not-on-duty'],['getDuty',async()=>({...online,verified:false}),'not-on-duty'],['returningThreadEvidence',async()=>false,'unverified-thread'],['hasProtectedReservation',async()=>null,'protected'],['getRecentOutbound',async()=>true,'recent-or-unknown'],['getRecentOutbound',async()=>null,'recent-or-unknown'],['claimOnce',async()=>false,'duplicate']]){
   const x=setup({[key]:value});assert.equal(await handleReturningSms(x.options),expected,key);assert.equal(x.sent.length,0);
  }
@@ -49,13 +52,16 @@ function provider(overrides={}){
 test('provider proofs establish exact existing thread, verified owner and prior message not recent; no sends in proof',async()=>{
  const p=provider();assert.equal(await p.adapter.returningThreadEvidence(msg),true);assert.equal(await p.adapter.getRecentOutbound(phone,msg.eventAt),false);
  const automated=provider({old:{text:FALLBACK_TEXT,userId:null}});assert.equal(await automated.adapter.returningThreadEvidence(msg),false);assert.equal(await automated.adapter.returningThreadEvidence(msg,{ownerAcceptance:true}),true);
+ for(const text of [RETURNING_TEXT,LEGACY_RETURNING_TEXT]){
+  const prior=provider({old:{text,userId:'USowner'}});assert.equal(await prior.adapter.returningThreadEvidence(msg),false);assert.equal(await prior.adapter.returningThreadEvidence(msg,{ownerAcceptance:true}),true);
+ }
  assert.ok(p.calls.every(c=>c.method==='GET'&&c.redirect==='manual'));assert.ok(p.calls.some(c=>c.url.includes('direction=outgoing')));
  for(const opt of [{inbound:{conversationId:'CNnew'}},{old:{direction:'incoming'}},{old:{status:'failed'}},{old:{createdAt:new Date(now-1000).toISOString()}},{old:{userId:'USsona'}},{user:{role:'member'}},{inbound:{media:[{}]}},{outbox:{data:[],nextCursor:null}},{outbox:{data:[],nextCursor:'uncertain'}}]){
   const x=provider(opt);assert.notEqual(await x.adapter.returningThreadEvidence(msg),true,JSON.stringify(opt));
  }
 });
 test('existing off-duty response and provider adapter content restriction remain intact',async()=>{
- const p=provider();await p.adapter.send({to:phone,text:FALLBACK_TEXT});await p.adapter.send({to:phone,text:RETURNING_TEXT});await assert.rejects(p.adapter.send({to:phone,text:'arbitrary'}));
+ const p=provider();await p.adapter.send({to:phone,text:FALLBACK_TEXT});await p.adapter.send({to:phone,text:RETURNING_TEXT});await assert.rejects(p.adapter.send({to:phone,text:'arbitrary'}));await assert.rejects(p.adapter.send({to:phone,text:LEGACY_RETURNING_TEXT}));
  const sent=[];assert.equal(await handleOffDutySms({event:{...msg,text:'RED'},enabled:true,soleResponderVerified:true,now:()=>now,getDuty:async()=>offline,hasProtectedReservation:async()=>false,claimOnce:async()=>true,send:async x=>sent.push(x),recipientKey:async()=>digest,getRecentOutbound:async()=>false}),'sent');assert.equal(sent[0].text,FALLBACK_TEXT);
 });
 test('persistent on/off claims never send same event twice and do not overwrite off-duty history',async()=>{

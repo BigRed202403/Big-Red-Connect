@@ -1,5 +1,5 @@
 import {FALLBACK_TEXT} from './sms-fallback.mjs';
-import {RETURNING_TEXT} from './sms-returning-fallback.mjs';
+import {RETURNING_TEXT,LEGACY_RETURNING_TEXT} from './sms-returning-fallback.mjs';
 const phone=p=>typeof p==='string'&&/^\+1[2-9]\d{2}[2-9]\d{6}$/.test(p);
 const inbox=p=>typeof p==='string'&&/^PN[A-Za-z0-9_-]{1,126}$/.test(p);
 const recentMs=3*60*60*1000;
@@ -48,7 +48,7 @@ export function createQuoSmsAdapter({apiKey,inboxId,businessPhone,fetcher=fetch,
     // A known previous BRC automated reply is not evidence of a human reply.
     // For the exact owner-controlled challenge, an old established thread is
     // sufficient with the owner's explicit independent-responder isolation.
-    if([FALLBACK_TEXT,RETURNING_TEXT].includes(p.text))return ownerAcceptance===true;
+    if([FALLBACK_TEXT,RETURNING_TEXT,LEGACY_RETURNING_TEXT].includes(p.text))return ownerAcceptance===true;
     if(typeof p.text!=='string'||!p.text.trim()||!identifier(p.userId,'US'))return false;
     const u=await request('https://api.quo.com/users/'+encodeURIComponent(p.userId),{headers});
     if(u.status!==200)return null;

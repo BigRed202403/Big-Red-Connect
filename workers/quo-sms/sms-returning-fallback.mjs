@@ -2,7 +2,9 @@ import {eligibleRideText} from './sms-fallback.mjs';
 
 // Only established, owner-engaged threads qualify. Do not infer Sona failure
 // from silence, a saved contact, or a timeout on a new conversation.
-export const RETURNING_TEXT = "Thanks for contacting Big Red Connect! For a ride request, please include your pickup location, destination, passenger count and requested pickup time if you haven't already. Red will personally review your request when safely available. Your ride is not confirmed until Red confirms it. This is an automated reply.";
+export const RETURNING_TEXT = "Thanks for contacting Big Red Connect! Please reply with any missing ride details:\nPickup location:\nDestination:\nPassenger count:\nPickup date/time:\nDan will review your request when safely available. Your ride is not confirmed until Dan confirms it. This is an automated reply.";
+// Recognition only: never send the previous wording or count it as human engagement.
+export const LEGACY_RETURNING_TEXT = "Thanks for contacting Big Red Connect! For a ride request, please include your pickup location, destination, passenger count and requested pickup time if you haven't already. Red will personally review your request when safely available. Your ride is not confirmed until Red confirms it. This is an automated reply.";
 const phone=p=>typeof p==='string'&&/^\+1[2-9]\d{9}$/.test(p);
 const id=v=>typeof v==='string'&&/^AC[A-Za-z0-9_-]{1,126}$/.test(v);
 const epoch=v=>typeof v==='string'&&/^on-\d{1,16}$/.test(v);
