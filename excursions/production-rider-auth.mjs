@@ -1,3 +1,4 @@
+import {createVenueInquiryReceiver} from './venue-intake.mjs';
 // Production-only composition. Mount in one dedicated private SQLite DO, with
 // an authoritative canonical-profile reader (never a public phone index).
 // No public identity-review route or synthetic fallback; no outbound SMS.
@@ -64,7 +65,14 @@ export async function createProductionRiderAuth({ctx,env,phoneKeySecret,loadExis
  const identityHost=createOwnedRiderIdentityHost({origin,sessions:guarded});
  const profileHost=profileStore?createProductionProfileHost({origin,sessions:guarded,profileStore,isReady:e=>productionRiderAuthReady(e)&&e.EXCURSION_TRANSACTIONAL_PROFILE_READY==='true'}):null;
  const standardBookingHost=standardBookingAdapter?createSecureStandardBookingHost({origin,sessions:guarded,adapter:standardBookingAdapter,isReady:e=>productionRiderAuthReady(e)&&e.EXCURSION_TRANSACTIONAL_PROFILE_READY==='true'&&e.EXCURSION_STANDARD_BOOKINGS_READY==='true'&&e.EXCURSION_SHARED_DISPATCH_READY==='true'&&e.EXCURSION_LEGACY_BOOKINGS_FENCED==='true'&&e.EXCURSION_STANDARD_DRIVER_READY==='true'&&e.EXCURSION_STANDARD_MANUAL_READY==='true'&&e.EXCURSION_STANDARD_FALLBACK_READY==='true'&&e.EXCURSION_STANDARD_SETTLEMENT_ENABLED==='true'&&e.EXCURSION_STANDARD_SETTLEMENT_READY==='true'&&e.EXCURSION_STANDARD_HOSTED_PAYMENT_ENABLED==='true'&&e.EXCURSION_LIVE_PAYMENT_ENABLED==='true'&&e.EXCURSION_LIVE_PAYMENTS_READY==='true'}):null;
- const webhook=await createQuoInboundWebhook({...options,enabled:true,secret:env.QUO_WEBHOOK_SECRET,orgId:env.QUO_ORG_ID,inboxId:env.QUO_INBOX_ID,businessPhone:env.QUO_BUSINESS_PHONE,acceptVerifiedMessage:verifier.acceptVerifiedMessage,now});
+ const webhook=await createQuoInboundWebhook({...options,enabled:true,secret:env.QUO_WEBHOOK_SECRET,orgId:env.QUO_ORG_ID,inboxId:env.QUO_INBOX_ID,businessPhone:env.QUO_BUSINESS_PHONE,acceptVerifiedMessage:verifier.acceptVerifiedMessage,
+  acceptVenueInquiry:createVenueInquiryReceiver({env,storage:ctx.storage}),
+  acceptOrdinaryRideMessage:async event=>{
+   if(!env.PRIVATE_ROUTING||await env.PRIVATE_ROUTING.smsFallbackEnabled()!==true)return;
+   const profile=await identities.resolveExistingRider(event.phone);
+   if(profile&&(profile.phone!==event.phone||!/^rider-[A-Za-z0-9_-]{1,122}$/.test(profile.riderId)))return;
+   await env.PRIVATE_ROUTING.handleOrdinarySms({...event,riderId:profile?.riderId??null,inboxId:env.QUO_INBOX_ID,businessPhone:env.QUO_BUSINESS_PHONE});
+  },now});
  return Object.freeze({
   // Call only from private server composition. Owner verification happens again
   // within the reviewed identity service; no rider-supplied ID can issue a session.
