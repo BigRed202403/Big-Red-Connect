@@ -45,7 +45,7 @@ function summarize(row){
   if(whole(b.finalFare.totalCents))finalFare=b.finalFare.totalCents;else flags.add('invalid_financial_record');
   if(kind==='standard'&&(b.finalFare.surchargeCents!==0||finalFare!==b.fareCents))flags.add('standard_fare_mismatch');
  }
- if(kind==='standard'&&b.status==='completed'&&b.paymentStatus==='awaiting_payment'){
+ if(kind==='standard'&&b.status==='completed'&&['awaiting_payment','venue_balance_due'].includes(b.paymentStatus)){
   outstanding=amount(b.finalFare?.totalCents,flags);
   if(outstanding===0||paid!==0)flags.add('standard_balance_mismatch');
  }else if(kind==='excursion'&&b.status==='awaiting_balance'){
@@ -80,7 +80,7 @@ function summarize(row){
  if(!tracked)status='untracked';
  else if(refundDue>0||row.refund_state==='pending'||row.refund_state==='review')status='refund_pending';
  else if(b.refundStatus==='completed')status='refunded';
- else if(outstanding>0)status='balance_due';
+ else if(outstanding>0)status=b.payerKind==='venue'?'venue_balance_due':'balance_due';
  else if(reservationDue>0)status='reservation_due';
  else if(b.status==='completed')status='paid';
  else if(b.status==='cancelled'&&received>0)status='retained_payment';
@@ -103,7 +103,15 @@ function summarizeIntegrated(sql,row,now){
  // Fee snapshots are not fabricated; retain verified legacy fees and explicitly count shared receipts awaiting fee data.
  return {...legacy,underlyingStatus,status:shared.reviewRequired?'review_required':underlyingStatus,reviewRequired:shared.reviewRequired,issues:shared.issues,paymentMethod:shared.paymentMethod,finalFareCents:shared.finalFareCents,recordedReceiptsCents:shared.recordedReceiptsCents,recordedRefundsCents:shared.recordedRefundsCents,refundDueCents:shared.refundDueCents,recordedOutstandingCents:shared.recordedOutstandingCents,reservationDueCents:shared.reservationDueCents,unappliedVerifiedCents:shared.unappliedSquareCents,tipCents:shared.tipCents,verifiedSquarePaymentCount:legacy.verifiedSquarePaymentCount+sharedSquare.length,missingFeeCount:legacy.missingFeeCount+sharedSquare.length};
 }
-const summarizeFor=(sql,row,shared,now)=>shared?summarizeIntegrated(sql,row,now):summarize(row);
+const summarizeFor=(sql,row,shared,now)=>{
+ const v=shared?summarizeIntegrated(sql,row,now):summarize(row);
+ if(JSON.parse(row.record).payerKind!=='venue')return v;
+ const a=sql.exec('SELECT state,allocated_cents FROM venue_invoice_allocations WHERE booking_id=?',row.id).toArray()[0];
+ if(!a)return v;
+ if(a.state==='paid'&&a.allocated_cents===v.finalFareCents&&!v.reviewRequired)return {...v,status:'venue_paid',underlyingStatus:'venue_paid',recordedReceiptsCents:a.allocated_cents,recordedOutstandingCents:0};
+ if(a.state==='review')return {...v,status:'venue_review',underlyingStatus:'venue_review',reviewRequired:true,issues:[...v.issues,'venue_invoice_review']};
+ return v;
+};
 export function readFinancialPage(sql,{after='',limit=25,shared=false,now=Date.now()}={}){
  if(typeof after!=='string'||after.length>200||!Number.isSafeInteger(limit)||limit<1||limit>100)throw Error('Invalid financial page');
  const rows=sql.exec(FINANCIAL_SELECT+' WHERE b.id>? ORDER BY b.id LIMIT ?',after,limit+1).toArray();
@@ -155,6 +163,7 @@ export function readRiderPayment(sql,id,options={}){
  if(options.shared){const view=sharedPaymentView(sql,id,options.now??Date.now());if(view)return view}
  const v=readDriverPayment(sql,id,options);
  if(!v)return null;
+ if(v.status.startsWith('venue_')||sql.exec("SELECT record FROM booking_state WHERE id=?",id).toArray().some(row=>JSON.parse(row.record).payerKind==='venue'))return {bookingId:v.bookingId,revision:v.revision,rideKind:v.rideKind,status:'not_due',paymentMethod:null,finalFareCents:null,receivedCents:null,refundedCents:null,balanceDueCents:0,reservationDueCents:0,refundDueCents:0,receiptAvailable:false};
  const review=v.reviewRequired||v.status==='untracked';
  return {bookingId:v.bookingId,revision:v.revision,rideKind:v.rideKind,status:v.status,
   paymentMethod:v.paymentMethod,finalFareCents:review?null:v.finalFareCents,

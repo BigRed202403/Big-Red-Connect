@@ -15,6 +15,7 @@ export function readCoordinatorPaymentHistory(sql,bookingId,now,consumingAttempt
  if(!row)return null;
  const b=JSON.parse(row.record),standard=b.kind==='standard';
  requireThat(b.id===bookingId&&cents(row.revision),'Invalid booking history');
+ if(standard&&b.payerKind==='venue')return {bookingId,revision:row.revision,tracked:false,collectibleCents:0};
  if(standard&&b.fareCents===undefined)return {bookingId,revision:row.revision,tracked:false,collectibleCents:0};
  const fareCents=standard?b.fareCents:(b.finalFare?.totalCents??quote({elapsedMs:b.durationMinutes*60000,minimum:b.minimum,pickupFeeCents:b.pickupFeeCents}).totalCents);
  const terms={fareCents,reservationRequiredCents:standard?(b.reservationRequiredCents??0):6000};

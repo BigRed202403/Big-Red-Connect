@@ -1,0 +1,58 @@
+// Authenticated owner only. No untrusted customer IDs, financial amounts or sender addresses.
+import {centralServiceDate,venueWeek} from './venue-billing.mjs';
+const id=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(x);
+export const venueOwnerPath='/secure-admin/standard-bookings/venue-billing';
+const methods={card:true,square_gift_card:false,bank_account:false,buy_now_pay_later:false,cash_app_pay:true};
+export function privateVenueAccount(env,accountId){
+ if(!id(accountId))return null;
+ try{
+  const records=JSON.parse(env.EXCURSION_VENUE_ACCOUNTS??'null');const a=Object.hasOwn(records??{},accountId)?records[accountId]:null;
+  if(!a||a.active!==true||typeof a.customerId!=='string'||!a.customerId||a.customerId.length>200||a.customerId.trim()!==a.customerId)return null;
+  return {customerId:a.customerId,terms:a.termsConfirmed===true&&a.dueUponReceipt===true&&a.deliveryMethod==='SHARE_MANUALLY'&&a.acceptedPaymentMethods&&Object.keys(a.acceptedPaymentMethods).length===Object.keys(methods).length&&Object.keys(methods).every(k=>a.acceptedPaymentMethods[k]===methods[k])?{termsConfirmed:true,deliveryMethod:'SHARE_MANUALLY',acceptedPaymentMethods:methods}:null};
+ }catch{return null}
+}
+export const venueOwnerEnabled=e=>e?.EXCURSION_ENVIRONMENT==='production'&&e.EXCURSION_ADMIN_ENABLED==='true'&&e.EXCURSION_VENUE_BILLING_ENABLED==='true'&&e.BRC_VENUE_INTAKE_ENABLED==='true';
+export const venueProviderEnabled=e=>venueOwnerEnabled(e)&&e.EXCURSION_VENUE_BILLING_LIVE_ENABLED==='true';
+const json=(v,status=200)=>Response.json(v,{status,headers:{'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff'}});
+async function bounded(req){
+ if(req.headers.get('Content-Type')?.split(';')[0].trim()!=='application/json'||!req.body)throw Error();
+ const rd=req.body.getReader(),dec=new TextDecoder('utf-8',{fatal:true});let n=0,s='';
+ try{while(true){const {done,value}=await rd.read();if(done)break;n+=value.byteLength;if(n>2048){await rd.cancel();throw Error()}s+=dec.decode(value,{stream:true})}s+=dec.decode()}finally{rd.releaseLock()}
+ return JSON.parse(s);
+}
+export function createVenueOwnerHost({origin,authenticate,listInquiries,dispatch}){
+ return async(req,env)=>{
+  const u=new URL(req.url);
+  if(!venueOwnerEnabled(env)||u.origin!==origin||u.pathname!==venueOwnerPath||u.search||req.headers.get('Sec-Fetch-Site')==='cross-site'||(req.headers.has('Origin')&&req.headers.get('Origin')!==origin))return json({error:'not found'},404);
+  const actor=await authenticate(req,env);if(actor?.role!=='owner'||!actor.id)return json({error:'unauthorized'},401);
+  if(req.method==='GET'){try{return json({inquiries:await listInquiries(actor),batches:await dispatch(actor,{action:'list'})})}catch{return json({error:'unavailable'},503)}}
+  if(req.method!=='POST'||req.headers.get('Origin')!==origin)return json({error:'forbidden'},403);
+  try{
+   const b=await bounded(req);if(!b||!id(b.accountId)||!['probe','sync','publish','reconcile'].includes(b.action))throw Error();
+   let keys=['action','accountId'];
+   if(b.action!=='probe'){if(venueWeek(b.periodStart).start!==b.periodStart)throw Error();keys.push('periodStart')}
+   if(b.action==='publish'){if((typeof b.invoiceId!=='string'||!/^[-A-Za-z0-9_:]{1,200}$/.test(b.invoiceId))||!Number.isSafeInteger(b.expectedVersion)||b.expectedVersion<0||!Number.isSafeInteger(b.totalCents)||b.totalCents<=0||b.explicitPublish!==true)throw Error();keys.push('invoiceId','expectedVersion','totalCents','explicitPublish')}
+   if(Object.keys(b).length!==keys.length||!keys.every(k=>Object.hasOwn(b,k)))throw Error();
+   return json(await dispatch(actor,b));
+  }catch{return json({error:'review required'},409)}
+ };
+}
+export async function runVenueOwnerCommand({env,actor,command,outbox,provider,now=Date.now()}){
+ if(!venueOwnerEnabled(env)||actor?.role!=='owner')return {status:'unavailable'};
+ if(command.action==='list')return outbox.list(actor);
+ const account=privateVenueAccount(env,command.accountId);
+ if(!account)return {status:'unavailable'};
+ const {customerId}=account;
+ const check=await provider.verifyAccount(customerId,{reconciliation:true});
+ if(command.action==='probe')return {status:check.status,writeScopesVerified:false};
+ if(!venueProviderEnabled(env)||!account.terms)return {status:'activation_pending'};
+ const args={actor,accountId:command.accountId,periodStart:command.periodStart,customerId};
+ if(command.action==='sync'){
+  const close=centralServiceDate(now)>=venueWeek(command.periodStart).close;
+  const dueDate=outbox.read(actor,args.accountId,args.periodStart)?.dueDate??centralServiceDate(now);
+  return outbox.sync({...args,close,terms:{...account.terms,dueDate}});
+ }
+ if(command.action==='publish')return outbox.publish({...args,invoiceId:command.invoiceId,expectedVersion:command.expectedVersion,totalCents:command.totalCents,explicitPublish:command.explicitPublish});
+ if(command.action==='reconcile')return outbox.reconcile({...args,merchantId:check.merchantId});
+ return {status:'unavailable'};
+}

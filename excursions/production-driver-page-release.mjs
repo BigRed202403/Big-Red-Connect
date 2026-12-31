@@ -1,3 +1,5 @@
+import {venueOwnerEnabled} from './venue-owner-host.mjs';
+import {venueOwnerPanelScript} from './venue-owner-ui.mjs';
 import {enhanceSonaCommandCenter} from './command-center-availability.mjs';
 import {sharedLedgerOwnerAuthorized} from './shared-payment-production-gate.mjs';
 import {manualExcursionActorAuthorized} from './manual-excursion-gate.mjs';
@@ -59,6 +61,7 @@ export function createDriverPageRelease({origin,loadPage,authenticate}={}){
    if(u.pathname==='/secure-admin/command-center'){
     try{const flags=await env.PRIVATE_ROUTING.sonaUiFlags();if(flags?.enabled===true)next=enhanceSonaCommandCenter(next,{reservations:flags.reservations===true})}catch{/* Preserve existing owner page if optional Sona enhancement unavailable. */}
    }
+   if(u.pathname==='/secure-admin/command-center'&&venueOwnerEnabled(env))next=next.replace(/<\/body>/i,()=>venueOwnerPanelScript()+'</body>');
    const h=new Headers(res.headers);for(const k of ['Content-Length','Content-Encoding','Age','ETag','Last-Modified'])h.delete(k);h.set('Cache-Control','no-store, private');h.set('X-Content-Type-Options','nosniff');
    return new Response(next,{headers:h});
   }catch{return new Response('Secure dispatch unavailable. Do not use a legacy write route.',{status:503,headers:{'Cache-Control':'no-store, private'}})}

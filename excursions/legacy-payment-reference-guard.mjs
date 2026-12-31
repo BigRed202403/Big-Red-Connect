@@ -1,8 +1,12 @@
+function assertVenueReference(sql,reference){
+ if(rowsOf(sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='venue_invoice_payment_refs'")).length&&rowsOf(sql.exec('SELECT invoice_id FROM venue_invoice_payment_refs WHERE reference=?',reference)).length)throw Error('Existing venue invoice reference requires reconciliation');
+}
 const rowsOf=cursor=>typeof cursor.toArray==='function'?cursor.toArray():[...cursor];
 // Internal guard for use inside the coordinator's atomic transaction.
 // Existing references must be reconciled, never collected again.
 export function assertUnusedLegacyPaymentReference(sql,reference){
  if(typeof reference!=='string'||!reference.length||reference.trim()!==reference||reference.length>200)throw Error('Invalid payment reference');
+ assertVenueReference(sql,reference);
  const queries=[
  'SELECT booking_id FROM payment_references WHERE reference=?',
  'SELECT booking_id FROM reservation_payment_dispositions WHERE reference=?',
@@ -21,6 +25,7 @@ export function assertUnusedLegacyPaymentReference(sql,reference){
 // consumed by its own booking/purpose. All settlement/disposition rows are
 // still conflicts; callers handle exact idempotent replay before this check.
 export function assertCollectiblePaymentReference(sql,reference,provider=null){
+ assertVenueReference(sql,reference);
  if(!provider){assertUnusedLegacyPaymentReference(sql,reference)}
  else{
   if(typeof reference!=='string'||!reference.length||reference.trim()!==reference||reference.length>200)throw Error('Invalid payment reference');

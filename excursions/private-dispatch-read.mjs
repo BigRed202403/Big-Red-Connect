@@ -21,6 +21,7 @@ function project(row,{forConflict=false}={}){
  return {id:b.id,revision:row.revision,type:b.type,status:b.status,scheduledFor,pickup,dropoff,stops,
   rider:{name:typeof b.rider?.name==='string'?b.rider.name:'',phone:typeof b.rider?.phone==='string'?b.rider.phone:'',partySize:b.rider?.partySize??null},
   metrics:{miles:b.metrics?.miles??null,minutes:minutes??null},pricing:{estimate:b.pricing?.estimate??null},
+  ...(!forConflict&&b.venueBilling?{venueBilling:b.venueBilling}:{}),
   metadata:{estimateMinutes:minutes??null,planBy:forConflict?'pickup':b.metadata?.planBy??null,notes:typeof b.metadata?.notes==='string'?b.metadata.notes:'',luggageCount:b.metadata?.luggageCount??null}};
 }
 export function createPrivateDispatchReadHost({list,read,excursions,isReady}={}){

@@ -1,3 +1,7 @@
+import {createVenueSquareWebhook,venueSquareWebhookPath} from './venue-square-webhook.mjs';
+import {createVenueOwnerHost,venueOwnerPath,venueOwnerEnabled,venueProviderEnabled,privateVenueAccount,runVenueOwnerCommand} from './venue-owner-host.mjs';
+import {VenueInvoiceOutbox} from './venue-invoice-outbox.mjs';
+import {createProductionVenueInvoiceTransport} from './square-venue-invoices.mjs';
 import {normalizeProductionEnv} from './production-config.mjs';
 import {readSonaReservationWindow,listSonaReservationWindows} from './sona-reservation-window.mjs';
 import {protectedSmsReservation} from './sms-reservation-guard.mjs';
@@ -125,7 +129,36 @@ export class ProductionBookingCoordinator extends DurableObject{
  async cancelOwnedStandard(owner,id){this.#check();await this.impl.scheduleNotices();return this.impl.cancelOwnedStandard(owner,id)}
  readDriverStandard(actor,id){this.#check();if(!ownerMatches(actor,this.bindings))return null;return this.impl.readDriverStandard(actor,id)}
  async listDriverStandard(actor,includePushStatus=false){this.#check();if(!ownerMatches(actor,this.bindings))return null;const rows=this.impl.listDriverStandard(actor);if(!includePushStatus)return rows;const active=rows.filter(r=>!['COMPLETED','CANCELLED','DECLINED'].includes(r.booking.status));const statuses=await this.pushStatus(active.map(r=>r.booking.rider?.riderId??null));return rows.map(r=>active.includes(r)?{...r,booking:{...r.booking,pushStatus:statuses.get(r.booking.rider?.riderId??null)??'unknown'}}:{...r,booking:{...r.booking,historyPaymentReview:this.impl.standardHistoryNeedsReview(r.booking.id)}})}
- async transitionDriverStandard(actor,command){this.#check();if(!ownerMatches(actor,this.bindings))return {status:'conflict'};await this.impl.scheduleNotices();return this.impl.transitionDriverStandard(actor,command)}
+ #venueOutbox(){
+  if(!this.venueOutbox){const provider=createProductionVenueInvoiceTransport(this.bindings);this.venueProvider=provider;this.venueOutbox=new VenueInvoiceOutbox({storage:this.impl.storage,receivables:this.impl.venueReceivables,provider});}
+  return this.venueOutbox;
+ }
+ async venueSquareEvent(event){
+  const e=this.bindings;if(!standardReady(e)||!venueProviderEnabled(e)||!e.EXCURSION_VENUE_WEBHOOK_SIGNATURE_KEY)return {status:'unavailable'};
+  const actor={id:ownerEmail(e),role:'owner'};if(!actor.id)return {status:'unavailable'};
+  const outbox=this.#venueOutbox();
+  return outbox.handleEvent({actor,event,accountFor:id=>privateVenueAccount(e,id),merchantFor:async customerId=>(await this.venueProvider.verifyAccount(customerId)).merchantId});
+ }
+ reviewedVenueInquiries(actor,inquiries){
+  if(!ownerMatches(actor,this.bindings)||!venueOwnerEnabled(this.bindings)||!Array.isArray(inquiries)||inquiries.length>100)return [];
+  return inquiries.map(i=>({...i,state:this.impl.sql.exec('SELECT booking_id FROM venue_inquiry_links WHERE inquiry_id=?',i.provider_message_id).toArray().length?'REVIEWED':i.state}));
+ }
+ async runVenueCommand(actor,command){
+  if(!standardReady(this.bindings)||!ownerMatches(actor,this.bindings)||!venueOwnerEnabled(this.bindings))return {status:'unavailable'};
+  return runVenueOwnerCommand({env:this.bindings,actor,command,outbox:this.#venueOutbox(),provider:this.venueProvider});
+ }
+ async transitionDriverStandard(actor,command){
+  this.#check();if(!ownerMatches(actor,this.bindings))return {status:'conflict'};
+  if(command?.sponsor){
+   const e=this.bindings,s=command.sponsor;
+   if(!venueProviderEnabled(e)||!privateVenueAccount(e,s.accountId)?.terms||!/^AC[A-Za-z0-9_-]{1,126}$/.test(s.inquiryId??''))return {status:'conflict'};
+   const inquiry=await e.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).readVenueInquiry(actor,s.inquiryId);
+   if(inquiry?.venue_id!==s.accountId)return {status:'conflict'};
+   const link=this.impl.sql.exec('SELECT booking_id FROM venue_inquiry_links WHERE inquiry_id=?',s.inquiryId).toArray()[0];
+   if(link&&link.booking_id!==command.id)return {status:'conflict'};
+  }
+  await this.impl.scheduleNotices();return this.impl.transitionDriverStandard(actor,command)
+ }
  importLegacyStandardSnapshot(actor,plan){
   const e=this.bindings;
   if(!migrationEnabled(e)||e.EXCURSION_MIGRATION_EXECUTE_ENABLED!=='true'||e.EXCURSION_LEGACY_BOOKINGS_FENCED!=='true'||e.EXCURSION_LEGACY_PROFILE_FENCED!=='true'||!ownerMatches(actor,e)||plan?.sourceDigest!==e.EXCURSION_MIGRATION_BOOKING_DIGEST)throw Error('Legacy migration unavailable');
@@ -161,7 +194,21 @@ export class ProductionBookingCoordinator extends DurableObject{
  async executeOperationalTiming(command,actor){this.#ops();if(!ownerMatches(actor,this.bindings))return {ok:false};await this.impl.scheduleNotices();return this.impl.executeOperationalTiming(command,actor)}
  // Private namespace HTTP calls are restricted even within the project.
  fetch(req){if(production(this.bindings)&&this.bindings.EXCURSION_RIDER_ENABLED==='true'&&new URL(req.url).pathname==='/owned-rider-payment'&&req.method==='POST')return this.impl.fetch(req);return hidden()}
- alarm(){return this.impl.alarm()}
+ async alarm(){
+  await this.impl.alarm();
+  const e=this.bindings;if(!standardReady(e)||!venueProviderEnabled(e))return;
+  const now=Date.now(),actor={id:ownerEmail(e),role:'owner'};if(!actor.id)return;
+  const storage=this.impl.storage,last=await storage.get('venue-billing-last-tick');
+  if(Number.isSafeInteger(last)&&now-last<300000)return;
+  await storage.put('venue-billing-last-tick',now);
+  try{
+   const rows=this.#venueOutbox().list(actor).filter(x=>x&&['unbilled','sync_pending','order_open','draft_pending','outstanding','partial','paid','review'].includes(x.state)&&privateVenueAccount(e,x.accountId)?.terms);
+   if(!rows.length)return;
+   const index=(await storage.get('venue-billing-tick-index')??0)%rows.length,row=rows[index];
+   await storage.put('venue-billing-tick-index',(index+1)%rows.length);
+   await this.runVenueCommand(actor,{accountId:row.accountId,periodStart:row.periodStart,action:row.invoiceId?'reconcile':'sync'});
+  }catch{/* Remains journaled for owner review, never publishes or charges. */}
+ }
 }
 export class ProductionRiderAuth extends DurableObject{
  constructor(ctx,env){super(ctx,env);env=normalizeProductionEnv(env);this.ctxRef=ctx;this.bindings=env}
@@ -178,6 +225,18 @@ export class ProductionRiderAuth extends DurableObject{
   if(operation==='identity_list')return service.list();
   if(operation==='identity_attest')return service.stage(input);
   return {status:'identity_applied',...await service.apply(input.profileDigest)};
+ }
+ readVenueInquiry(actor,id){
+  if(!ownerMatches(actor,this.bindings)||!venueOwnerEnabled(this.bindings)||!/^AC[A-Za-z0-9_-]{1,126}$/.test(id))return null;
+  const sql=this.ctxRef.storage.sql;
+  if(!sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='venue_inquiry_refs'").toArray().length)return null;
+  return sql.exec('SELECT provider_message_id,venue_id,event_at,state FROM venue_inquiry_refs WHERE provider_message_id=?',id).toArray()[0]??null;
+ }
+ listVenueInquiries(actor){
+  if(!ownerMatches(actor,this.bindings)||!venueOwnerEnabled(this.bindings))return [];
+  const sql=this.ctxRef.storage.sql;
+  if(!sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='venue_inquiry_refs'").toArray().length)return [];
+  return sql.exec('SELECT provider_message_id,venue_id,event_at,state FROM venue_inquiry_refs ORDER BY event_at DESC LIMIT 100').toArray();
  }
  async runMapsSmoke(actor){if(!ownerMatches(actor,this.bindings))return {status:'unavailable'};return runProductionMapsSmoke(this.bindings,this.ctxRef.storage)}
  async #compose(owner=null){
@@ -274,6 +333,10 @@ export default {
   if(!production(env))return hidden();
   try{
    const u=new URL(req.url),origin=env.EXCURSION_RIDER_ORIGIN;
+   if(u.pathname===venueSquareWebhookPath){
+    if(!venueProviderEnabled(env)||!env.EXCURSION_VENUE_WEBHOOK_SIGNATURE_KEY)return hidden();
+    return createVenueSquareWebhook({origin,secret:env.EXCURSION_VENUE_WEBHOOK_SIGNATURE_KEY,dispatch:event=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).venueSquareEvent(event)})(req);
+   }
    const preflight=await productionQuoPreflight(req,env);if(preflight)return preflight;
    const authenticate=createProductionOwnerAuthenticator({ctx,env,request:req});
    if(u.pathname==='/secure-admin/rider-identity-review'){
@@ -285,6 +348,10 @@ export default {
    if(u.pathname==='/secure-admin/migration'||(req.method==='GET'&&u.pathname==='/secure-admin/migration/'))return createProductionMigrationHost({origin,authenticate,identityReview:(actor,b)=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).precutoverIdentityReview(actor,b),runMapsSmoke:actor=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_MAPS_SMOKE_OBJECT).runMapsSmoke(actor),execute:(actor,b)=>runProductionMigration({env,actor,action:b.action,expected:b,commitBookings:(a,plan)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).importLegacyStandardSnapshot(a,plan),applyIdentityReviews:(a,profileDigest)=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).precutoverIdentityReview(a,{action:'identity_apply',profileDigest})})})(req,env);
    const loadPage=createProductionStaticPageLoader(env);
    if(['/secure-admin/command-center','/secure-admin/driver'].includes(u.pathname))return createDriverPageRelease({origin,loadPage,authenticate})(req,env);
+   if(u.pathname===venueOwnerPath){
+    if(!standardReady(env))return hidden();
+    return createVenueOwnerHost({origin,authenticate,listInquiries:async actor=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).reviewedVenueInquiries(actor,await env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).listVenueInquiries(actor)),dispatch:(actor,cmd)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).runVenueCommand(actor,cmd)})(req,env);
+   }
    if(u.pathname==='/secure-admin/finance'){
     if(!paymentReady(env)||u.origin!==origin||req.method!=='GET'||req.headers.get('Sec-Fetch-Site')==='cross-site')return hidden();
     const actor=await authenticate(req,env);if(!ownerMatches(actor,env))return hidden();

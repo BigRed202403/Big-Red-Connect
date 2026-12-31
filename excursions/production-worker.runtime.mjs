@@ -87,3 +87,11 @@ test('private write binding is isolated from the public fetch and read entrypoin
  const mf=fixture(t,{},'invalid');const res=await mf.dispatchFetch(origin+'/secure-rider/profile');assert.equal(res.status,503);assert.deepEqual(await res.json(),{error:'service unavailable'});
  const lock=(await mf.getDurableObjectNamespace('RESERVATION_LOCK')).getByName('BIG_RED');await assert.rejects(async()=>lock.readOwnedStandard('rider-a','id'));
  });
+
+test('venue endpoints fail closed on actual production runtime with activation absent',async t=>{
+ const mf=fixture(t,{EXCURSION_ENVIRONMENT:'production',EXCURSION_ADMIN_ENABLED:'true'});
+ for(const route of ['/secure-admin/standard-bookings/venue-billing','/webhooks/square/venue-billing']){
+  const r=await mf.dispatchFetch(origin+route,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json','x-square-hmacsha256-signature':'forged'},body:'{}'});
+  assert.equal(r.status,404);
+ }
+});

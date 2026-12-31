@@ -49,3 +49,11 @@ test('actual pinned Command Center and Rider Hub receive only protected unified 
  assert.match(html,/__brcHideClearedExcursions\?\.\(set\)/);assert.match(html,/clearHistory\(\[\]\)/);assert.match(html,/loadRides\(\);window\.__brcRefreshRiderExcursions/);
  for(const m of html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi))if(m[1].includes('function clearHistory'))assert.doesNotThrow(()=>new Script(m[1]));
 });
+
+test('venue panel is owner-only, default disabled, private configuration not embedded',async()=>{
+ const host=createDriverPageRelease({origin,authenticate:async()=>({role:'owner',id:'owner'}),loadPage:async()=>new Response('<html><head><script>const secure=window.__brcSecureDriverRelease===true;</script></head><body></body></html>',{headers:{'Content-Type':'text/html'}})});
+ const req=new Request(origin+'/secure-admin/command-center'),on={...env,EXCURSION_VENUE_BILLING_ENABLED:'true',BRC_VENUE_INTAKE_ENABLED:'true',BRC_VENUE_INTAKE_CONFIG:'private-marker'};
+ assert.doesNotMatch(await (await host(req,env)).text(),/mountVenueOwnerPanel/);
+ const html=await (await host(req,on)).text();assert.match(html,/mountVenueOwnerPanel/);assert.doesNotMatch(html,/private-marker/);
+ const {Script}=await import('node:vm');const js=[...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].find(x=>x[1].includes('mountVenueOwnerPanel'))[1];assert.doesNotThrow(()=>new Script(js));
+});
