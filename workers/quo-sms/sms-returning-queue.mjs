@@ -26,6 +26,17 @@ export class ReturningQueue{
   if(!/^[a-f0-9]{64}$/.test(x.recipient)||a.length>=MAX)return 'unavailable';
   await this.#save([...a,x]);return 'queued';
  })}
+ inspect(){return this.#serial(async()=>{
+  const pending=(await this.#read()).length,alarm=await this.storage.getAlarm();
+  if(alarm!==null&&!Number.isSafeInteger(alarm))throw Error('Alarm unavailable');
+  return {pending,alarmScheduled:alarm!==null};
+ })}
+ drain(){return this.#serial(async()=>{
+  const removed=(await this.#read()).length;
+  await this.#save([]);
+  const alarm=await this.storage.getAlarm();
+  return {removed,pending:(await this.#read()).length,alarmScheduled:alarm!==null};
+ })}
  // Dequeue permanently before outbound I/O. Crash or uncertain send never retries.
  takeDue(){return this.#serial(async()=>{
   const now=this.now(),a=await this.#read();

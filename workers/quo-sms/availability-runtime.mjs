@@ -8,6 +8,7 @@ import {probeReturningSms} from './sms-returning-preflight.mjs';
 import {createQuoSmsAdapter} from './sms-quo-adapter.mjs';
 import {smsRecipientDigest} from './sms-durable-claims.mjs';
 import {ReturningQueue} from './sms-returning-queue.mjs';
+const returningArmed=e=>e.BRC_SMS_RETURNING_FALLBACK_ENABLED==='true'||Boolean(e.BRC_SMS_RETURNING_TEST_CONFIG);
 const smsEnabled=e=>e.BRC_SMS_FALLBACK_ENABLED==='true'&&e.BRC_SMS_SOLE_RESPONDER_VERIFIED==='true'&&e.BRC_SONA_RPC_ENABLED==='true';
 
 // The deployed Workers runtime rejected the original fetch options. Use a portable
@@ -23,6 +24,7 @@ export class SonaAvailabilityState extends DurableObject {
   constructor(ctx,env){
     super(ctx,env);
     this.queue=new ReturningQueue(ctx.storage);
+    this.processingReturning=false;
     this.coordinator=new AvailabilityCoordinator({storage:ctx.storage,morningEnabled:env.BRC_SONA_MORNING_ENABLED==='true',verifyReservation:id=>{if(env.BRC_SONA_RESERVATION_OVERRIDE_ENABLED!=='true'||!env.SONA_RESERVATION_LOOKUP)throw Error('Reservation lookup unavailable');return env.SONA_RESERVATION_LOOKUP.readWindow(id)},sync:plan=>syncAvailability({
       plan,inboxId:env.QUO_INBOX_ID,apiKey:env.QUO_API_KEY,fetcher:quoFetch,
       enabled:env.BRC_SONA_LIVE_ENABLED==='true',expiryCleanupReady:env.BRC_SONA_EXPIRY_READY==='true'
@@ -34,14 +36,27 @@ export class SonaAvailabilityState extends DurableObject {
   #queueInstance(){return this.ctx.id.toString()===this.env.SONA_AVAILABILITY.idFromName('returning-queue:'+this.env.QUO_INBOX_ID).toString()}
   async alarm(){
     if(!this.#queueInstance())return this.coordinator.alarm();
-    const jobs=await this.queue.takeDue();
-    if(!smsEnabled(this.env))return;
-    // No retries of dequeued work; the canonical inbox owns all send claims.
-    for(const job of jobs){
-      try{await this.env.SONA_AVAILABILITY.getByName(this.env.QUO_INBOX_ID).processReturning(job)}catch{}
-    }
+    this.processingReturning=true;
+    try{
+      const jobs=await this.queue.takeDue();
+      if(!smsEnabled(this.env))return;
+      // No retries of dequeued work; the canonical inbox owns all send claims.
+      for(const job of jobs){
+        try{await this.env.SONA_AVAILABILITY.getByName(this.env.QUO_INBOX_ID).processReturning(job)}catch{}
+      }
+    }finally{this.processingReturning=false}
   }
-  enqueueReturning(job){if(!this.#queueInstance())return 'excluded';return this.queue.enqueue(job)}
+  async returningQueueStatus(){
+    if(!this.#queueInstance())throw Error('Wrong queue object');
+    const state=await this.queue.inspect();
+    return {...state,processing:this.processingReturning,armed:returningArmed(this.env)};
+  }
+  async drainReturningQueue(){
+    if(!this.#queueInstance()||returningArmed(this.env)||this.processingReturning)return {ok:false,reason:'armed-or-processing'};
+    const state=await this.queue.drain();
+    return {ok:state.pending===0&&!state.alarmScheduled&&!this.processingReturning,...state,processing:this.processingReturning,armed:returningArmed(this.env)};
+  }
+  enqueueReturning(job){if(!this.#queueInstance()||!returningArmed(this.env))return 'excluded';return this.queue.enqueue(job)}
   async processReturning(job){
     const e=this.env;
     if(this.#queueInstance()||!smsEnabled(e)||!e.SONA_RESERVATION_LOOKUP)return 'disabled';
@@ -109,6 +124,12 @@ export class PrivateSonaAvailability extends WorkerEntrypoint {
     if(result.status!=='verified')return result;
     return {...result,returningSchema:await probeReturningSms(config),returningEnabled:this.env.BRC_SMS_RETURNING_FALLBACK_ENABLED==='true'};
   }
+  #queueStub(){
+    if(this.env.BRC_SONA_RPC_ENABLED!=='true'||this.env.BRC_SONA_PREFLIGHT_ENABLED!=='true'||!this.env.SONA_AVAILABILITY||!/^PN[A-Za-z0-9_-]+$/.test(this.env.QUO_INBOX_ID??''))throw Error('Queue controls unavailable');
+    return this.env.SONA_AVAILABILITY.getByName('returning-queue:'+this.env.QUO_INBOX_ID)
+  }
+  returningQueueStatus(){return this.#queueStub().returningQueueStatus()}
+  drainReturningQueue(){if(returningArmed(this.env))return {ok:false,reason:'armed-or-processing'};return this.#queueStub().drainReturningQueue()}
   recordStatus(event){return this.#stub().recordStatus(event)}
   listReservations(){if(this.env.BRC_SONA_RESERVATION_OVERRIDE_ENABLED!=='true'||this.env.BRC_SONA_RPC_ENABLED!=='true'||!this.env.SONA_RESERVATION_LOOKUP)throw Error('Reservation lookup disabled');return this.env.SONA_RESERVATION_LOOKUP.listWindows()}
   approveReservation(id){if(this.env.BRC_SONA_RESERVATION_OVERRIDE_ENABLED!=='true')throw Error('Reservation override disabled');return this.#stub().approveReservation(id)}

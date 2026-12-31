@@ -1,0 +1,17 @@
+--- dispatch-automation.js (gateway v94)
++++ dispatch-automation.js
+@@
+ import { WorkflowEntrypoint } from 'cloudflare:workers';
++import {runReturningQueueControl} from './returning-queue-control.mjs';
+@@
+ export class DispatchAutomation extends WorkflowEntrypoint {
+   async run(event, step) {
+@@
+         : event.payload;
++
++    // Private Workflow-only control. No public dispatch HTTP operation.
++    if (['returningQueueStatus','returningQueueDrain'].includes(p?.operation)) {
++      return step.do('returning SMS queue control', {retries:{limit:0,delay:'1 second'},timeout:'60 seconds'}, () => runReturningQueueControl(p,this.env));
++    }
+ 
+     // BRING_BIG_RED_ONLINE_V1

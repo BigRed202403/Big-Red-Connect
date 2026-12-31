@@ -26,11 +26,14 @@ for(const mode of ['disabled','enabled','acceptance-valid','acceptance-wrong','a
  }},
  {name:'reservations',modules:true,compatibilityDate:'2025-11-29',script:`import {WorkerEntrypoint} from 'cloudflare:workers';export class Lookup extends WorkerEntrypoint {protectedSmsReservation(){return false}}export default {fetch(){return new Response('private',{status:404})}}`}
  ]});t.after(()=>mf.dispose());
- const stub=(await mf.getDurableObjectNamespace('SONA_AVAILABILITY','sms')).getByName(inbox);
+ const namespace=await mf.getDurableObjectNamespace('SONA_AVAILABILITY','sms');
+ const stub=namespace.getByName(inbox),queue=namespace.getByName('returning-queue:'+inbox);
  const duty=mode==='acceptance-offline'?'offline':'online';const status=await stub.recordStatus({status:duty,mode:duty==='online'?'driving':null,eventAt:now});assert.equal(status.effectiveStatus,duty);assert.ok(['updated','unchanged'].includes(status.lastSync));
  const results=await Promise.all([stub.handleOrdinarySms(event),stub.handleOrdinarySms(event)]);
  if(shouldQueue){
   assert.deepEqual(results.sort(),['duplicate','queued']);assert.equal(sends,0);
+  assert.deepEqual(await queue.returningQueueStatus(),{pending:1,alarmScheduled:true,processing:false,armed:true});
+  assert.deepEqual(await queue.drainReturningQueue(),{ok:false,reason:'armed-or-processing'});
   if(mode==='human-replied')outboundDuringGrace=true;
   if(mode==='availability-changed')await stub.recordStatus({status:'offline',eventAt:Date.now()});
   const started=Date.now();
@@ -38,7 +41,18 @@ for(const mode of ['disabled','enabled','acceptance-valid','acceptance-wrong','a
   while(Date.now()-started<40000&&(shouldSend?sends===0:Date.now()-started<33000))await new Promise(r=>setTimeout(r,250));
   assert.equal(sends,shouldSend?1:0);assert.ok(reads>=4);
   if(shouldSend)assert.ok(Date.now()-started>=29000);
+  let state=await queue.returningQueueStatus();
+  for(let i=0;i<20&&state.processing;i++){await new Promise(r=>setTimeout(r,100));state=await queue.returningQueueStatus()}
+  assert.deepEqual(state,{pending:0,alarmScheduled:false,processing:false,armed:true});
  }
  else{const expected=mode==='acceptance-wrong'?'excluded':mode==='acceptance-offline'?'not-on-duty':'disabled';assert.deepEqual(results,[expected,expected]);assert.equal(sends,0);assert.equal(reads,0)}
+ if(mode==='disabled'){
+  const job={id:'ACdrainfixture',eventAt:Date.now(),businessPhone:business,riderId:null,epoch:'on-123',digest:'a'.repeat(64),recipient:'b'.repeat(64)};
+  assert.equal(await queue.enqueueReturning(job),'excluded');
+  assert.deepEqual(await queue.returningQueueStatus(),{pending:0,alarmScheduled:false,processing:false,armed:false});
+  assert.deepEqual(await queue.drainReturningQueue(),{ok:true,removed:0,pending:0,alarmScheduled:false,processing:false,armed:false});
+  assert.deepEqual(await queue.returningQueueStatus(),{pending:0,alarmScheduled:false,processing:false,armed:false});
+  assert.equal(sends,0);
+ }
  assert.equal((await (await mf.getWorker('sms')).fetch('https://isolated.test/sms-returning')).status,405);
 });
