@@ -25,7 +25,18 @@ export function createQuoSmsAdapter({apiKey,inboxId,businessPhone,fetcher=fetch,
     return {message:m,at};
    }catch{return null}
  }
+ async function readInbound(id){
+  if(!identifier(id,'AC'))return null;
+  try{
+   const r=await request('https://api.quo.com/messages/'+encodeURIComponent(id),{headers});
+   if(r.status!==200)return null;
+   const m=(await r.json())?.data,at=Date.parse(m?.createdAt);
+   if(m?.id!==id||m.phoneNumberId!==inboxId||m.direction!=='incoming'||m.status!=='received'||!phone(m.from)||m.from===businessPhone||m.to?.length!==1||m.to[0]!==businessPhone||typeof m.text!=='string'||!Number.isSafeInteger(at)||!identifier(m.conversationId,'CN')||!Array.isArray(m.media)||m.media.length!==0)return null;
+   return {id,phone:m.from,text:m.text,eventAt:at,conversationId:m.conversationId};
+  }catch{return null}
+ }
  return {
+  readInbound,
   async getRecentOutbound(to,eventAt){
    if(!Number.isSafeInteger(eventAt))return null;
    const result=await latestOutbound(to);
@@ -37,10 +48,8 @@ export function createQuoSmsAdapter({apiKey,inboxId,businessPhone,fetcher=fetch,
    // A saved contact or a different/recreated thread is not enough.
    if(!phone(event?.phone)||event.phone===businessPhone||!identifier(event.id,'AC')||!Number.isSafeInteger(event.eventAt))return null;
    try{
-    const r=await request('https://api.quo.com/messages/'+encodeURIComponent(event.id),{headers});
-    if(r.status!==200)return null;
-    const m=(await r.json())?.data;
-    if(m?.id!==event.id||m.phoneNumberId!==inboxId||m.direction!=='incoming'||m.status!=='received'||m.from!==event.phone||m.to?.length!==1||m.to[0]!==businessPhone||m.text!==event.text||Date.parse(m.createdAt)!==event.eventAt||!identifier(m.conversationId,'CN')||!Array.isArray(m.media)||m.media.length!==0)return null;
+    const m=await readInbound(event.id);
+    if(!m||m.phone!==event.phone||m.text!==event.text||m.eventAt!==event.eventAt)return null;
     const previous=await latestOutbound(event.phone);
     if(!previous||previous.empty)return false;
     const p=previous.message;

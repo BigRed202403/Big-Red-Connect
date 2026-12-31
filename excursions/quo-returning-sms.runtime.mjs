@@ -5,22 +5,22 @@ import {Miniflare} from 'miniflare';
 import {FALLBACK_TEXT} from '../workers/quo-sms/sms-fallback.mjs';
 import {RETURNING_TEXT} from '../workers/quo-sms/sms-returning-fallback.mjs';
 const inbox='PNsynthetic',business='+12025550123',phone='+12025550124';
-for(const mode of ['disabled','enabled','acceptance-valid','acceptance-wrong','acceptance-offline'])test('isolated real Quo Worker + SQLite claims; returning gate '+mode,async t=>{
- const enabled=mode==='enabled',acceptance=mode.startsWith('acceptance-'),shouldSend=enabled||mode==='acceptance-valid';
+for(const mode of ['disabled','enabled','acceptance-valid','acceptance-wrong','acceptance-offline','human-replied','availability-changed'])test('isolated real Quo Worker + SQLite claims; returning gate '+mode,async t=>{
+ const enabled=['enabled','human-replied','availability-changed'].includes(mode),acceptance=mode.startsWith('acceptance-'),shouldSend=mode==='enabled'||mode==='acceptance-valid',shouldQueue=enabled||mode==='acceptance-valid';
  const now=Date.now(),event={inboxId:inbox,businessPhone:business,phone,riderId:null,id:'ACsynthetic',text:'I need a ride tonight',eventAt:now-1000};
  if(acceptance)event.text='I need a ride tonight BRC TEST '+'ab'.repeat(16);
  const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode((mode==='acceptance-wrong'?'+12025550125':phone)+'\n'+event.text))),b=>b.toString(16).padStart(2,'0')).join('');
  const config=acceptance?JSON.stringify({digest,startsAt:now-60000,expiresAt:now+60000}):'';
  const inbound={id:event.id,phoneNumberId:inbox,direction:'incoming',status:'received',from:phone,to:[business],text:event.text,createdAt:new Date(event.eventAt).toISOString(),conversationId:'CNsynthetic',media:[]};
  const old={text:acceptance?FALLBACK_TEXT:'Previous owner reply',id:'ACold',phoneNumberId:inbox,direction:'outgoing',status:'delivered',from:business,to:[phone],createdAt:new Date(now-4*3600000).toISOString(),conversationId:'CNsynthetic',userId:'USowner'};
- let hours={enabled:true,timezone:'America/Chicago',schedule:Object.fromEntries(['sunday','monday','tuesday','wednesday','thursday','friday','saturday'].map(d=>[d,null]))},sends=0,reads=0;
+ let outboundDuringGrace=false;let hours={enabled:true,timezone:'America/Chicago',schedule:Object.fromEntries(['sunday','monday','tuesday','wednesday','thursday','friday','saturday'].map(d=>[d,null]))},sends=0,reads=0;
  const mf=new Miniflare({workers:[
  {name:'sms',modules:true,scriptPath:fileURLToPath(new URL('../workers/quo-sms/worker.js',import.meta.url)),compatibilityDate:'2025-11-29',bindings:{BRC_SMS_RETURNING_FALLBACK_ENABLED:String(enabled),BRC_SMS_RETURNING_TEST_CONFIG:config,BRC_SMS_FALLBACK_ENABLED:'true',BRC_SMS_SOLE_RESPONDER_VERIFIED:'true',BRC_SONA_RPC_ENABLED:'true',BRC_SONA_LIVE_ENABLED:'true',BRC_SONA_EXPIRY_READY:'true',BRC_SONA_PREFLIGHT_ENABLED:'true',QUO_INBOX_ID:inbox,QUO_API_KEY:'fake-api-key',BIGRED_ADMIN_SECRET:'fake-secret'},durableObjects:{SONA_AVAILABILITY:{className:'SonaAvailabilityState',useSQLite:true}},serviceBindings:{SONA_RESERVATION_LOOKUP:{name:'reservations',entrypoint:'Lookup'}},outboundService:async req=>{
   const u=new URL(req.url);assert.equal(u.origin,'https://api.quo.com');assert.equal(req.headers.get('Authorization'),'fake-api-key');
   if(u.pathname==='/phone-numbers/'+inbox){if(req.method==='PATCH')hours=(await req.json()).businessHours;return Response.json({data:{id:inbox,businessHours:hours}})}
   if(req.method==='POST'){assert.equal(u.pathname,'/messages');assert.deepEqual(await req.json(),{content:RETURNING_TEXT,from:inbox,to:[phone]});sends++;return new Response(null,{status:202})}
   reads++;if(u.pathname==='/messages/'+event.id)return Response.json({data:inbound});
-  if(u.pathname==='/messages')return Response.json({data:[old],nextCursor:null});
+  if(u.pathname==='/messages')return Response.json({data:[outboundDuringGrace?{...old,createdAt:new Date().toISOString(),text:'Human reply during grace'}:old],nextCursor:null});
   if(u.pathname==='/users/USowner')return Response.json({data:{id:'USowner',role:'owner',email:'owner@example.com'}});
   return new Response(null,{status:404})
  }},
@@ -29,7 +29,16 @@ for(const mode of ['disabled','enabled','acceptance-valid','acceptance-wrong','a
  const stub=(await mf.getDurableObjectNamespace('SONA_AVAILABILITY','sms')).getByName(inbox);
  const duty=mode==='acceptance-offline'?'offline':'online';const status=await stub.recordStatus({status:duty,mode:duty==='online'?'driving':null,eventAt:now});assert.equal(status.effectiveStatus,duty);assert.ok(['updated','unchanged'].includes(status.lastSync));
  const results=await Promise.all([stub.handleOrdinarySms(event),stub.handleOrdinarySms(event)]);
- if(shouldSend){assert.deepEqual(results.sort(),['duplicate','sent']);assert.equal(sends,1);assert.ok(reads>=4)}
+ if(shouldQueue){
+  assert.deepEqual(results.sort(),['duplicate','queued']);assert.equal(sends,0);
+  if(mode==='human-replied')outboundDuringGrace=true;
+  if(mode==='availability-changed')await stub.recordStatus({status:'offline',eventAt:Date.now()});
+  const started=Date.now();
+  // Real scheduled alarm, not an artificial immediate send.
+  while(Date.now()-started<40000&&(shouldSend?sends===0:Date.now()-started<33000))await new Promise(r=>setTimeout(r,250));
+  assert.equal(sends,shouldSend?1:0);assert.ok(reads>=4);
+  if(shouldSend)assert.ok(Date.now()-started>=29000);
+ }
  else{const expected=mode==='acceptance-wrong'?'excluded':mode==='acceptance-offline'?'not-on-duty':'disabled';assert.deepEqual(results,[expected,expected]);assert.equal(sends,0);assert.equal(reads,0)}
  assert.equal((await (await mf.getWorker('sms')).fetch('https://isolated.test/sms-returning')).status,405);
 });

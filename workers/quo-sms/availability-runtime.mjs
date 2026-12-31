@@ -3,10 +3,11 @@ import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
 import {AvailabilityCoordinator} from './availability-coordinator.mjs';
 import {syncAvailability} from './sona-availability.mjs';
 import {handleOffDutySms} from './sms-fallback.mjs';
-import {handleReturningSms,isReturningAcceptanceText,matchesReturningAcceptance} from './sms-returning-fallback.mjs';
+import {handleReturningSms,explicitReturningRide,isReturningAcceptanceText,matchesReturningAcceptance} from './sms-returning-fallback.mjs';
 import {probeReturningSms} from './sms-returning-preflight.mjs';
 import {createQuoSmsAdapter} from './sms-quo-adapter.mjs';
 import {smsRecipientDigest} from './sms-durable-claims.mjs';
+import {ReturningQueue,RETURNING_QUEUE_KEY} from './sms-returning-queue.mjs';
 const smsEnabled=e=>e.BRC_SMS_FALLBACK_ENABLED==='true'&&e.BRC_SMS_SOLE_RESPONDER_VERIFIED==='true'&&e.BRC_SONA_RPC_ENABLED==='true';
 
 // The deployed Workers runtime rejected the original fetch options. Use a portable
@@ -21,6 +22,7 @@ async function quoFetch(url,options){
 export class SonaAvailabilityState extends DurableObject {
   constructor(ctx,env){
     super(ctx,env);
+    this.queue=new ReturningQueue(ctx.storage);
     this.coordinator=new AvailabilityCoordinator({storage:ctx.storage,morningEnabled:env.BRC_SONA_MORNING_ENABLED==='true',verifyReservation:id=>{if(env.BRC_SONA_RESERVATION_OVERRIDE_ENABLED!=='true'||!env.SONA_RESERVATION_LOOKUP)throw Error('Reservation lookup unavailable');return env.SONA_RESERVATION_LOOKUP.readWindow(id)},sync:plan=>syncAvailability({
       plan,inboxId:env.QUO_INBOX_ID,apiKey:env.QUO_API_KEY,fetcher:quoFetch,
       enabled:env.BRC_SONA_LIVE_ENABLED==='true',expiryCleanupReady:env.BRC_SONA_EXPIRY_READY==='true'
@@ -29,7 +31,48 @@ export class SonaAvailabilityState extends DurableObject {
   recordStatus(event){return this.coordinator.recordStatus(event)}
   morningTransition(){return this.coordinator.morningTransition()}
   approveReservation(id){return this.coordinator.approveReservation(id)}
-  alarm(){return this.coordinator.alarm()}
+  async alarm(){
+    if(await this.ctx.storage.get(RETURNING_QUEUE_KEY)===undefined)return this.coordinator.alarm();
+    const jobs=await this.queue.takeDue();
+    if(!smsEnabled(this.env))return;
+    // No retries of dequeued work; the canonical inbox owns all send claims.
+    for(const job of jobs){
+      try{await this.env.SONA_AVAILABILITY.getByName(this.env.QUO_INBOX_ID).processReturning(job)}catch{}
+    }
+  }
+  enqueueReturning(job){return this.queue.enqueue(job)}
+  async processReturning(job){
+    const e=this.env;
+    if(!smsEnabled(e)||!e.SONA_RESERVATION_LOOKUP)return 'disabled';
+    if(!Number.isSafeInteger(job?.dueAt)||Date.now()<job.dueAt||Date.now()-job.eventAt>300000)return 'excluded';
+    try{
+      const adapter=createQuoSmsAdapter({apiKey:e.QUO_API_KEY,inboxId:e.QUO_INBOX_ID,businessPhone:job.businessPhone});
+      const inbound=await adapter.readInbound(job.id);
+      if(!inbound||inbound.eventAt!==job.eventAt||await smsRecipientDigest(e.BIGRED_ADMIN_SECRET,inbound.phone)!==job.recipient||await smsRecipientDigest(e.BIGRED_ADMIN_SECRET,JSON.stringify([inbound.phone,inbound.text]))!==job.digest)return 'unverified-thread';
+      const event={...inbound,riderId:job.riderId};
+      const test=isReturningAcceptanceText(event.text);
+      if(test?!await matchesReturningAcceptance(event,e.BRC_SMS_RETURNING_TEST_CONFIG):e.BRC_SMS_RETURNING_FALLBACK_ENABLED!=='true')return 'disabled';
+      return handleReturningSms({event,enabled:true,getDuty:async()=>{
+        const duty=await this.coordinator.smsDuty();return duty.onDutyEpoch===job.epoch?duty:null;
+      },hasProtectedReservation:p=>e.SONA_RESERVATION_LOOKUP.protectedSmsReservation(p,job.riderId),claimOnce:i=>this.coordinator.smsClaim(i),recipientKey:p=>smsRecipientDigest(e.BIGRED_ADMIN_SECRET,p),getRecentOutbound:adapter.getRecentOutbound,returningThreadEvidence:event=>adapter.returningThreadEvidence(event,{ownerAcceptance:test}),send:async message=>{
+        if(test&&!await matchesReturningAcceptance(event,e.BRC_SMS_RETURNING_TEST_CONFIG))throw Error('Acceptance window closed');
+        return adapter.send(message);
+      }});
+    }catch{return 'unavailable'}
+  }
+  async #scheduleReturning(event,adapter,test){
+    const e=this.env;
+    if(!explicitReturningRide(event.text))return 'excluded';
+    const duty=await this.coordinator.smsDuty();
+    if(!duty.verified||duty.routing!=='on-duty'||!duty.onDutyEpoch)return 'not-on-duty';
+    if(await e.SONA_RESERVATION_LOOKUP.protectedSmsReservation(event.phone,event.riderId)!==false)return 'protected';
+    if(await adapter.returningThreadEvidence(event,{ownerAcceptance:test})!==true)return 'unverified-thread';
+    return e.SONA_AVAILABILITY.getByName('returning-queue:'+e.QUO_INBOX_ID).enqueueReturning({
+      id:event.id,eventAt:event.eventAt,businessPhone:event.businessPhone,riderId:event.riderId??null,epoch:duty.onDutyEpoch,
+      recipient:await smsRecipientDigest(e.BIGRED_ADMIN_SECRET,event.phone),
+      digest:await smsRecipientDigest(e.BIGRED_ADMIN_SECRET,JSON.stringify([event.phone,event.text]))
+    });
+  }
   inspect(){return this.coordinator.inspect()}
   publicStatus(receipt){return this.coordinator.publicStatus(receipt)}
   async handleOrdinarySms(event){
@@ -48,14 +91,11 @@ export class SonaAvailabilityState extends DurableObject {
       // acknowledgement, even after expiry or with a wrong phone/challenge.
       if(isReturningAcceptanceText(event.text)){
         if(!await matchesReturningAcceptance(event,e.BRC_SMS_RETURNING_TEST_CONFIG))return 'excluded';
-        return handleReturningSms({...shared,enabled:true,returningThreadEvidence:event=>adapter.returningThreadEvidence(event,{ownerAcceptance:true}),send:async message=>{
-          if(!await matchesReturningAcceptance(event,e.BRC_SMS_RETURNING_TEST_CONFIG))throw Error('Acceptance window closed');
-          return adapter.send(message);
-        }});
+        return this.#scheduleReturning(event,adapter,true);
       }
       const off=await handleOffDutySms({...shared,enabled:true,soleResponderVerified:true});
       if(off!=='not-off-duty')return off;
-      return handleReturningSms({...shared,enabled:e.BRC_SMS_RETURNING_FALLBACK_ENABLED==='true',returningThreadEvidence:adapter.returningThreadEvidence});
+      return e.BRC_SMS_RETURNING_FALLBACK_ENABLED==='true'?this.#scheduleReturning(event,adapter,false):'disabled';
     }catch{return 'unavailable'}
   }
 
