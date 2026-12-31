@@ -11,7 +11,7 @@ export function privateVenueAccount(env,accountId){
   return {customerId:a.customerId,terms:a.termsConfirmed===true&&a.dueUponReceipt===true&&a.deliveryMethod==='SHARE_MANUALLY'&&a.acceptedPaymentMethods&&Object.keys(a.acceptedPaymentMethods).length===Object.keys(methods).length&&Object.keys(methods).every(k=>a.acceptedPaymentMethods[k]===methods[k])?{termsConfirmed:true,deliveryMethod:'SHARE_MANUALLY',acceptedPaymentMethods:methods}:null};
  }catch{return null}
 }
-export const venueOwnerEnabled=e=>e?.EXCURSION_ENVIRONMENT==='production'&&e.EXCURSION_ADMIN_ENABLED==='true'&&e.EXCURSION_VENUE_BILLING_ENABLED==='true'&&e.BRC_VENUE_INTAKE_ENABLED==='true';
+export const venueOwnerEnabled=e=>e?.EXCURSION_ENVIRONMENT==='production'&&e.EXCURSION_ADMIN_ENABLED==='true'&&e.EXCURSION_VENUE_BILLING_ENABLED==='true';
 // A read-only acceptance mode, mutually exclusive with all activation flags.
 export const venuePreflightEnabled=e=>e?.EXCURSION_ENVIRONMENT==='production'&&e.EXCURSION_ADMIN_ENABLED==='true'&&e.EXCURSION_VENUE_PREFLIGHT_ENABLED==='true'&&[e.EXCURSION_VENUE_BILLING_ENABLED,e.BRC_VENUE_INTAKE_ENABLED,e.EXCURSION_VENUE_BILLING_LIVE_ENABLED].every(v=>v===undefined||v==='false');
 function inactiveVenueCustomer(env,accountId){
