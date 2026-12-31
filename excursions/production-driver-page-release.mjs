@@ -1,3 +1,4 @@
+import {venueManagerEnabled,venueManagerPath} from './venue-account-manager.mjs';
 import {venueOwnerEnabled} from './venue-owner-host.mjs';
 import {venueOwnerPanelScript} from './venue-owner-ui.mjs';
 import {enhanceSonaCommandCenter} from './command-center-availability.mjs';
@@ -61,6 +62,7 @@ export function createDriverPageRelease({origin,loadPage,authenticate}={}){
    if(u.pathname==='/secure-admin/command-center'){
     try{const flags=await env.PRIVATE_ROUTING.sonaUiFlags();if(flags?.enabled===true)next=enhanceSonaCommandCenter(next,{reservations:flags.reservations===true})}catch{/* Preserve existing owner page if optional Sona enhancement unavailable. */}
    }
+   if(u.pathname==='/secure-admin/command-center'&&venueManagerEnabled(env))next=next.replace(/<\/body>/i,()=>'<section style="margin:12px;padding:12px;border:1px solid #555;border-radius:8px"><a href="'+venueManagerPath+'" style="color:inherit;font-weight:600">Venue accounts</a></section></body>');
    if(u.pathname==='/secure-admin/command-center'&&venueOwnerEnabled(env))next=next.replace(/<\/body>/i,()=>venueOwnerPanelScript()+'</body>');
    const h=new Headers(res.headers);for(const k of ['Content-Length','Content-Encoding','Age','ETag','Last-Modified'])h.delete(k);h.set('Cache-Control','no-store, private');h.set('X-Content-Type-Options','nosniff');
    return new Response(next,{headers:h});

@@ -31,10 +31,10 @@ export function venueInquiryClassifier(env){
 }
 // Store only the minimum reference required for private owner review. The
 // original message and requester contact remain in Quo; no raw SMS duplication.
-export function createVenueInquiryReceiver({env,storage}={}){
+export function createVenueInquiryReceiver({env,storage,classifyManaged}={}){
  const classify=venueInquiryClassifier(env);
  return async event=>{
-  const v=classify(event);if(v.kind==='ordinary')return false;if(v.kind==='blocked')return true;
+  let v=classify(event);if(v.kind==='ordinary'&&env?.BRC_VENUE_INTAKE_ENABLED==='true'&&typeof classifyManaged==='function'&&!/^RED(?:$|[ :])/.test(normalizeKeyword(event?.text)))v=await classifyManaged(event);if(v.kind==='ordinary')return false;if(v.kind==='blocked')return true;
   if(!storage?.sql||typeof storage.transactionSync!=='function')throw Error('Private inquiry journal unavailable');
   storage.transactionSync(()=>{
    storage.sql.exec('CREATE TABLE IF NOT EXISTS venue_inquiry_refs (provider_message_id TEXT PRIMARY KEY, venue_id TEXT NOT NULL, event_at INTEGER NOT NULL, state TEXT NOT NULL CHECK(state IN (\'PENDING_REVIEW\',\'REVIEWED\')))');

@@ -70,3 +70,9 @@ test('browser preflight is authenticated, read-only, no-store and hides customer
  assert.match(html,/Verify Square permissions/);assert.doesNotMatch(html,/action:'(?:sync|publish|reconcile)'/);
  const json=await host(actor)(new Request(origin+venueOwnerPath),env);assert.deepEqual(await json.json(),{status:'preflight_only'});
 });
+
+test('Square venue transport rejects redirects without forwarding credentials',async()=>{
+ const {createSquareVenueInvoices}=await import('./square-venue-invoices.mjs');let calls=0;
+ const provider=createSquareVenueInvoices({environment:'production',accessToken:'fixture-only',locationId:'fixture-location',apiVersion:'2026-01-22',fetcher:async(url,opt)=>{calls++;assert.equal(opt.redirect,'manual');return new Response(null,{status:302,headers:{Location:'https://example.invalid/'}})}});
+ await assert.rejects(provider.verifyPermissions('fixture-customer'));assert.equal(calls,1);
+});

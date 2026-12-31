@@ -1,3 +1,4 @@
+import {DRIVER_LOCK_KEY} from './bookings-adapter.mjs';
 import {createVenueInquiryReceiver} from './venue-intake.mjs';
 // Production-only composition. Mount in one dedicated private SQLite DO, with
 // an authoritative canonical-profile reader (never a public phone index).
@@ -66,7 +67,7 @@ export async function createProductionRiderAuth({ctx,env,phoneKeySecret,loadExis
  const profileHost=profileStore?createProductionProfileHost({origin,sessions:guarded,profileStore,isReady:e=>productionRiderAuthReady(e)&&e.EXCURSION_TRANSACTIONAL_PROFILE_READY==='true'}):null;
  const standardBookingHost=standardBookingAdapter?createSecureStandardBookingHost({origin,sessions:guarded,adapter:standardBookingAdapter,isReady:e=>productionRiderAuthReady(e)&&e.EXCURSION_TRANSACTIONAL_PROFILE_READY==='true'&&e.EXCURSION_STANDARD_BOOKINGS_READY==='true'&&e.EXCURSION_SHARED_DISPATCH_READY==='true'&&e.EXCURSION_LEGACY_BOOKINGS_FENCED==='true'&&e.EXCURSION_STANDARD_DRIVER_READY==='true'&&e.EXCURSION_STANDARD_MANUAL_READY==='true'&&e.EXCURSION_STANDARD_FALLBACK_READY==='true'&&e.EXCURSION_STANDARD_SETTLEMENT_ENABLED==='true'&&e.EXCURSION_STANDARD_SETTLEMENT_READY==='true'&&e.EXCURSION_STANDARD_HOSTED_PAYMENT_ENABLED==='true'&&e.EXCURSION_LIVE_PAYMENT_ENABLED==='true'&&e.EXCURSION_LIVE_PAYMENTS_READY==='true'}):null;
  const webhook=await createQuoInboundWebhook({...options,enabled:true,secret:env.QUO_WEBHOOK_SECRET,orgId:env.QUO_ORG_ID,inboxId:env.QUO_INBOX_ID,businessPhone:env.QUO_BUSINESS_PHONE,acceptVerifiedMessage:verifier.acceptVerifiedMessage,
-  acceptVenueInquiry:createVenueInquiryReceiver({env,storage:ctx.storage}),
+  acceptVenueInquiry:createVenueInquiryReceiver({env,storage:ctx.storage,classifyManaged:env.RESERVATION_LOCK?.getByName?event=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).classifyManagedVenue(event):undefined}),
   acceptOrdinaryRideMessage:async event=>{
    if(!env.PRIVATE_ROUTING||await env.PRIVATE_ROUTING.smsFallbackEnabled()!==true)return;
    const profile=await identities.resolveExistingRider(event.phone);

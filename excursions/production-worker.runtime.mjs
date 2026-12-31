@@ -1,11 +1,11 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import {fileURLToPath} from 'node:url';import {Miniflare} from 'miniflare';
 import {CONFIG_GROUPS} from './production-config.mjs';
 const meta=JSON.parse(await readFile(new URL('./production-worker-upload.json',import.meta.url),'utf8')),origin='https://isolated-production.example';
-function fixture(t,patch={},grouped=false){
+function fixture(t,patch={},grouped=false,extra={}){
  const bindings={...Object.fromEntries(meta.bindings.filter(b=>b.type==='plain_text').map(b=>[b.name,b.text])),EXCURSION_RIDER_ORIGIN:origin,EXCURSION_IDENTITY_ADMIN_ORIGIN:origin,...patch};
  if(grouped){for(const [name,keys] of Object.entries(CONFIG_GROUPS)){const values=Object.fromEntries(keys.map(key=>[key,bindings[key]??'false']));for(const key of keys)delete bindings[key];bindings[name]=JSON.stringify(values)}if(grouped==='invalid')delete bindings.BRC_DIAGNOSTIC_CONFIG;}
  const durableObjects=Object.fromEntries(meta.bindings.filter(b=>b.type==='durable_object_namespace').map(b=>[b.name,{className:b.class_name,useSQLite:true}]));
- const mf=new Miniflare({modules:true,scriptPath:fileURLToPath(new URL('./'+meta.main_module,import.meta.url)),compatibilityDate:meta.compatibility_date,bindings,durableObjects});t.after(()=>mf.dispose());return mf;
+ const mf=new Miniflare({modules:true,scriptPath:fileURLToPath(new URL('./'+meta.main_module,import.meta.url)),compatibilityDate:meta.compatibility_date,bindings,durableObjects,...extra});t.after(()=>mf.dispose());return mf;
 }
 for(const grouped of [false,true])test('production runtime template defaults deny, binds only new private SQLite classes, and has zero route budget (grouped='+grouped+')',async t=>{
  const mf=fixture(t,{},grouped);
@@ -108,4 +108,45 @@ test('signed Square preflight uses actual Worker, no activation or provider call
  assert.equal((await send(signature)).status,204);
  assert.equal((await send(signature)).status,204);
  assert.equal((await mf.dispatchFetch(url)).status,404);
+});
+
+test('actual coordinator SQLite venue manager persists inactive encrypted draft, rejects stale and forged owner',async t=>{
+ const email='owner@example.test',mf=fixture(t,{EXCURSION_ENVIRONMENT:'production',EXCURSION_ADMIN_ENABLED:'true',EXCURSION_OWNER_EMAIL:email,EXCURSION_VENUE_PREFLIGHT_ENABLED:'true',EXCURSION_PHONE_KEY_HEX:'7'.repeat(64),EXCURSION_STANDARD_BOOKINGS_READY:'true',EXCURSION_SHARED_DISPATCH_READY:'true',EXCURSION_LEGACY_BOOKINGS_FENCED:'true',EXCURSION_VENUE_ACCOUNTS:JSON.stringify({existing:{active:false,termsConfirmed:false,customerId:'fixture-existing'}})});
+ const lock=(await mf.getDurableObjectNamespace('RESERVATION_LOCK')).getByName('BIG_RED'),actor={role:'owner',id:email},route=origin+'/secure-admin/standard-bookings/venue-accounts';
+ assert.equal((await mf.dispatchFetch(route,{headers:{'Cf-Access-Authenticated-User-Email':email}})).status,401);
+ const initial=await lock.venueAccountManager(actor,{action:'list'});assert.equal(initial.status,'ok');assert.equal(initial.accounts[0].revision,0);
+ const cmd={action:'save',accountId:'test-venue',expectedRevision:0,account:{id:'test-venue',name:'Test venue',keyword:'SYNTHETIC VENUE',representatives:[{name:'Test representative',phone:'+15555550123'}],customerId:'fixture-customer',billingEmail:'test@example.test',fareApprovalThresholdCents:null,requestersConfirmed:true,termsConfirmed:true}};
+ assert.equal((await lock.venueAccountManager({role:'owner',id:'forged@example.test'},cmd)).status,'unavailable');
+ const saved=await lock.venueAccountManager(actor,cmd);assert.equal(saved.status,'ok');assert.equal(saved.account.status,'draft');
+ assert.equal((await lock.venueAccountManager(actor,cmd)).status,'conflict');
+ assert.equal((await lock.venueAccountManager(actor,{action:'activate',accountId:'test-venue',expectedRevision:1,explicitActivation:true})).status,'activation_pending');
+ const stored=await lock.venueAccountManager(actor,{action:'list'});assert.equal(stored.accounts.find(a=>a.id==='test-venue').revision,1);
+ assert.equal((await lock.classifyManagedVenue({text:'SYNTHETIC VENUE',phone:'+15555550123',id:'ACfixture',eventAt:Date.now()})).kind,'ordinary');
+});
+
+test('actual coordinator independently activates and suspends two synthetic venues using strictly mocked Square reads',async t=>{
+ const providerCalls=[];
+ const outboundService=async req=>{
+  const u=new URL(req.url);providerCalls.push([req.method,u.pathname]);
+  if(u.origin!=='https://connect.squareup.com')return new Response('Unexpected endpoint',{status:403});
+  if(req.method==='GET'&&u.pathname==='/v2/locations/fixture-location')return Response.json({location:{id:'fixture-location',currency:'USD',status:'ACTIVE',merchant_id:'fixture-merchant'}});
+  if(req.method==='GET'&&/^\/v2\/customers\/customer-[ab]$/.test(u.pathname))return Response.json({customer:{id:u.pathname.split('/').at(-1)}});
+  if(req.method==='POST'&&u.pathname==='/v2/orders/search'||req.method==='GET'&&['/v2/invoices','/v2/payments','/v2/disputes'].includes(u.pathname))return Response.json({});
+  if(req.method==='POST'&&u.pathname==='/oauth2/token/status')return Response.json({merchant_id:'fixture-merchant',scopes:['MERCHANT_PROFILE_READ','CUSTOMERS_READ','ORDERS_READ','ORDERS_WRITE','INVOICES_READ','INVOICES_WRITE','PAYMENTS_READ','DISPUTES_READ']});
+  return new Response('Unexpected mutation',{status:403});
+ };
+ const email='owner@example.test',actor={role:'owner',id:email};
+ const mf=fixture(t,{EXCURSION_ENVIRONMENT:'production',EXCURSION_ADMIN_ENABLED:'true',EXCURSION_OWNER_EMAIL:email,EXCURSION_PHONE_KEY_HEX:'7'.repeat(64),EXCURSION_STANDARD_BOOKINGS_READY:'true',EXCURSION_SHARED_DISPATCH_READY:'true',EXCURSION_LEGACY_BOOKINGS_FENCED:'true',EXCURSION_VENUE_BILLING_ENABLED:'true',BRC_VENUE_INTAKE_ENABLED:'true',EXCURSION_VENUE_BILLING_LIVE_ENABLED:'true',EXCURSION_VENUE_WEBHOOK_SIGNATURE_KEY:'fixture-webhook-key',SQUARE_LIVE_ACCESS_TOKEN:'fixture-only',SQUARE_LIVE_LOCATION_ID:'fixture-location',SQUARE_LIVE_API_VERSION:'2026-01-22'},false,{outboundService});
+ const lock=(await mf.getDurableObjectNamespace('RESERVATION_LOCK')).getByName('BIG_RED');
+ const cmd=(action,accountId,expectedRevision,extra={})=>lock.venueAccountManager(actor,{action,accountId,expectedRevision,...extra});
+ for(const id of ['a','b']){
+  const record={id,name:'Venue '+id,keyword:'TEST VENUE '+id.toUpperCase(),representatives:[{name:'Fixture representative',phone:'+15555550123'}],customerId:'customer-'+id,billingEmail:'test@example.test',fareApprovalThresholdCents:null,requestersConfirmed:true,termsConfirmed:true};
+  assert.equal((await cmd('save',id,0,{account:record})).account.status,'draft');
+  assert.equal((await cmd('verify',id,1)).status,'ok');assert.equal((await cmd('activate',id,2,{explicitActivation:true})).account.status,'active');
+ }
+ const e={text:'TEST VENUE A',id:'ACfixture',eventAt:Date.now(),phone:'+15555550123'};
+ assert.equal((await lock.classifyManagedVenue(e)).kind,'inquiry');assert.equal((await lock.classifyManagedVenue({...e,phone:'+15555550124'})).kind,'blocked');
+ assert.equal((await cmd('suspend','a',3)).account.status,'suspended');assert.equal((await lock.classifyManagedVenue(e)).kind,'blocked');assert.equal((await lock.classifyManagedVenue({...e,text:'TEST VENUE B'})).kind,'inquiry');
+ assert.equal((await lock.classifyManagedVenue({...e,text:'RED'})).kind,'ordinary');
+ assert.equal(providerCalls.length,28);assert.ok(providerCalls.every(([method,path])=>method==='GET'||method==='POST'&&['/v2/orders/search','/oauth2/token/status'].includes(path)));
 });

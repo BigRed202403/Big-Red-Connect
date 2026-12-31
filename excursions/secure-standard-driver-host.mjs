@@ -47,7 +47,7 @@ export function createStandardDriverBookingHost({origin,authenticate,coordinator
    if(Object.hasOwn(b,'bufferOverride')&&(b.bufferOverride!==true||b.status!=='ACCEPTED'||trustedActor.role!=='owner'))return json({error:'invalid buffer override'},400);
    if(Object.hasOwn(b,'sponsor')){
     const s=b.sponsor;
-    if(trustedActor.role!=='owner'||b.status!=='ACCEPTED'||Object.hasOwn(b,'paymentMethod')||!s||typeof s!=='object'||Object.keys(s).sort().join(',')!==(Object.hasOwn(s,'inquiryId')?'accountId,inquiryId,requesterVerified,reviewedFareCents,sponsorshipConfirmed':'accountId,requesterVerified,reviewedFareCents,sponsorshipConfirmed')||!ID(s.accountId)||s.requesterVerified!==true||s.sponsorshipConfirmed!==true||!WHOLE(s.reviewedFareCents)||s.reviewedFareCents===0)return json({error:'invalid sponsor approval'},400);
+    if(trustedActor.role!=='owner'||b.status!=='ACCEPTED'||Object.hasOwn(b,'paymentMethod')||!s||typeof s!=='object'||Object.keys(s).sort().join(',')!==['accountId','requesterVerified','reviewedFareCents','sponsorshipConfirmed',...(Object.hasOwn(s,'inquiryId')?['inquiryId']:[]),...(Object.hasOwn(s,'aboveThresholdApproved')?['aboveThresholdApproved']:[])].sort().join(',')||(Object.hasOwn(s,'aboveThresholdApproved')&&s.aboveThresholdApproved!==true)||!ID(s.accountId)||s.requesterVerified!==true||s.sponsorshipConfirmed!==true||!WHOLE(s.reviewedFareCents)||s.reviewedFareCents===0)return json({error:'invalid sponsor approval'},400);
    }
    const record=await coordinator.readDriverStandard(trustedActor,id);
    if(!record||record.booking?.id!==id)return json({error:'not found'},404);

@@ -43,7 +43,7 @@ export function createSquareVenueInvoices({environment='sandbox',accessToken,loc
  const write=()=>{if(environment==='production'&&liveEnabled!==true)return error();};
  async function call(path,method='GET',body){
   try{
-   const r=await fetcher(bases[environment]+path,{method,redirect:'error',signal:AbortSignal.timeout(12000),headers:{Authorization:'Bearer '+accessToken,'Square-Version':apiVersion,'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});
+   const r=await fetcher(bases[environment]+path,{method,redirect:'manual',signal:AbortSignal.timeout(12000),headers:{Authorization:'Bearer '+accessToken,'Square-Version':apiVersion,'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});
    if(!r.ok)throw Error();
    const v=await r.json();
    if(!v||v.errors?.length)throw Error();
@@ -69,7 +69,7 @@ export function createSquareVenueInvoices({environment='sandbox',accessToken,loc
   if(environment!=='production')return error();
   const account=await verifyAccount(customerId,{reconciliation:true});
   try{
-   const r=await fetcher('https://connect.squareup.com/oauth2/token/status',{method:'POST',redirect:'error',signal:AbortSignal.timeout(12000),headers:{Authorization:'Bearer '+accessToken,'Square-Version':apiVersion,'Content-Type':'application/json'}});
+   const r=await fetcher('https://connect.squareup.com/oauth2/token/status',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(12000),headers:{Authorization:'Bearer '+accessToken,'Square-Version':apiVersion,'Content-Type':'application/json'}});
    if(!r.ok)throw Error();const status=await r.json();
    if(!status||status.errors?.length||status.merchant_id!==account.merchantId||!Array.isArray(status.scopes)||status.scopes.some(x=>typeof x!=='string')||(status.expires_at&&!(Date.parse(status.expires_at)>Date.now())))throw Error();
    const missingScopes=venueRequiredSquareScopes.filter(scope=>!status.scopes.includes(scope));

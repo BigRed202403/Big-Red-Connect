@@ -81,3 +81,12 @@ test('owner approval through weekly draft, explicit publish, event dedup, full a
  state='review';assert.equal((await outbox.handleEvent({...event,event:{...event.event,id:'evt3'}})).status,'review');
  assert.equal(readDriverPayment(c.sql,id).status,'venue_review');assert.equal(readDriverPayment(c.sql,id).recordedOutstandingCents,2050);
 });
+
+test('private managed-account authorization reaches existing atomic payer approval without static account map',async t=>{
+ const {c,db,id,window}=fixture(t,false);
+ const command={id,status:'ACCEPTED',expectedRevision:1,commandId:'managed-approval',window,sponsor:{...sponsor,accountId:'managed'}};
+ assert.equal((await c.transitionDriverStandard(actor,command,now)).status,'conflict');
+ assert.equal((await c.transitionDriverStandard(actor,command,now,{id:'different',active:true})).status,'conflict');
+ assert.equal((await c.transitionDriverStandard(actor,command,now,{id:'managed',active:true})).status,'updated');
+ assert.equal(JSON.parse(db.prepare('SELECT approval FROM venue_payer_approvals WHERE booking_id=?').get(id).approval).accountId,'managed');
+});

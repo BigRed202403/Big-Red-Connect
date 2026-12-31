@@ -1,3 +1,5 @@
+import {createVenueAccountManager,venueManagerPath,venueManagerEnabled} from './venue-account-manager.mjs';
+import {createVenueAccountManagerHost} from './venue-account-manager-host.mjs';
 import {createVenueSquareWebhook,venueSquareWebhookPath} from './venue-square-webhook.mjs';
 import {createVenueOwnerHost,venueOwnerPath,venueOwnerEnabled,venueProviderEnabled,venuePreflightEnabled,privateVenueAccount,runVenueOwnerCommand} from './venue-owner-host.mjs';
 import {VenueInvoiceOutbox} from './venue-invoice-outbox.mjs';
@@ -129,6 +131,22 @@ export class ProductionBookingCoordinator extends DurableObject{
  async cancelOwnedStandard(owner,id){this.#check();await this.impl.scheduleNotices();return this.impl.cancelOwnedStandard(owner,id)}
  readDriverStandard(actor,id){this.#check();if(!ownerMatches(actor,this.bindings))return null;return this.impl.readDriverStandard(actor,id)}
  async listDriverStandard(actor,includePushStatus=false){this.#check();if(!ownerMatches(actor,this.bindings))return null;const rows=this.impl.listDriverStandard(actor);if(!includePushStatus)return rows;const active=rows.filter(r=>!['COMPLETED','CANCELLED','DECLINED'].includes(r.booking.status));const statuses=await this.pushStatus(active.map(r=>r.booking.rider?.riderId??null));return rows.map(r=>active.includes(r)?{...r,booking:{...r.booking,pushStatus:statuses.get(r.booking.rider?.riderId??null)??'unknown'}}:{...r,booking:{...r.booking,historyPaymentReview:this.impl.standardHistoryNeedsReview(r.booking.id)}})}
+ // One coordinator owns registry mutations and sponsored acceptance. Ordinary
+ // dispatch never waits for venue administration or provider verification.
+ #withVenueLock(fn){const prior=this.venueLock??Promise.resolve();const next=prior.catch(()=>{}).then(fn);this.venueLock=next.catch(()=>{});return next}
+ #manager(){
+  if(!this.venueManager)this.venueManager=createVenueAccountManager({storage:this.impl.storage,keySecret:parseSecret(this.bindings.EXCURSION_PHONE_KEY_HEX),env:this.bindings,verifyPermissions:customerId=>createProductionVenueInvoiceTransport(this.bindings).verifyPermissions(customerId)});
+  return this.venueManager;
+ }
+ async venueAccountManager(actor,cmd){
+  if(!standardReady(this.bindings)||!ownerMatches(actor,this.bindings)||!venueManagerEnabled(this.bindings))return {status:'unavailable'};
+  return this.#withVenueLock(async()=>{try{return await (await this.#manager()).command(actor,cmd)}catch{return {status:'review_required'}}});
+ }
+ async classifyManagedVenue(event){
+  if(!standardReady(this.bindings)||this.bindings.BRC_VENUE_INTAKE_ENABLED!=='true')return {kind:'ordinary'};
+  return (await this.#manager()).classify(event);
+ }
+ async #venueBillingEnv(){return (await this.#manager()).billingEnv()}
  #venueOutbox(){
   if(!this.venueOutbox){const provider=createProductionVenueInvoiceTransport(this.bindings);this.venueProvider=provider;this.venueOutbox=new VenueInvoiceOutbox({storage:this.impl.storage,receivables:this.impl.venueReceivables,provider});}
   return this.venueOutbox;
@@ -136,8 +154,8 @@ export class ProductionBookingCoordinator extends DurableObject{
  async venueSquareEvent(event){
   const e=this.bindings;if(!standardReady(e)||!venueProviderEnabled(e)||!e.EXCURSION_VENUE_WEBHOOK_SIGNATURE_KEY)return {status:'unavailable'};
   const actor={id:ownerEmail(e),role:'owner'};if(!actor.id)return {status:'unavailable'};
-  const outbox=this.#venueOutbox();
-  return outbox.handleEvent({actor,event,accountFor:id=>privateVenueAccount(e,id),merchantFor:async customerId=>(await this.venueProvider.verifyAccount(customerId)).merchantId});
+  const outbox=this.#venueOutbox(),billingEnv=await this.#venueBillingEnv();
+  return outbox.handleEvent({actor,event,accountFor:id=>privateVenueAccount(billingEnv,id),merchantFor:async customerId=>(await this.venueProvider.verifyAccount(customerId)).merchantId});
  }
  reviewedVenueInquiries(actor,inquiries){
   if(!ownerMatches(actor,this.bindings)||!venueOwnerEnabled(this.bindings)||!Array.isArray(inquiries)||inquiries.length>100)return [];
@@ -146,18 +164,21 @@ export class ProductionBookingCoordinator extends DurableObject{
  async runVenueCommand(actor,command){
   if(!standardReady(this.bindings)||!ownerMatches(actor,this.bindings)||(!venueOwnerEnabled(this.bindings)&&!venuePreflightEnabled(this.bindings)))return {status:'unavailable'};
   if(venuePreflightEnabled(this.bindings))return runVenueOwnerCommand({env:this.bindings,actor,command,provider:createProductionVenueInvoiceTransport(this.bindings)});
-  return runVenueOwnerCommand({env:this.bindings,actor,command,outbox:this.#venueOutbox(),provider:this.venueProvider});
+  return runVenueOwnerCommand({env:await this.#venueBillingEnv(),actor,command,outbox:this.#venueOutbox(),provider:this.venueProvider});
  }
  async transitionDriverStandard(actor,command){
   this.#check();if(!ownerMatches(actor,this.bindings))return {status:'conflict'};
-  if(command?.sponsor){
+  if(command?.sponsor)return this.#withVenueLock(async()=>{
    const e=this.bindings,s=command.sponsor;
-   if(!venueProviderEnabled(e)||!privateVenueAccount(e,s.accountId)?.terms||!/^AC[A-Za-z0-9_-]{1,126}$/.test(s.inquiryId??''))return {status:'conflict'};
+   if(!venueProviderEnabled(e)||!/^AC[A-Za-z0-9_-]{1,126}$/.test(s.inquiryId??''))return {status:'conflict'};
+   const managed=await (await this.#manager()).sponsorship(s.accountId,s.reviewedFareCents,s.aboveThresholdApproved===true);
+   if(managed===null||managed===undefined&&!privateVenueAccount(e,s.accountId)?.terms)return {status:'conflict'};
    const inquiry=await e.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).readVenueInquiry(actor,s.inquiryId);
-   if(inquiry?.venue_id!==s.accountId)return {status:'conflict'};
+   if(inquiry?.venue_id!==s.accountId||managed&&(!Number.isSafeInteger(inquiry.event_at)||inquiry.event_at<managed.activatedAt))return {status:'conflict'};
    const link=this.impl.sql.exec('SELECT booking_id FROM venue_inquiry_links WHERE inquiry_id=?',s.inquiryId).toArray()[0];
    if(link&&link.booking_id!==command.id)return {status:'conflict'};
-  }
+   await this.impl.scheduleNotices();return this.impl.transitionDriverStandard(actor,command,Date.now(),managed);
+  });
   await this.impl.scheduleNotices();return this.impl.transitionDriverStandard(actor,command)
  }
  importLegacyStandardSnapshot(actor,plan){
@@ -203,7 +224,8 @@ export class ProductionBookingCoordinator extends DurableObject{
   if(Number.isSafeInteger(last)&&now-last<300000)return;
   await storage.put('venue-billing-last-tick',now);
   try{
-   const rows=this.#venueOutbox().list(actor).filter(x=>x&&['unbilled','sync_pending','order_open','draft_pending','outstanding','partial','paid','review'].includes(x.state)&&privateVenueAccount(e,x.accountId)?.terms);
+   const billingEnv=await this.#venueBillingEnv();
+   const rows=this.#venueOutbox().list(actor).filter(x=>x&&['unbilled','sync_pending','order_open','draft_pending','outstanding','partial','paid','review'].includes(x.state)&&privateVenueAccount(billingEnv,x.accountId)?.terms);
    if(!rows.length)return;
    const index=(await storage.get('venue-billing-tick-index')??0)%rows.length,row=rows[index];
    await storage.put('venue-billing-tick-index',(index+1)%rows.length);
@@ -351,6 +373,10 @@ export default {
    if(u.pathname==='/secure-admin/migration'||(req.method==='GET'&&u.pathname==='/secure-admin/migration/'))return createProductionMigrationHost({origin,authenticate,identityReview:(actor,b)=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).precutoverIdentityReview(actor,b),runMapsSmoke:actor=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_MAPS_SMOKE_OBJECT).runMapsSmoke(actor),execute:(actor,b)=>runProductionMigration({env,actor,action:b.action,expected:b,commitBookings:(a,plan)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).importLegacyStandardSnapshot(a,plan),applyIdentityReviews:(a,profileDigest)=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).precutoverIdentityReview(a,{action:'identity_apply',profileDigest})})})(req,env);
    const loadPage=createProductionStaticPageLoader(env);
    if(['/secure-admin/command-center','/secure-admin/driver'].includes(u.pathname))return createDriverPageRelease({origin,loadPage,authenticate})(req,env);
+   if(u.pathname===venueManagerPath){
+    if(!standardReady(env))return hidden();
+    return createVenueAccountManagerHost({origin,authenticate,dispatch:(actor,cmd)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).venueAccountManager(actor,cmd)})(req,env);
+   }
    if(u.pathname===venueOwnerPath){
     if(!standardReady(env))return hidden();
     return createVenueOwnerHost({origin,authenticate,listInquiries:async actor=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).reviewedVenueInquiries(actor,await env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).listVenueInquiries(actor)),dispatch:(actor,cmd)=>env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY).runVenueCommand(actor,cmd)})(req,env);

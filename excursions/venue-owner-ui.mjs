@@ -7,7 +7,7 @@ export function mountVenueOwnerPanel(){
  const button=(label,fn)=>{const n=node('button',label);n.type='button';n.style.margin='4px';n.onclick=async()=>{n.disabled=true;try{await fn()}catch{status.textContent='Review required — no automatic retry.'}finally{n.disabled=false}};return n;};
  const request=async(url,b)=>{const r=await fetch(url,{credentials:'same-origin',cache:'no-store',...(b?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}:{})});if(!r.ok)throw Error();return r.json()};
  const refresh=async()=>{
-  const [view,data]=await Promise.all([request(path),request(dispatch)]);list.replaceChildren();
+  const [view,data,accounts]=await Promise.all([request(path),request(dispatch),request('/secure-admin/standard-bookings/venue-accounts')]);if(accounts.status!=='ok')throw Error();list.replaceChildren();
   const rides=data.bookings.filter(x=>x.booking.status==='REQUESTED');
   for(const i of view.inquiries){
    const row=node('div');row.append(node('p',i.venue_id+' · '+new Date(i.event_at).toLocaleString()+' · '+i.provider_message_id));
@@ -17,8 +17,10 @@ export function mountVenueOwnerPanel(){
    row.append(select,button('Confirm sponsored ride',async()=>{
     const r=rides.find(x=>x.booking.id===select.value);if(!r)throw Error();
     if(!confirm('I reviewed the original Quo request, authorized requester, sponsorship, trip details, passenger count, exact fare and availability, and personally confirm this ride.'))return;
-    const cents=Math.round(r.booking.pricing.estimate*100);
-    await request(dispatch+'?id='+encodeURIComponent(r.booking.id),{status:'ACCEPTED',expectedRevision:r.revision,commandId:crypto.randomUUID(),sponsor:{accountId:i.venue_id,inquiryId:i.provider_message_id,requesterVerified:true,sponsorshipConfirmed:true,reviewedFareCents:cents}});
+    const cents=Math.round(r.booking.pricing.estimate*100),account=accounts.accounts.find(a=>a.id===i.venue_id);
+    const above=Number.isSafeInteger(account?.fareApprovalThresholdCents)&&cents>account.fareApprovalThresholdCents;
+    if(above&&!confirm('This fare exceeds the venue approval limit. Confirm that an authorized venue representative separately approved this exact fare.'))return;
+    await request(dispatch+'?id='+encodeURIComponent(r.booking.id),{status:'ACCEPTED',expectedRevision:r.revision,commandId:crypto.randomUUID(),sponsor:{accountId:i.venue_id,inquiryId:i.provider_message_id,requesterVerified:true,sponsorshipConfirmed:true,reviewedFareCents:cents,...(above?{aboveThresholdApproved:true}:{})}});
     status.textContent='Confirmed. Personally communicate confirmation in Quo.';await refresh();
    }));list.append(row);
   }

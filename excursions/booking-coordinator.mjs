@@ -867,9 +867,9 @@ export class BookingCoordinator extends ReservationLock {
   if(result.status==='cancelled'&&this.env.BOOKING_PROJECTION_KV){try{await this.flushProjection()}catch{}}
   return result;
  }
- async transitionDriverStandard(actor,c,now=Date.now()){
+ async transitionDriverStandard(actor,c,now=Date.now(),trustedVenue){
   if(this.env.BOOKING_PROJECTION_KV)await this.scheduleProjection();
-  const result=this.standardRiders.transitionDriver(actor,c,now);
+  const result=this.standardRiders.transitionDriver(actor,c,now,trustedVenue);
   if(result.status==='updated'&&this.env.BOOKING_PROJECTION_KV){try{await this.flushProjection()}catch{}}
   return result;
  }
