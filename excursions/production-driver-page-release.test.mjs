@@ -57,3 +57,11 @@ test('venue panel is owner-only, default disabled, private configuration not emb
  const html=await (await host(req,on)).text();assert.match(html,/mountVenueOwnerPanel/);assert.doesNotMatch(html,/private-marker/);
  const {Script}=await import('node:vm');const js=[...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].find(x=>x[1].includes('mountVenueOwnerPanel'))[1];assert.doesNotThrow(()=>new Script(js));
 });
+
+test('manual ride shortcut is injected exactly once into protected dispatch header',async()=>{
+ const {releasePages}=await import('./production-static-page-content.mjs');
+ const host=createDriverPageRelease({origin,authenticate:async()=>({role:'owner',id:'owner'}),loadPage:async path=>new Response(releasePages[path],{headers:{'Content-Type':'text/html'}})});
+ const html=await(await host(new Request(origin+'/secure-admin/command-center'),env)).text();
+ assert.equal(html.split('<div class="dispatch-head"><button class="btn small" type="button" data-open="manual">').length,2);
+ assert.match(html,/id="manualDrawer"/);
+});
