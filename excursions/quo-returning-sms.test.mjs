@@ -34,7 +34,7 @@ test('availability and reservation changes at final check prevent send; uncertai
 });
 function provider(overrides={}){
  const inbound={id:msg.id,phoneNumberId:inboxId,direction:'incoming',status:'received',from:phone,to:[businessPhone],text:msg.text,createdAt:new Date(msg.eventAt).toISOString(),conversationId:'CNthread',media:[],...overrides.inbound};
- const old={id:'ACold',phoneNumberId:inboxId,direction:'outgoing',status:'delivered',from:businessPhone,to:[phone],createdAt:new Date(now-4*3600000).toISOString(),conversationId:'CNthread',userId:'USowner',...overrides.old};
+ const old={text:'Previous owner reply',id:'ACold',phoneNumberId:inboxId,direction:'outgoing',status:'delivered',from:businessPhone,to:[phone],createdAt:new Date(now-4*3600000).toISOString(),conversationId:'CNthread',userId:'USowner',...overrides.old};
  const user={id:'USowner',role:'owner',email:'owner@example.com',...overrides.user};const calls=[];
  const adapter=createQuoSmsAdapter({apiKey:'synthetic',inboxId,businessPhone,now:()=>now,fetcher:async(url,opts)=>{
   calls.push({url,method:opts.method??'GET',redirect:opts.redirect});const u=new URL(url);
@@ -48,6 +48,7 @@ function provider(overrides={}){
 }
 test('provider proofs establish exact existing thread, verified owner and prior message not recent; no sends in proof',async()=>{
  const p=provider();assert.equal(await p.adapter.returningThreadEvidence(msg),true);assert.equal(await p.adapter.getRecentOutbound(phone,msg.eventAt),false);
+ const automated=provider({old:{text:FALLBACK_TEXT,userId:null}});assert.equal(await automated.adapter.returningThreadEvidence(msg),false);assert.equal(await automated.adapter.returningThreadEvidence(msg,{ownerAcceptance:true}),true);
  assert.ok(p.calls.every(c=>c.method==='GET'&&c.redirect==='manual'));assert.ok(p.calls.some(c=>c.url.includes('direction=outgoing')));
  for(const opt of [{inbound:{conversationId:'CNnew'}},{old:{direction:'incoming'}},{old:{status:'failed'}},{old:{createdAt:new Date(now-1000).toISOString()}},{old:{userId:'USsona'}},{user:{role:'member'}},{inbound:{media:[{}]}},{outbox:{data:[],nextCursor:null}},{outbox:{data:[],nextCursor:'uncertain'}}]){
   const x=provider(opt);assert.notEqual(await x.adapter.returningThreadEvidence(msg),true,JSON.stringify(opt));

@@ -1,4 +1,4 @@
-import {planAvailability} from './sona-availability.mjs';
+import {planAvailability,morningWindow} from './sona-availability.mjs';
 import {applySmsEpoch,claimSms} from './sms-durable-claims.mjs';
 const KEY='sona-availability-state-v1';
 const initial=()=>({status:'offline',mode:null,shiftStartedAt:null,eventAt:0,reservationOverride:null,overrideAt:0,lastSync:'pending'});
@@ -11,12 +11,36 @@ function view(s,plan){
   const routing=plan.reason==='on-duty'||plan.reason==='reservation-override'?'on-duty':'off-duty';
   const verified=['updated','unchanged'].includes(s.lastSync);
   const lastSync=verified&&s.lastAppliedHours!==JSON.stringify(plan.businessHours)?'pending':s.lastSync;
-  return {manualStatus:s.status,operatingMode:s.mode,effectiveStatus:routing==='on-duty'?'online':plan.reason==='limited-availability'?'away':'offline',lastSync,reservationApproval:s.reservationApproval??null,reason:plan.reason,expiresAt:plan.expiresAt,shiftExpiresAt:plan.shiftExpiresAt,routing};
+  return {manualStatus:s.status,operatingMode:plan.morning?'non-driving':s.mode,effectiveStatus:routing==='on-duty'?'online':plan.reason==='limited-availability'?'away':'offline',lastSync,reservationApproval:s.reservationApproval??null,reason:plan.reason,expiresAt:plan.expiresAt,shiftExpiresAt:plan.shiftExpiresAt,routing};
 }
 // One instance per inbox. All status and alarm operations pass through the same serial queue.
 export class AvailabilityCoordinator {
   #tail=Promise.resolve();
-  constructor({storage,sync,verifyReservation,now=Date.now}){this.storage=storage;this.sync=sync;this.now=now;this.verifyReservation=verifyReservation}
+  constructor({storage,sync,verifyReservation,now=Date.now,morningEnabled=false}){this.storage=storage;this.sync=sync;this.now=now;this.verifyReservation=verifyReservation;this.morningEnabled=morningEnabled}
+  #plan(s,now){
+    // Keep the exact last manual receipt unchanged. An automatic morning
+    // projection is subordinate to any newer manual receipt, so it never
+    // performs a competing write to the eventually consistent status KV.
+    if(this.morningEnabled&&validTime(s.morningAt)&&s.eventAt<s.morningAt){
+      return {...planAvailability({...s,status:'away',mode:'non-driving',shiftStartedAt:s.morningAt,reservationOverride:null,now}),morning:true};
+    }
+    return planAvailability({...s,now});
+  }
+  morningTransition(){return this.#serial(async()=>{
+    if(!this.morningEnabled)return {status:'disabled'};
+    const now=this.now(),at=morningWindow(now);
+    if(at===null)return {status:'outside-window'};
+    const s=await this.#read();
+    if(!validTime(s.eventAt)||s.eventAt>=at)return {status:'newer-or-unknown-receipt'};
+    if(s.morningAt===at){
+      if(['updated','unchanged'].includes(s.lastSync))return {status:'duplicate'};
+      return this.#reconcile(s);
+    }
+    const plan=this.#plan(s,now);
+    if(view(s,plan).effectiveStatus!=='offline'||s.reservationApproval?.endsAt>now||s.reservationOverride?.endsAt>now)return {status:'protected'};
+    s.morningAt=at;
+    return this.#reconcile(s);
+  })}
   #serial(fn){const next=this.#tail.then(fn,fn);this.#tail=next.catch(()=>{});return next}
   async #read(){return await this.storage.get(KEY)??initial()}
   async #save(state,alarm){
@@ -46,7 +70,7 @@ export class AvailabilityCoordinator {
         }
       }
     }
-    const plan=planAvailability({...state,now});
+    const plan=this.#plan(state,now);
     applySmsEpoch(state,view(state,plan));
     const future=state.status==='online'&&state.reservationOverride?.startsAt>now?state.reservationOverride.startsAt:Infinity;
     const boundary=Math.min(plan.expiresAt??Infinity,plan.shiftExpiresAt??Infinity,future,reservationCheck);
@@ -60,7 +84,7 @@ export class AvailabilityCoordinator {
     await this.storage.put(KEY,state);
     if(Number.isFinite(boundary))await this.storage.setAlarm(Math.max(boundary,this.now()+1));
     else await this.storage.deleteAlarm();
-    return {status:result.status,...view(state,planAvailability({...state,now:this.now()}))};
+    return {status:result.status,...view(state,this.#plan(state,this.now()))};
   }
   recordStatus(event){return this.#serial(async()=>{
     const now=this.now(),{status,mode,eventAt}=event??{};
@@ -72,6 +96,14 @@ export class AvailabilityCoordinator {
       if(status!==s.status||(mode!=null&&mode!==s.mode))throw Error('conflicting status receipt');
       return this.#reconcile(s);
     }
+    // A later manual receipt wins; inherit the active non-driving shift only
+    // for an ordinary status toggle, not a new explicitly selected mode.
+    if(this.#plan(s,now).morning){
+      if(this.#plan(s,now).reason==='limited-availability'){
+        s.status='away';s.mode='non-driving';s.shiftStartedAt=s.morningAt;
+      }
+      delete s.morningAt;
+    }
     // Manual availability is independent of the shift mode. An explicit mode
     // change starts a new shift; ordinary Online/Away toggles never extend it.
     if(status==='offline'){
@@ -82,7 +114,7 @@ export class AvailabilityCoordinator {
     }else if(s.status==='offline'||s.shiftStartedAt===null||!s.mode){
       s.mode=mode??(status==='online'?'driving':'non-driving');
       s.shiftStartedAt=Math.min(eventAt,now);
-    }else if(mode!=null&&(mode!==s.mode||!planAvailability({...s,now}).shiftExpiresAt)){
+    }else if(mode!=null&&(mode!==s.mode||!this.#plan(s,now).shiftExpiresAt)){
       s.mode=mode;
       s.shiftStartedAt=Math.min(eventAt,now);
     }
@@ -117,14 +149,15 @@ export class AvailabilityCoordinator {
     const s=await this.#read();
     const eventAt=Date.parse(receipt?.lastUpdated);
     if(!['online','away','offline'].includes(receipt?.status)||!validTime(eventAt)||eventAt!==s.eventAt||receipt.status!==s.status)return {status:'offline'};
-    const effective=view(s,planAvailability({...s,now:this.now()}));
+    const plan=this.#plan(s,this.now()),effective=view(s,plan);
+    if(plan.morning&&effective.effectiveStatus==='away')return ['updated','unchanged'].includes(effective.lastSync)?{status:'away',morning:true,effectiveAt:s.morningAt}:{status:'offline'};
     if(effective.effectiveStatus==='online'&&!['updated','unchanged'].includes(effective.lastSync))return {status:'offline'};
     return {status:effective.effectiveStatus};
   }
-  inspect(){return this.#serial(async()=>{const s=await this.#read();const plan=planAvailability({...s,now:this.now()});return {status:s.status,...view(s,plan)}})}
+  inspect(){return this.#serial(async()=>{const s=await this.#read();const plan=this.#plan(s,this.now());return {status:s.status,...view(s,plan)}})}
   // Private SMS projection; no Quo update or public disclosure. Recompute at
   // cutoff even if the regular reconciliation alarm has not fired yet.
-  async #smsDuty(){const s=await this.#read(),v=view(s,planAvailability({...s,now:this.now()}));
+  async #smsDuty(){const s=await this.#read(),v=view(s,this.#plan(s,this.now()));
     const oldRoute=s.smsRoute,oldEpoch=s.smsEpoch;
     const offDutyEpoch=applySmsEpoch(s,v);
     if(s.smsRoute!==oldRoute||s.smsEpoch!==oldEpoch)await this.storage.put(KEY,s);

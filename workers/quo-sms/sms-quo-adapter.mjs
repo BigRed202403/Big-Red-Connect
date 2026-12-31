@@ -31,7 +31,7 @@ export function createQuoSmsAdapter({apiKey,inboxId,businessPhone,fetcher=fetch,
    const result=await latestOutbound(to);
    return result===null?null:result.empty?false:result.at>=Math.min(eventAt,now())-recentMs;
   },
-  async returningThreadEvidence(event){
+  async returningThreadEvidence(event,{ownerAcceptance=false}={}){
    // A previous human owner message on this exact conversation establishes
    // that native new-lead Sona is not being triggered by this incoming SMS.
    // A saved contact or a different/recreated thread is not enough.
@@ -44,7 +44,12 @@ export function createQuoSmsAdapter({apiKey,inboxId,businessPhone,fetcher=fetch,
     const previous=await latestOutbound(event.phone);
     if(!previous||previous.empty)return false;
     const p=previous.message;
-    if(previous.at>=Math.min(event.eventAt,now())-recentMs||p.conversationId!==m.conversationId||!['sent','delivered'].includes(p.status)||!identifier(p.userId,'US')||!identifier(p.id,'AC'))return false;
+    if(previous.at>=Math.min(event.eventAt,now())-recentMs||p.conversationId!==m.conversationId||!['sent','delivered'].includes(p.status)||!identifier(p.id,'AC'))return false;
+    // A known previous BRC automated reply is not evidence of a human reply.
+    // For the exact owner-controlled challenge, an old established thread is
+    // sufficient with the owner's explicit independent-responder isolation.
+    if([FALLBACK_TEXT,RETURNING_TEXT].includes(p.text))return ownerAcceptance===true;
+    if(typeof p.text!=='string'||!p.text.trim()||!identifier(p.userId,'US'))return false;
     const u=await request('https://api.quo.com/users/'+encodeURIComponent(p.userId),{headers});
     if(u.status!==200)return null;
     const user=(await u.json())?.data;

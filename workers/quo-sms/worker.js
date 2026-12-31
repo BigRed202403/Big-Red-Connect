@@ -1,4 +1,8 @@
 export default {
+  async scheduled(_event,env,ctx){
+    if(env.BRC_SONA_MORNING_ENABLED!=='true'||env.BRC_SONA_RPC_ENABLED!=='true'||!env.SONA_AVAILABILITY||!/^PN[A-Za-z0-9_-]+$/.test(env.QUO_INBOX_ID??''))return;
+    ctx.waitUntil(env.SONA_AVAILABILITY.getByName(env.QUO_INBOX_ID).morningTransition());
+  },
   async fetch(request, env) {
 
     // Only allow POST from your admin page

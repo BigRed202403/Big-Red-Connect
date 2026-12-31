@@ -21,12 +21,13 @@ async function quoFetch(url,options){
 export class SonaAvailabilityState extends DurableObject {
   constructor(ctx,env){
     super(ctx,env);
-    this.coordinator=new AvailabilityCoordinator({storage:ctx.storage,verifyReservation:id=>{if(env.BRC_SONA_RESERVATION_OVERRIDE_ENABLED!=='true'||!env.SONA_RESERVATION_LOOKUP)throw Error('Reservation lookup unavailable');return env.SONA_RESERVATION_LOOKUP.readWindow(id)},sync:plan=>syncAvailability({
+    this.coordinator=new AvailabilityCoordinator({storage:ctx.storage,morningEnabled:env.BRC_SONA_MORNING_ENABLED==='true',verifyReservation:id=>{if(env.BRC_SONA_RESERVATION_OVERRIDE_ENABLED!=='true'||!env.SONA_RESERVATION_LOOKUP)throw Error('Reservation lookup unavailable');return env.SONA_RESERVATION_LOOKUP.readWindow(id)},sync:plan=>syncAvailability({
       plan,inboxId:env.QUO_INBOX_ID,apiKey:env.QUO_API_KEY,fetcher:quoFetch,
       enabled:env.BRC_SONA_LIVE_ENABLED==='true',expiryCleanupReady:env.BRC_SONA_EXPIRY_READY==='true'
     })});
   }
   recordStatus(event){return this.coordinator.recordStatus(event)}
+  morningTransition(){return this.coordinator.morningTransition()}
   approveReservation(id){return this.coordinator.approveReservation(id)}
   alarm(){return this.coordinator.alarm()}
   inspect(){return this.coordinator.inspect()}
@@ -47,7 +48,7 @@ export class SonaAvailabilityState extends DurableObject {
       // acknowledgement, even after expiry or with a wrong phone/challenge.
       if(isReturningAcceptanceText(event.text)){
         if(!await matchesReturningAcceptance(event,e.BRC_SMS_RETURNING_TEST_CONFIG))return 'excluded';
-        return handleReturningSms({...shared,enabled:true,returningThreadEvidence:adapter.returningThreadEvidence,send:async message=>{
+        return handleReturningSms({...shared,enabled:true,returningThreadEvidence:event=>adapter.returningThreadEvidence(event,{ownerAcceptance:true}),send:async message=>{
           if(!await matchesReturningAcceptance(event,e.BRC_SMS_RETURNING_TEST_CONFIG))throw Error('Acceptance window closed');
           return adapter.send(message);
         }});
