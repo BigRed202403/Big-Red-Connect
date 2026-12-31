@@ -1,4 +1,5 @@
 import {standardQuote} from './standard-ride-pricing.mjs';
+import {centralServiceDate} from './venue-billing.mjs';
 import {manualStandardQuote} from './manual-standard-pricing.mjs';
 const budgetOwner='rider-admin-manual';
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(v);
@@ -27,11 +28,12 @@ export function createSecureStandardEditService({coordinator,resolveRoute,resolv
   if(routeChanged){
    if(!['REQUESTED','ACCEPTED'].includes(before.status)||(type==='ASAP'&&before.source!=='MANUAL')||(type==='RESERVATION'&&Date.parse(d.scheduledFor)<=now))return {status:'conflict'};
    const manual=before.source==='MANUAL',paymentMethod=before.metadata?.paymentPreference==='card'?'card':'cash',airportOverride=['auto','yes','no'].includes(before.metadata?.airportOverride)?before.metadata.airportOverride:'auto';
-   const key=await hash(['owner-edit-v1',d.pickup,d.dropoff,d.stops,d.scheduledFor,manual,airportOverride,paymentMethod,d.tracking]);
+   const scheduledMs=d.scheduledFor===null?now:Date.parse(d.scheduledFor);
+   const key=await hash(['owner-edit-v2',centralServiceDate(scheduledMs),d.pickup,d.dropoff,d.stops,d.scheduledFor,manual,airportOverride,paymentMethod,d.tracking]);
    const entry=await coordinator.beginStandardQuote(budgetOwner,key);let q=entry?.quote;
    if(entry?.state==='new'){
     const route=await resolveRoute({pickup:point(d.pickup),dropoff:point(d.dropoff),stops:d.stops.map(point),owner:budgetOwner,origin:type==='ASAP'&&d.tracking?'MANUAL_LIVE':'HQ'});
-    q=manual?manualStandardQuote({route,airportOverride}):standardQuote({scheduledMs:Date.parse(d.scheduledFor),paymentMethod,route});
+    q=manual?manualStandardQuote({route,airportOverride,scheduledMs}):standardQuote({scheduledMs:Date.parse(d.scheduledFor),paymentMethod,route});
     if(!await coordinator.completeStandardQuote(budgetOwner,key,entry.token,q))throw Error('Quote expired');
    }else if(entry?.state!=='ready')throw Error('Quote processing');
    if(input.estimateCents!==q.estimateCents)return {status:'quote_changed',estimateCents:q.estimateCents};

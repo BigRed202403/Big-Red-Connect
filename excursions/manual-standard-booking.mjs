@@ -1,6 +1,7 @@
 // Owner-assisted standard ride creation. Canonical price and location come
 // from private server adapters, and an unreviewed phone never claims a profile.
 import {normalizeRiderPhone} from './verified-phone-login.mjs';
+import {centralServiceDate} from './venue-billing.mjs';
 import {manualStandardQuote} from './manual-standard-pricing.mjs';
 const budgetOwner='rider-admin-manual';
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(v);
@@ -17,24 +18,25 @@ function validDraft(d,now,quoteOnly=false){
 const projection=q=>Object.fromEntries(['estimateCents','baseCents','mileageCents','stopFeeCents','emptyMiles','operatingFloorCents','travelFeeCents','miles','minutes','extendedTrip','origin'].map(k=>[k,q[k]]));
 export function createManualStandardBookingService({coordinator,resolveRoute,resolveReviewedRider,clock=Date.now}={}){
  if(!coordinator||typeof resolveRoute!=='function'||typeof resolveReviewedRider!=='function'||typeof clock!=='function')throw Error('Trusted manual dispatch required');
- async function quote(d){
-  const key=await hash(['manual-quote-v1',d.pickup,d.dropoff,d.stops,d.scheduledFor,d.airport,d.tracking]);
+ async function quote(d,now){
+  const scheduledMs=d.scheduledFor===null?now:Date.parse(d.scheduledFor);
+  const key=await hash(['manual-quote-v2',centralServiceDate(scheduledMs),d.pickup,d.dropoff,d.stops,d.scheduledFor,d.airport,d.tracking]);
   const entry=await coordinator.beginStandardQuote(budgetOwner,key);
   if(entry?.state==='ready')return entry.quote;
   if(entry?.state!=='new')throw Error('Quote processing; retry shortly');
   const route=await resolveRoute({pickup:point(d.pickup),dropoff:point(d.dropoff),stops:d.stops.map(point),owner:budgetOwner,origin:d.scheduledFor===null&&d.tracking?'MANUAL_LIVE':'HQ'});
-  const q=manualStandardQuote({route,airportOverride:d.airport});
+  const q=manualStandardQuote({route,airportOverride:d.airport,scheduledMs});
   if(!await coordinator.completeStandardQuote(budgetOwner,key,entry.token,q))throw Error('Quote expired');
   return q;
  }
  return async(actor,input)=>{
   const now=clock(),d=input?.draft;
   if(actor?.role!=='owner'||typeof actor.id!=='string'||!actor.id||!whole(now)||!validDraft(d,now,input?.action==='quote'))throw Error('Invalid manual request');
-  if(input.action==='quote')return {status:'quote',...projection(await quote(d))};
+  if(input.action==='quote')return {status:'quote',...projection(await quote(d,now))};
   if(input.action!=='create'||!id(input.requestId)||!whole(input.estimateCents))throw Error('Invalid manual submission');
   const bookingId='BR-manual-'+await hash([actor.id,input.requestId]),draftHash=await hash(d);
   const old=await coordinator.findManualStandard(actor,bookingId,draftHash);if(old)return old;
-  const q=await quote(d);
+  const q=await quote(d,now);
   if(q.estimateCents!==input.estimateCents)return {status:'quote_changed',...projection(q)};
   const phone=normalizeRiderPhone(d.phone),identity=await resolveReviewedRider(actor,phone);
   if(identity&&(!/^rider-[A-Za-z0-9_-]{1,122}$/.test(identity.riderId)||identity.phone!==phone))throw Error('Reviewed identity mismatch');

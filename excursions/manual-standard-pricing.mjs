@@ -1,9 +1,11 @@
 // Existing Command Center manual pricing, not rider reservation pricing.
 // The owner can select airport classification, but route facts are server-owned.
+import {standardRate} from './standard-ride-pricing.mjs';
 const valid=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0;
-export function manualStandardQuote({route,airportOverride}={}){
+export function manualStandardQuote({route,airportOverride,scheduledMs}={}){
  if(!['auto','yes','no'].includes(airportOverride)||route?.verified!==true||!['HQ','LIVE'].includes(route.origin)||!['passengerMiles','passengerMinutes','pickupDistanceMiles','positioningMiles','positioningMinutes','returnMiles','returnMinutes'].every(k=>valid(route[k]))||route.passengerMinutes<=0||!Array.isArray(route.verifiedPoints?.stops)||route.verifiedPoints.stops.length>3)throw Error('Verified manual pricing unavailable');
- const base=(airportOverride==='yes'||(airportOverride==='auto'&&route.airport===true))?20:10,miles=Math.round(route.passengerMiles),minutes=Math.max(1,Math.round(route.passengerMinutes));
+ const holiday=scheduledMs===undefined?false:standardRate({scheduledMs,airport:false,event:false}).baseType==='holiday';
+ const base=holiday?20:(airportOverride==='yes'||(airportOverride==='auto'&&route.airport===true))?20:10,miles=Math.round(route.passengerMiles),minutes=Math.max(1,Math.round(route.passengerMinutes));
  const mileage=Math.max(0,Math.min(10,miles-10))*1.25+Math.max(0,miles-20),travelFee=miles>20?0:route.pickupDistanceMiles>15?20:route.pickupDistanceMiles>10?10:0,stopFee=route.verifiedPoints.stops.length*5;
  const normal=base+mileage+travelFee,emptyMiles=route.positioningMiles+route.returnMiles,emptyMinutes=route.positioningMinutes+route.returnMinutes;
  const extendedTrip=route.passengerMiles>60||route.passengerMinutes>75||(route.passengerMiles>20&&emptyMiles>40);
