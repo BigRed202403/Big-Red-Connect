@@ -9,12 +9,13 @@ export function mountVenueOwnerPanel(){
  const refresh=async()=>{
   const [view,data,accounts]=await Promise.all([request(path),request(dispatch),request('/secure-admin/standard-bookings/venue-accounts')]);if(accounts.status!=='ok')throw Error();list.replaceChildren();
   const rides=data.bookings.filter(x=>x.booking.status==='REQUESTED');
-  const active=accounts.accounts.filter(a=>a.status==='active'&&a.requestersConfirmed===true&&a.termsConfirmed===true);
+  const active=accounts.globalActivationReady===true?accounts.accounts.filter(a=>a.status==='active'&&a.requestersConfirmed===true&&a.termsConfirmed===true):[];
   if(active.length&&rides.length){
    const manual=node('div'),venue=node('select'),rep=node('select'),ride=node('select');
    manual.append(node('h3','Manual venue sponsorship'),node('p','Review the original Quo request before confirming. Create a pending standard ride using Manual Ride first.'));
+   const placeholder=(select,label)=>{const o=node('option',label);o.value='';select.append(o)};placeholder(venue,'Select venue');placeholder(ride,'Select pending ride');
    for(const a of active){const o=node('option',a.name);o.value=a.id;venue.append(o)}
-   const reps=()=>{rep.replaceChildren();const a=active.find(a=>a.id===venue.value);for(const r of a?.representatives??[]){const o=node('option',r.name);o.value=r.phone;rep.append(o)}};
+   const reps=()=>{rep.replaceChildren();placeholder(rep,'Select authorized requester');const a=active.find(a=>a.id===venue.value);for(const r of a?.representatives??[]){const o=node('option',r.name);o.value=r.phone;rep.append(o)}};
    venue.onchange=reps;reps();
    for(const r of rides){const o=node('option',r.booking.id+' — $'+Number(r.booking.pricing?.estimate??0).toFixed(2));o.value=r.booking.id;ride.append(o)}
    venue.setAttribute('aria-label','Venue');rep.setAttribute('aria-label','Authorized requester');ride.setAttribute('aria-label','Pending ride');
