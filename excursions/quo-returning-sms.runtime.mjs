@@ -1,0 +1,30 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {fileURLToPath} from 'node:url';
+import {Miniflare} from 'miniflare';
+import {RETURNING_TEXT} from '../workers/quo-sms/sms-returning-fallback.mjs';
+const inbox='PNsynthetic',business='+12025550123',phone='+12025550124';
+for(const enabled of [false,true])test('isolated real Quo Worker + SQLite claims; returning gate '+enabled,async t=>{
+ const now=Date.now(),event={inboxId:inbox,businessPhone:business,phone,riderId:null,id:'ACsynthetic',text:'I need a ride tonight',eventAt:now-1000};
+ const inbound={id:event.id,phoneNumberId:inbox,direction:'incoming',status:'received',from:phone,to:[business],text:event.text,createdAt:new Date(event.eventAt).toISOString(),conversationId:'CNsynthetic',media:[]};
+ const old={id:'ACold',phoneNumberId:inbox,direction:'outgoing',status:'delivered',from:business,to:[phone],createdAt:new Date(now-4*3600000).toISOString(),conversationId:'CNsynthetic',userId:'USowner'};
+ let hours={enabled:true,timezone:'America/Chicago',schedule:Object.fromEntries(['sunday','monday','tuesday','wednesday','thursday','friday','saturday'].map(d=>[d,null]))},sends=0,reads=0;
+ const mf=new Miniflare({workers:[
+ {name:'sms',modules:true,scriptPath:fileURLToPath(new URL('../workers/quo-sms/worker.js',import.meta.url)),compatibilityDate:'2025-11-29',bindings:{BRC_SMS_RETURNING_FALLBACK_ENABLED:String(enabled),BRC_SMS_FALLBACK_ENABLED:'true',BRC_SMS_SOLE_RESPONDER_VERIFIED:'true',BRC_SONA_RPC_ENABLED:'true',BRC_SONA_LIVE_ENABLED:'true',BRC_SONA_EXPIRY_READY:'true',BRC_SONA_PREFLIGHT_ENABLED:'true',QUO_INBOX_ID:inbox,QUO_API_KEY:'fake-api-key',BIGRED_ADMIN_SECRET:'fake-secret'},durableObjects:{SONA_AVAILABILITY:{className:'SonaAvailabilityState',useSQLite:true}},serviceBindings:{SONA_RESERVATION_LOOKUP:{name:'reservations',entrypoint:'Lookup'}},outboundService:async req=>{
+  const u=new URL(req.url);assert.equal(u.origin,'https://api.quo.com');assert.equal(req.headers.get('Authorization'),'fake-api-key');
+  if(u.pathname==='/phone-numbers/'+inbox){if(req.method==='PATCH')hours=(await req.json()).businessHours;return Response.json({data:{id:inbox,businessHours:hours}})}
+  if(req.method==='POST'){assert.equal(u.pathname,'/messages');assert.deepEqual(await req.json(),{content:RETURNING_TEXT,from:inbox,to:[phone]});sends++;return new Response(null,{status:202})}
+  reads++;if(u.pathname==='/messages/'+event.id)return Response.json({data:inbound});
+  if(u.pathname==='/messages')return Response.json({data:[old],nextCursor:null});
+  if(u.pathname==='/users/USowner')return Response.json({data:{id:'USowner',role:'owner',email:'owner@example.com'}});
+  return new Response(null,{status:404})
+ }},
+ {name:'reservations',modules:true,compatibilityDate:'2025-11-29',script:`import {WorkerEntrypoint} from 'cloudflare:workers';export class Lookup extends WorkerEntrypoint {protectedSmsReservation(){return false}}export default {fetch(){return new Response('private',{status:404})}}`}
+ ]});t.after(()=>mf.dispose());
+ const stub=(await mf.getDurableObjectNamespace('SONA_AVAILABILITY','sms')).getByName(inbox);
+ const status=await stub.recordStatus({status:'online',mode:'driving',eventAt:now});assert.equal(status.effectiveStatus,'online');assert.ok(['updated','unchanged'].includes(status.lastSync));
+ const results=await Promise.all([stub.handleOrdinarySms(event),stub.handleOrdinarySms(event)]);
+ if(enabled){assert.deepEqual(results.sort(),['duplicate','sent']);assert.equal(sends,1);assert.ok(reads>=4)}
+ else{assert.deepEqual(results,['disabled','disabled']);assert.equal(sends,0);assert.equal(reads,0)}
+ assert.equal((await (await mf.getWorker('sms')).fetch('https://isolated.test/sms-returning')).status,405);
+});
