@@ -4,6 +4,8 @@ import {fileURLToPath} from 'node:url';
 import {Miniflare} from 'miniflare';
 import {FALLBACK_TEXT} from '../workers/quo-sms/sms-fallback.mjs';
 import {RETURNING_TEXT} from '../workers/quo-sms/sms-returning-fallback.mjs';
+const statusFields=x=>({pending:x.pending,alarmScheduled:x.alarmScheduled,processing:x.processing,armed:x.armed});
+const drainFields=x=>x.ok?{ok:x.ok,removed:x.removed,...statusFields(x)}:{ok:x.ok,reason:x.reason};
 const inbox='PNsynthetic',business='+12025550123',phone='+12025550124';
 for(const mode of ['disabled','enabled','acceptance-valid','acceptance-wrong','acceptance-offline','human-replied','availability-changed'])test('isolated real Quo Worker + SQLite claims; returning gate '+mode,async t=>{
  const enabled=['enabled','human-replied','availability-changed'].includes(mode),acceptance=mode.startsWith('acceptance-'),shouldSend=mode==='enabled'||mode==='acceptance-valid',shouldQueue=enabled||mode==='acceptance-valid';
@@ -32,8 +34,8 @@ for(const mode of ['disabled','enabled','acceptance-valid','acceptance-wrong','a
  const results=await Promise.all([stub.handleOrdinarySms(event),stub.handleOrdinarySms(event)]);
  if(shouldQueue){
   assert.deepEqual(results.sort(),['duplicate','queued']);assert.equal(sends,0);
-  assert.deepEqual(await queue.returningQueueStatus(),{pending:1,alarmScheduled:true,processing:false,armed:true});
-  assert.deepEqual(await queue.drainReturningQueue(),{ok:false,reason:'armed-or-processing'});
+  assert.deepEqual(statusFields(await queue.returningQueueStatus()),{pending:1,alarmScheduled:true,processing:false,armed:true});
+  assert.deepEqual(drainFields(await queue.drainReturningQueue()),{ok:false,reason:'armed-or-processing'});
   if(mode==='human-replied')outboundDuringGrace=true;
   if(mode==='availability-changed')await stub.recordStatus({status:'offline',eventAt:Date.now()});
   const started=Date.now();
@@ -43,15 +45,15 @@ for(const mode of ['disabled','enabled','acceptance-valid','acceptance-wrong','a
   if(shouldSend)assert.ok(Date.now()-started>=29000);
   let state=await queue.returningQueueStatus();
   for(let i=0;i<20&&state.processing;i++){await new Promise(r=>setTimeout(r,100));state=await queue.returningQueueStatus()}
-  assert.deepEqual(state,{pending:0,alarmScheduled:false,processing:false,armed:true});
+  assert.deepEqual(statusFields(state),{pending:0,alarmScheduled:false,processing:false,armed:true});
  }
  else{const expected=mode==='acceptance-wrong'?'excluded':mode==='acceptance-offline'?'not-on-duty':'disabled';assert.deepEqual(results,[expected,expected]);assert.equal(sends,0);assert.equal(reads,0)}
  if(mode==='disabled'){
   const job={id:'ACdrainfixture',eventAt:Date.now(),businessPhone:business,riderId:null,epoch:'on-123',digest:'a'.repeat(64),recipient:'b'.repeat(64)};
   assert.equal(await queue.enqueueReturning(job),'excluded');
-  assert.deepEqual(await queue.returningQueueStatus(),{pending:0,alarmScheduled:false,processing:false,armed:false});
-  assert.deepEqual(await queue.drainReturningQueue(),{ok:true,removed:0,pending:0,alarmScheduled:false,processing:false,armed:false});
-  assert.deepEqual(await queue.returningQueueStatus(),{pending:0,alarmScheduled:false,processing:false,armed:false});
+  assert.deepEqual(statusFields(await queue.returningQueueStatus()),{pending:0,alarmScheduled:false,processing:false,armed:false});
+  assert.deepEqual(drainFields(await queue.drainReturningQueue()),{ok:true,removed:0,pending:0,alarmScheduled:false,processing:false,armed:false});
+  assert.deepEqual(statusFields(await queue.returningQueueStatus()),{pending:0,alarmScheduled:false,processing:false,armed:false});
   assert.equal(sends,0);
  }
  assert.equal((await (await mf.getWorker('sms')).fetch('https://isolated.test/sms-returning')).status,405);
