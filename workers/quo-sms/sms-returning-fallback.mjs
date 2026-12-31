@@ -59,3 +59,10 @@ export async function handleReturningSms({event,enabled,now=Date.now,getDuty,has
   return 'sent';
  }catch{return 'unavailable'}
 }
+
+// Allowlisted operational telemetry only; no event, recipient, provider ID or error.
+const returningStages=new Set(['gate','deadline','adapter','inbound-read','inbound-time','recipient-proof','content-proof','challenge-gate','decision','duty','reservation','claim','recipient-key','outbound-read','outbound-recent','outbound-unknown','thread','send-challenge','provider-send','queue-rpc']);
+const returningOutcomes=new Set(['disabled','excluded','unavailable','unverified-thread','not-on-duty','protected','duty-changed','duplicate','recent-or-unknown','sent']);
+export function returningDiagnostic(stage,outcome){
+ return [returningStages.has(stage)?stage:'unknown',returningOutcomes.has(outcome)?outcome:'unknown'];
+}

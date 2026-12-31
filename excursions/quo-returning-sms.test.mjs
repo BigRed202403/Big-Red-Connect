@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {handleReturningSms,RETURNING_TEXT,LEGACY_RETURNING_TEXT,explicitReturningRide,isReturningAcceptanceText,matchesReturningAcceptance} from '../workers/quo-sms/sms-returning-fallback.mjs';
+import {handleReturningSms,RETURNING_TEXT,LEGACY_RETURNING_TEXT,explicitReturningRide,isReturningAcceptanceText,matchesReturningAcceptance,returningDiagnostic} from '../workers/quo-sms/sms-returning-fallback.mjs';
 import {handleOffDutySms,FALLBACK_TEXT} from '../workers/quo-sms/sms-fallback.mjs';
 import {createQuoSmsAdapter} from '../workers/quo-sms/sms-quo-adapter.mjs';
 import {claimSms} from '../workers/quo-sms/sms-durable-claims.mjs';
@@ -102,4 +102,13 @@ test('owner acceptance challenge is private, exact, and time-bounded',async()=>{
   assert.equal(await matchesReturningAcceptance(bad,JSON.stringify(config),()=>now),false);
  for(const bad of [null,'invalid',JSON.stringify({...config,expiresAt:now}),JSON.stringify({...config,startsAt:now+1}),JSON.stringify({...config,expiresAt:now+900000})])
   assert.equal(await matchesReturningAcceptance(event,bad,()=>now),false);
+});
+
+
+test('delayed SMS diagnostics disclose only allowlisted stage and outcome, never arbitrary job data or error',()=>{
+ assert.deepEqual(returningDiagnostic('claim','duplicate'),['claim','duplicate']);
+ assert.deepEqual(returningDiagnostic('provider-send','unavailable'),['provider-send','unavailable']);
+ assert.deepEqual(returningDiagnostic('outbound-recent','recent-or-unknown'),['outbound-recent','recent-or-unknown']);
+ assert.deepEqual(returningDiagnostic('secret message',new Error('private phone')),['unknown','unknown']);
+ assert.deepEqual(returningDiagnostic({id:'sensitive'},'customer text'),['unknown','unknown']);
 });
