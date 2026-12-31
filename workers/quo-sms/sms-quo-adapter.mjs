@@ -4,7 +4,7 @@ const phone=p=>typeof p==='string'&&/^\+1[2-9]\d{2}[2-9]\d{6}$/.test(p);
 const inbox=p=>typeof p==='string'&&/^PN[A-Za-z0-9_-]{1,126}$/.test(p);
 const recentMs=3*60*60*1000;
 const identifier=(x,p)=>typeof x==='string'&&x.startsWith(p)&&/^[A-Za-z0-9_-]{3,128}$/.test(x);
-export function createQuoSmsAdapter({apiKey,inboxId,businessPhone,fetcher=fetch,now=Date.now}={}){
+export function createQuoSmsAdapter({apiKey,inboxId,businessPhone,fetcher=fetch,now=Date.now,reportSend=(...args)=>console.info(...args)}={}){
  if(typeof apiKey!=='string'||!apiKey||!inbox(inboxId)||!phone(businessPhone)||typeof fetcher!=='function')throw Error('SMS adapter unavailable');
  const headers={Authorization:apiKey,'Quo-Api-Version':'2026-03-30'};
  async function request(url,opts){
@@ -66,9 +66,20 @@ export function createQuoSmsAdapter({apiKey,inboxId,businessPhone,fetcher=fetch,
    }catch{return null}
   },
   async send({to,text}){
-   if(!phone(to)||to===businessPhone||![FALLBACK_TEXT,RETURNING_TEXT].includes(text))throw Error('SMS rejected');
-   const r=await request('https://api.quo.com/messages',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({content:text,from:inboxId,to:[to]})});
+   // Only fixed labels and bounded HTTP statuses reach logs. Do not log
+   // response bodies, error details, payloads, phone numbers or credentials.
+   const report=(category,status)=>{
+    if(text!==RETURNING_TEXT)return;
+    try{reportSend('brc-returning-provider-send-status',category,Number.isInteger(status)&&status>=100&&status<=599?status:'none')}catch{}
+   };
+   if(!phone(to)||to===businessPhone||![FALLBACK_TEXT,RETURNING_TEXT].includes(text)){
+    report('invalid-arguments');throw Error('SMS rejected');
+   }
+   let r;
+   try{r=await request('https://api.quo.com/messages',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({content:text,from:inboxId,to:[to]})})}
+   catch(error){report(error?.name==='AbortError'?'abort':'transport');throw error}
    // 202 means accepted, not proof of delivery. Never retry an uncertain response.
+   report(r.status===202?'accepted':'http-rejected',r.status);
    if(r.status!==202)throw Error('SMS not accepted');
   }
  };

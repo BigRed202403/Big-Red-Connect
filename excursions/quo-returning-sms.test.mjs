@@ -39,9 +39,9 @@ function provider(overrides={}){
  const inbound={id:msg.id,phoneNumberId:inboxId,direction:'incoming',status:'received',from:phone,to:[businessPhone],text:msg.text,createdAt:new Date(msg.eventAt).toISOString(),conversationId:'CNthread',media:[],...overrides.inbound};
  const old={text:'Previous owner reply',id:'ACold',phoneNumberId:inboxId,direction:'outgoing',status:'delivered',from:businessPhone,to:[phone],createdAt:new Date(now-4*3600000).toISOString(),conversationId:'CNthread',userId:'USowner',...overrides.old};
  const user={id:'USowner',role:'owner',email:'owner@example.com',...overrides.user};const calls=[];
- const adapter=createQuoSmsAdapter({apiKey:'synthetic',inboxId,businessPhone,now:()=>now,fetcher:async(url,opts)=>{
+ const adapter=createQuoSmsAdapter({apiKey:'synthetic',inboxId,businessPhone,now:()=>now,reportSend:overrides.reportSend??(()=>{}),fetcher:async(url,opts)=>{
   calls.push({url,method:opts.method??'GET',redirect:opts.redirect});const u=new URL(url);
-  if(opts.method==='POST')return new Response(null,{status:202});
+  if(opts.method==='POST'){if(overrides.sendError)throw overrides.sendError;return new Response(null,{status:overrides.sendStatus??202});}
   if(u.pathname==='/messages/'+msg.id)return Response.json({data:inbound});
   if(u.pathname==='/messages')return Response.json(overrides.outbox??{data:[old],nextCursor:null});
   if(u.pathname==='/users/USowner')return Response.json({data:user});
@@ -111,4 +111,29 @@ test('delayed SMS diagnostics disclose only allowlisted stage and outcome, never
  assert.deepEqual(returningDiagnostic('outbound-recent','recent-or-unknown'),['outbound-recent','recent-or-unknown']);
  assert.deepEqual(returningDiagnostic('secret message',new Error('private phone')),['unknown','unknown']);
  assert.deepEqual(returningDiagnostic({id:'sensitive'},'customer text'),['unknown','unknown']);
+});
+
+
+test('returning provider diagnostics distinguish HTTP response and transport without exposing data or retrying',async()=>{
+ for(const [opt,category,status] of [
+  [{sendStatus:202},'accepted',202],
+  [{sendStatus:402},'http-rejected',402],
+  [{sendStatus:403},'http-rejected',403],
+  [{sendStatus:429},'http-rejected',429],
+  [{sendError:new Error('private payload')},'transport','none'],
+  [{sendError:new DOMException('private timeout','AbortError')},'abort','none']
+ ]){
+  const logged=[],p=provider({...opt,reportSend:(...args)=>logged.push(args)});
+  const promise=p.adapter.send({to:phone,text:RETURNING_TEXT});
+  if(opt.sendStatus===202)await promise;else await assert.rejects(promise);
+  assert.deepEqual(logged,[['brc-returning-provider-send-status',category,status]]);
+  assert.equal(p.calls.filter(c=>c.method==='POST').length,1);
+ }
+ const logged=[],p=provider({reportSend:(...args)=>logged.push(args)});
+ await p.adapter.send({to:phone,text:FALLBACK_TEXT});assert.deepEqual(logged,[]);
+ await assert.rejects(p.adapter.send({to:businessPhone,text:RETURNING_TEXT}));
+ assert.deepEqual(logged,[['brc-returning-provider-send-status','invalid-arguments','none']]);
+ assert.equal(p.calls.length,1);
+ const failedLogger=provider({reportSend:()=>{throw Error('logger failed')}});
+ await failedLogger.adapter.send({to:phone,text:RETURNING_TEXT});
 });
