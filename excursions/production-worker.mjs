@@ -170,7 +170,20 @@ export class ProductionBookingCoordinator extends DurableObject{
   this.#check();if(!ownerMatches(actor,this.bindings))return {status:'conflict'};
   if(command?.sponsor)return this.#withVenueLock(async()=>{
    const e=this.bindings,s=command.sponsor;
-   if(!venueProviderEnabled(e)||!/^AC[A-Za-z0-9_-]{1,126}$/.test(s.inquiryId??''))return {status:'conflict'};
+   if(!venueProviderEnabled(e))return {status:'conflict'};
+   if(Object.hasOwn(s,'manualRequesterPhone')){
+    if(Object.hasOwn(s,'inquiryId'))return {status:'conflict'};
+    const manager=await this.#manager();
+    const requester=await manager.manualRequester(actor,s.accountId,s.manualRequesterPhone);
+    const managed=await manager.sponsorship(s.accountId,s.reviewedFareCents,s.aboveThresholdApproved===true);
+    if(!requester||!managed||requester.activatedAt!==managed.activatedAt)return {status:'conflict'};
+    const {manualRequesterPhone,...approval}=s;
+    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([command.id,s.accountId,requester.revision,manualRequesterPhone])));
+    const inquiryId='MANUAL-'+Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
+    await this.impl.scheduleNotices();
+    return this.impl.transitionDriverStandard(actor,{...command,sponsor:{...approval,inquiryId}},Date.now(),managed);
+   }
+   if(!/^AC[A-Za-z0-9_-]{1,126}$/.test(s.inquiryId??''))return {status:'conflict'};
    const managed=await (await this.#manager()).sponsorship(s.accountId,s.reviewedFareCents,s.aboveThresholdApproved===true);
    if(managed===null||managed===undefined&&!privateVenueAccount(e,s.accountId)?.terms)return {status:'conflict'};
    const inquiry=await e.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).readVenueInquiry(actor,s.inquiryId);

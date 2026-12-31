@@ -61,7 +61,7 @@ export class VenueReceivableStore{
   return row?{approval:JSON.parse(row.approval),serviceStartMs:row.service_start_ms}:null;
  }
  recordApproval(approval,inquiryId){
-  if(inquiryId!==undefined){if(!/^AC[A-Za-z0-9_-]{1,126}$/.test(inquiryId))return fail();
+  if(inquiryId!==undefined){if(!/^(?:AC[A-Za-z0-9_-]{1,126}|MANUAL-[a-f0-9]{64})$/.test(inquiryId))return fail();
    this.sql.exec('INSERT INTO venue_inquiry_links VALUES (?,?)',inquiryId,approval.bookingId);
   }
   if(!id(approval?.bookingId)||this.approval(approval.bookingId))return fail();

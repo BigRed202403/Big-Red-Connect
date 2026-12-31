@@ -127,6 +127,13 @@ export async function createVenueAccountManager({storage,keySecret,env,verifyPer
    return {kind:'inquiry',venueId:a.id,providerMessageId:event.id,eventAt:event.eventAt};
   },
   async billingEnv(){const s=await read(),l=legacy(env),a={...l.accounts};for(const v of Object.values(s.accounts))if(v.everActive)a[v.id]={active:true,customerId:v.customerId,termsConfirmed:true,dueUponReceipt:true,deliveryMethod:'SHARE_MANUALLY',acceptedPaymentMethods:methods};return Object.assign(Object.create(env),{EXCURSION_VENUE_ACCOUNTS:JSON.stringify(a)})},
+  // Owner-reviewed manual Quo request: validate against the current encrypted registry.
+  async manualRequester(actor,accountId,phone){
+   if(!owner(actor)||!venueProviderEnabled(env)||!id(accountId)||typeof phone!=='string'||normalizeRiderPhone(phone)!==phone)return null;
+   const s=await read(),a=Object.hasOwn(s.accounts,accountId)?s.accounts[accountId]:null;
+   if(!a||a.status!=='active'||a.requestersConfirmed!==true||a.termsConfirmed!==true||!a.representatives.some(r=>r.phone===phone))return null;
+   return {id:a.id,active:true,activatedAt:a.activatedAt,revision:a.revision};
+  },
   async sponsorship(accountId,fareCents,aboveThresholdApproved=false){const s=await read();if(!Object.hasOwn(s.accounts,accountId))return undefined;const a=s.accounts[accountId];return venueProviderEnabled(env)&&a.status==='active'&&(a.fareApprovalThresholdCents===null||fareCents<=a.fareApprovalThresholdCents||aboveThresholdApproved===true)?{id:a.id,active:true,activatedAt:a.activatedAt}:null}
  });
 }
