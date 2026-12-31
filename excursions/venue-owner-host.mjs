@@ -18,6 +18,15 @@ function inactiveVenueCustomer(env,accountId){
  if(!id(accountId))return null;
  try{const records=JSON.parse(env.EXCURSION_VENUE_ACCOUNTS??'null');const a=Object.hasOwn(records??{},accountId)?records[accountId]:null;return a?.active===false&&a.termsConfirmed===false&&typeof a.customerId==='string'&&a.customerId.length>0&&a.customerId.length<=200&&a.customerId.trim()===a.customerId?a.customerId:null;}catch{return null;}
 }
+// Safe owner-only browser entry point while all venue activation gates remain off.
+function preflightPage(env){
+ let accounts=[];
+ try{accounts=Object.keys(JSON.parse(env.EXCURSION_VENUE_ACCOUNTS??'{}')).filter(a=>inactiveVenueCustomer(env,a)).slice(0,20)}catch{}
+ const nonce=crypto.randomUUID();
+ const options=accounts.map(a=>'<option value="'+a+'">'+a+'</option>').join('');
+ const html=`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Venue billing preflight</title><style nonce="${nonce}">body{font:16px system-ui;color:#eee;background:#171717;max-width:640px;margin:32px auto;padding:16px}button,select{font:inherit;padding:12px;margin:8px 0;width:100%}a{color:#eee}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style><main><a href="/secure-admin/command-center">Return to Command Center</a><h1>Venue billing preflight</h1><p>Venue intake and live billing are disabled. This checks the configured customer, location and token permissions without creating financial records.</p><label for="venue">Venue account</label><select id="venue">${options}</select><button id="probe" ${accounts.length?'':'disabled'}>Verify Square permissions</button><pre id="result" role="status">Not checked</pre></main><script nonce="${nonce}">const button=document.getElementById('probe'),result=document.getElementById('result');button.addEventListener('click',async()=>{button.disabled=true;result.textContent='Checking…';try{const response=await fetch(location.pathname,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'probe',accountId:document.getElementById('venue').value})});const v=await response.json();if(!response.ok)throw Error();result.textContent=JSON.stringify({status:v.status,readVerified:v.readVerified===true,writeScopesVerified:v.writeScopesVerified===true,missingScopes:Array.isArray(v.missingScopes)?v.missingScopes:[]},null,2)}catch{result.textContent='Verification unavailable. Review required.'}finally{button.disabled=false}});</script></html>`;
+ return new Response(html,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+"'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"}});
+}
 export const venueProviderEnabled=e=>venueOwnerEnabled(e)&&e.EXCURSION_VENUE_BILLING_LIVE_ENABLED==='true';
 const json=(v,status=200)=>Response.json(v,{status,headers:{'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff'}});
 async function bounded(req){
@@ -32,7 +41,7 @@ export function createVenueOwnerHost({origin,authenticate,listInquiries,dispatch
   const enabled=venueOwnerEnabled(env),preflight=venuePreflightEnabled(env);
   if((!enabled&&!preflight)||u.origin!==origin||u.pathname!==venueOwnerPath||u.search||req.headers.get('Sec-Fetch-Site')==='cross-site'||(req.headers.has('Origin')&&req.headers.get('Origin')!==origin))return json({error:'not found'},404);
   const actor=await authenticate(req,env);if(actor?.role!=='owner'||!actor.id)return json({error:'unauthorized'},401);
-  if(req.method==='GET'){if(!enabled)return json({status:'preflight_only'});try{return json({inquiries:await listInquiries(actor),batches:await dispatch(actor,{action:'list'})})}catch{return json({error:'unavailable'},503)}}
+  if(req.method==='GET'){if(!enabled)return req.headers.get('Accept')?.includes('text/html')?preflightPage(env):json({status:'preflight_only'});try{return json({inquiries:await listInquiries(actor),batches:await dispatch(actor,{action:'list'})})}catch{return json({error:'unavailable'},503)}}
   if(req.method!=='POST'||req.headers.get('Origin')!==origin)return json({error:'forbidden'},403);
   try{
    const b=await bounded(req);if(!b||!id(b.accountId)||!['probe','sync','publish','reconcile'].includes(b.action))throw Error();

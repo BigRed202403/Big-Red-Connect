@@ -57,3 +57,16 @@ test('Square introspection verifies actual merchant/scopes without creating any 
  merchant='wrong';await assert.rejects(provider.verifyPermissions('fixture-customer'));
  assert.equal(calls.filter(([p,m])=>m==='POST'&&!['/v2/orders/search','/oauth2/token/status'].includes(p)).length,0);
 });
+
+test('browser preflight is authenticated, read-only, no-store and hides customer IDs',async()=>{
+ const env={EXCURSION_ENVIRONMENT:'production',EXCURSION_ADMIN_ENABLED:'true',EXCURSION_VENUE_PREFLIGHT_ENABLED:'true',EXCURSION_VENUE_ACCOUNTS:JSON.stringify({fixture:{active:false,termsConfirmed:false,customerId:'private-fixture'},active:{active:true,customerId:'private-active'},'<unsafe>':{active:false,termsConfirmed:false,customerId:'private-unsafe'}})};
+ const host=a=>createVenueOwnerHost({origin,authenticate:async()=>a,listInquiries:()=>{throw Error('no ledger access')},dispatch:()=>{throw Error('no dispatch on GET')}});
+ const req=new Request(origin+venueOwnerPath,{headers:{Accept:'text/html'}});
+ assert.equal((await host(null)(req,env)).status,401);
+ const r=await host(actor)(req,env),html=await r.text();
+ assert.equal(r.status,200);assert.match(r.headers.get('Content-Type'),/text\/html/);
+ assert.match(r.headers.get('Cache-Control'),/no-store/);assert.match(r.headers.get('Content-Security-Policy'),/frame-ancestors 'none'/);
+ assert.match(html,/<option value="fixture">fixture/);assert.doesNotMatch(html,/private-fixture|private-active|private-unsafe|<unsafe>/);
+ assert.match(html,/Verify Square permissions/);assert.doesNotMatch(html,/action:'(?:sync|publish|reconcile)'/);
+ const json=await host(actor)(new Request(origin+venueOwnerPath),env);assert.deepEqual(await json.json(),{status:'preflight_only'});
+});
