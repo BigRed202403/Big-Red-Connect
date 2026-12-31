@@ -1,12 +1,14 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import {fileURLToPath} from 'node:url';import {Miniflare} from 'miniflare';
+import {CONFIG_GROUPS} from './production-config.mjs';
 const meta=JSON.parse(await readFile(new URL('./production-worker-upload.json',import.meta.url),'utf8')),origin='https://isolated-production.example';
-function fixture(t,patch={}){
+function fixture(t,patch={},grouped=false){
  const bindings={...Object.fromEntries(meta.bindings.filter(b=>b.type==='plain_text').map(b=>[b.name,b.text])),EXCURSION_RIDER_ORIGIN:origin,EXCURSION_IDENTITY_ADMIN_ORIGIN:origin,...patch};
+ if(grouped){for(const [name,keys] of Object.entries(CONFIG_GROUPS)){const values=Object.fromEntries(keys.map(key=>[key,bindings[key]??'false']));for(const key of keys)delete bindings[key];bindings[name]=JSON.stringify(values)}if(grouped==='invalid')delete bindings.BRC_DIAGNOSTIC_CONFIG;}
  const durableObjects=Object.fromEntries(meta.bindings.filter(b=>b.type==='durable_object_namespace').map(b=>[b.name,{className:b.class_name,useSQLite:true}]));
  const mf=new Miniflare({modules:true,scriptPath:fileURLToPath(new URL('./'+meta.main_module,import.meta.url)),compatibilityDate:meta.compatibility_date,bindings,durableObjects});t.after(()=>mf.dispose());return mf;
 }
-test('production runtime template defaults deny, binds only new private SQLite classes, and has zero route budget',async t=>{
- const mf=fixture(t);
+for(const grouped of [false,true])test('production runtime template defaults deny, binds only new private SQLite classes, and has zero route budget (grouped='+grouped+')',async t=>{
+ const mf=fixture(t,{},grouped);
  const vars=Object.fromEntries(meta.bindings.filter(b=>b.type==='plain_text').map(b=>[b.name,b.text]));
  for(const gate of ['EXCURSION_NEW_RIDER_ENROLLMENT_ENABLED','EXCURSION_MIGRATION_EXECUTE_ENABLED','EXCURSION_MIGRATION_ENABLED','EXCURSION_STANDARD_HOSTED_PAYMENT_ENABLED','EXCURSION_STANDARD_SETTLEMENT_ENABLED','EXCURSION_STANDARD_SETTLEMENT_READY','EXCURSION_NOTIFICATIONS_ENABLED','EXCURSION_NOTIFICATIONS_READY','EXCURSION_GENERAL_REQUEST_ENABLED','EXCURSION_OWNER_REVIEW_READY','EXCURSION_LIVE_PAYMENTS_READY','EXCURSION_LIVE_PAYMENT_ENABLED','EXCURSION_LIVE_REFUNDS_ENABLED','EXCURSION_STANDARD_MIGRATION_ENABLED','EXCURSION_STANDARD_DRIVER_READY','EXCURSION_STANDARD_MANUAL_READY','EXCURSION_STANDARD_FALLBACK_READY','EXCURSION_PRIVATE_DISPATCH_READ_ENABLED','EXCURSION_PRIVATE_DISPATCH_WRITE_ENABLED','EXCURSION_MANUAL_OWNER_ENABLED','EXCURSION_MANUAL_OWNER_READY'])assert.equal(vars[gate],'false');
  assert.equal(vars.EXCURSION_ROUTE_DAILY_CAP,'0');assert.equal(vars.EXCURSION_ROUTE_RIDER_DAILY_CAP,'0');
@@ -23,8 +25,8 @@ test('production runtime template defaults deny, binds only new private SQLite c
  await assert.rejects(async()=>lock.runRefundMaintenance({role:'owner',id:'forged'}));
  const denied=await lock.runOwnedHostedPayment({role:'rider',id:'rider-a'},{bookingId:'id',purpose:'reservation',action:'open'});assert.equal(await denied.status,'unavailable');
 });
-test('production runtime never releases rider page if prerequisites missing',async t=>{
- const mf=fixture(t,{EXCURSION_RIDER_PAGES_READY:'true'});
+for(const grouped of [false,true])test('production runtime never releases rider page if prerequisites missing (grouped='+grouped+')',async t=>{
+ const mf=fixture(t,{EXCURSION_RIDER_PAGES_READY:'true'},grouped);
  const res=await mf.dispatchFetch(origin+'/rider/rider.html');assert.equal(res.status,503);assert.doesNotMatch(await res.text(),/__brcSecurePageRelease/);
 });
 
@@ -80,3 +82,8 @@ test('private write binding is isolated from the public fetch and read entrypoin
  const r=await mf.dispatchFetch(origin+'/api/driver/bookings/ride-1',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(cmd)});assert.equal(r.status,200);assert.deepEqual(await r.json(),{expectedRevision:3,commandId:'test-retry',status:'ACCEPTED'});
  const candidate=await mf.getWorker('candidate');assert.equal((await candidate.fetch(origin+'/api/driver/bookings/ride-1',{method:'PUT',body:JSON.stringify(cmd)})).status,404);
 });
+
+ test('partial grouped configuration fails closed in actual isolated Worker runtime',async t=>{
+ const mf=fixture(t,{},'invalid');const res=await mf.dispatchFetch(origin+'/secure-rider/profile');assert.equal(res.status,503);assert.deepEqual(await res.json(),{error:'service unavailable'});
+ const lock=(await mf.getDurableObjectNamespace('RESERVATION_LOCK')).getByName('BIG_RED');await assert.rejects(async()=>lock.readOwnedStandard('rider-a','id'));
+ });
