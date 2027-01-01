@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createPrivateDispatchReadHost} from './private-dispatch-read.mjs';
+import {DatabaseSync} from 'node:sqlite';
+import {createPrivateDispatchReadHost,lookupCanonicalBookings,venueBalancePreview} from './private-dispatch-read.mjs';
 const base='https://bigred-bookings.bigredtransportation.workers.dev';
 const row={revision:3,booking:{id:'BR-test-1',type:'RESERVATION',status:'REQUESTED',scheduledFor:'2030-01-01T12:00:00.000Z',pickup:{address:'Example A',placeId:'internal'},dropoff:{address:'Example B'},stops:[],rider:{name:'Test',phone:'5550100000',riderId:'rider-hidden',partySize:2},metrics:{miles:5,minutes:20},pricing:{estimate:20},metadata:{planBy:'dropoff',notes:'Test note',privateSecret:'not exposed'}}};
 const closed={...row,booking:{...row.booking,id:'BR-closed',status:'COMPLETED'}};
@@ -59,4 +60,35 @@ test('protected conflict inventory includes committed standard rides, exact excu
  const req=new Request(base+'/api/driver/bookings?scope=protected');
  const result=await(await make([slot,excursion])(req,{})).json();assert.deepEqual(result.protectedSlots,[slot,excursion]);assert.equal(result.committed[0].id,slot.id);assert.deepEqual(result.pending,[]);
  assert.equal((await make([excursion])(req,{})).status,503);
+});
+
+test('owner-scoped booking lookup finds exact historical and hourly records, preserves ASAP null time, and minimizes results',t=>{
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());const sql={exec(q,...args){return {toArray:()=>db.prepare(q).all(...args)}}};
+ db.exec('CREATE TABLE standard_rider_records(id TEXT,rider_id TEXT,revision INTEGER,record TEXT); CREATE TABLE venue_payer_approvals(booking_id TEXT,approval TEXT); CREATE TABLE booking_state(id TEXT,revision INTEGER,record TEXT); CREATE TABLE excursion_owner_contact(booking_id TEXT,name TEXT,phone TEXT); CREATE TABLE booking_rider_owners(booking_id TEXT,rider_id TEXT)');
+ const put=(id,phone,name,createdAt,scheduledFor=null)=>db.prepare('INSERT INTO standard_rider_records VALUES (?,?,?,?)').run(id,'unassigned',4,JSON.stringify({id,type:scheduledFor?'RESERVATION':'ASAP',status:'COMPLETED',createdAt,scheduledFor,rider:{name,phone,partySize:2},pickup:{address:'A'},dropoff:{address:'B'},metadata:{internalSecret:'not exposed'}}));
+ put('fixture-a','4055550100','Fixture Person','2027-01-01T06:20:00.000Z');
+ put('prior-day','4055550100','Fixture Person','2027-01-01T05:59:59.000Z');
+ put('different','4055550199','Different Person','2027-01-01T07:00:00.000Z');
+ const pickupMs=Date.parse('2027-01-01T13:00:00Z');db.prepare('INSERT INTO booking_state VALUES (?,?,?)').run('ex-fixture',2,JSON.stringify({id:'ex-fixture',kind:'excursion',status:'confirmed',pickupMs,passengers:3,itinerary:{pickup:'C',dropoff:'D'}}));db.prepare('INSERT INTO booking_rider_owners VALUES (?,?)').run('ex-fixture','rider-fixture');
+ const found=lookupCanonicalBookings(sql,{phone:'4055550100',date:'2027-01-01'},'rider-fixture');
+ assert.deepEqual(found.matches.map(x=>x.id),['ex-fixture','fixture-a']);assert.equal(found.matches[1].scheduledFor,null);assert.equal(found.matches[1].serviceDate,'2027-01-01');assert.equal(found.phoneIdentityVerified,true);assert.equal(JSON.stringify(found).includes('4055550100'),false);assert.equal(JSON.stringify(found).includes('not exposed'),false);
+ const name=lookupCanonicalBookings(sql,{name:'Fixture',date:'2027-01-01',status:'completed'});assert.deepEqual(name.matches.map(x=>x.id),['fixture-a']);assert.equal(name.nameOnlyExcursionsLimited,true);
+ assert.equal(lookupCanonicalBookings(sql,{limit:20}),null);assert.equal(lookupCanonicalBookings(sql,{phone:'x'}),null);assert.equal(lookupCanonicalBookings(sql,{name:'Fixture',limit:21}),null);
+});
+test('private scope lookup validates filters and venue query; no writes, duplicate params or arbitrary SQL',async()=>{
+ const calls=[];
+ const host=createPrivateDispatchReadHost({isReady:()=>true,list:()=>assert.fail(),read:()=>assert.fail(),excursions:()=>assert.fail(),lookup:async q=>{calls.push(q);return {status:'ok',matches:[]}},venueStatus:async q=>{calls.push(q);return {status:'ok',accounts:[]}}});
+ const read=path=>host(new Request(base+path),{});
+ assert.equal((await read('/api/driver/bookings?scope=lookup&name=Fixture&limit=5')).status,200);
+ assert.equal((await read('/api/driver/bookings?scope=venueStatus&query=Fixture&periodStart=2026-12-28')).status,200);
+ for(const path of ['/api/driver/bookings?scope=lookup','/api/driver/bookings?scope=lookup&name=A','/api/driver/bookings?scope=lookup&name=Fixture&name=Other','/api/driver/bookings?scope=lookup&name=Fixture&sql=SELECT','/api/driver/bookings?scope=venueStatus&query=Fixture&periodStart=2026-12-29'])assert.equal((await read(path)).status,400);
+ assert.deepEqual(calls,[{name:'Fixture',limit:5},{query:'Fixture',periodStart:'2026-12-28'}]);
+});
+test('read-only venue balance distinguishes canonical unbilled total from provider-synced order and no invoice',t=>{
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());const sql={exec(q,...args){return {toArray:()=>db.prepare(q).all(...args)}}};
+ db.exec('CREATE TABLE venue_receivables(account_id TEXT,period_start TEXT,state TEXT,record TEXT);CREATE TABLE venue_invoice_outbox(account_id TEXT,period_start TEXT,state TEXT,record TEXT)');
+ const a={id:'fixture',customerId:'private-customer'},period='2026-12-28';
+ for(const fare of [2250,2375])db.prepare('INSERT INTO venue_receivables VALUES (?,?,?,?)').run(a.id,period,'unbilled',JSON.stringify({fareCents:fare}));
+ db.prepare('INSERT INTO venue_invoice_outbox VALUES (?,?,?,?)').run(a.id,period,'order_open',JSON.stringify({customerId:a.customerId,orderId:'private-order',syncedPlan:{totalCents:2375,lines:[{}]}}));
+ const out=venueBalancePreview(sql,a,period);assert.deepEqual(out.totals,[{state:'unbilled',rideCount:2,totalCents:4625}]);assert.deepEqual(out.providerSync,{state:'order_open',syncedTotalCents:2375,syncedRideCount:1,orderExists:true,invoiceExists:false,pending:false,customerMatches:true});assert.equal(JSON.stringify(out).includes('private-customer'),false);
 });
