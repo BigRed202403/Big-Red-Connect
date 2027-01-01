@@ -1055,7 +1055,7 @@ export class BookingCoordinator extends ReservationLock {
      if(options.ownerCorrection!==true||!['completed','cancelled'].includes(old.status)||old.payerKind==='venue'||old.sharedPaymentVersion||(old.paidCents??0)>0||(old.reservationRequiredCents??0)>0||old.refundStatus||this.paymentIntents.get(c.id,'balance')||this.paymentIntents.get(c.id,'reservation')||this.hostedBalance.get(c.id)||this.hostedCheckout.get(c.id)||this.sql.exec('SELECT attempt_id FROM shared_square_checkouts WHERE booking_id=? LIMIT 1',c.id).toArray().length||![startMs,endMs,bufferMs].every(whole))return fail('reopening requires financial review');
      next={...old,status:'confirmed',window:{startMs,endMs},bufferMs,paymentStatus:'not_due'};
      delete next.finalFare;
-     lock={action:'reserve',id:c.id,startMs,endMs,bufferMs};
+     lock={action:'reserve',id:c.id,startMs,endMs,bufferMs,reopen:true};
     }else if(c.action==='standard_extend_active'){
      const {endMs}=input;
      if(old.status!=='active'||old.payerKind==='venue'||!whole(endMs)||endMs<=now)return fail('invalid active standard amendment');
