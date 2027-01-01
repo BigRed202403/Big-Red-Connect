@@ -124,7 +124,7 @@ test('actual coordinator SQLite venue manager persists inactive encrypted draft,
  assert.equal((await lock.classifyManagedVenue({text:'SYNTHETIC VENUE',phone:'+15555550123',id:'ACfixture',eventAt:Date.now()})).kind,'ordinary');
 });
 
-test('actual coordinator independently activates and suspends two synthetic venues using strictly mocked Square reads',async t=>{
+for(const intake of ['true','false'])test('actual coordinator venue activation and manual ride with SMS intake '+intake,async t=>{
  const providerCalls=[];
  const outboundService=async req=>{
   const u=new URL(req.url);providerCalls.push([req.method,u.pathname]);
@@ -136,7 +136,7 @@ test('actual coordinator independently activates and suspends two synthetic venu
   return new Response('Unexpected mutation',{status:403});
  };
  const email='owner@example.test',actor={role:'owner',id:email};
- const mf=fixture(t,{EXCURSION_ENVIRONMENT:'production',EXCURSION_ADMIN_ENABLED:'true',EXCURSION_OWNER_EMAIL:email,EXCURSION_PHONE_KEY_HEX:'7'.repeat(64),EXCURSION_STANDARD_BOOKINGS_READY:'true',EXCURSION_SHARED_DISPATCH_READY:'true',EXCURSION_LEGACY_BOOKINGS_FENCED:'true',EXCURSION_VENUE_BILLING_ENABLED:'true',BRC_VENUE_INTAKE_ENABLED:'true',EXCURSION_VENUE_BILLING_LIVE_ENABLED:'true',EXCURSION_VENUE_WEBHOOK_SIGNATURE_KEY:'fixture-webhook-key',SQUARE_LIVE_ACCESS_TOKEN:'fixture-only',SQUARE_LIVE_LOCATION_ID:'fixture-location',SQUARE_LIVE_API_VERSION:'2026-01-22'},false,{outboundService});
+ const mf=fixture(t,{EXCURSION_ENVIRONMENT:'production',EXCURSION_ADMIN_ENABLED:'true',EXCURSION_OWNER_EMAIL:email,EXCURSION_PHONE_KEY_HEX:'7'.repeat(64),EXCURSION_STANDARD_BOOKINGS_READY:'true',EXCURSION_SHARED_DISPATCH_READY:'true',EXCURSION_LEGACY_BOOKINGS_FENCED:'true',EXCURSION_VENUE_BILLING_ENABLED:'true',BRC_VENUE_INTAKE_ENABLED:intake,EXCURSION_PRODUCTION_RIDER_AUTH_ENABLED:'true',EXCURSION_REVIEWED_IDENTITY_READY:'true',EXCURSION_QUO_INBOUND_ENABLED:'true',EXCURSION_LEGACY_PROFILE_FENCED:'true',EXCURSION_TRANSACTIONAL_PROFILE_READY:'true',EXCURSION_STANDARD_MANUAL_READY:'true',EXCURSION_STANDARD_SETTLEMENT_ENABLED:'true',EXCURSION_VENUE_BILLING_LIVE_ENABLED:'true',EXCURSION_VENUE_WEBHOOK_SIGNATURE_KEY:'fixture-webhook-key',SQUARE_LIVE_ACCESS_TOKEN:'fixture-only',SQUARE_LIVE_LOCATION_ID:'fixture-location',SQUARE_LIVE_API_VERSION:'2026-01-22'},false,{outboundService});
  const lock=(await mf.getDurableObjectNamespace('RESERVATION_LOCK')).getByName('BIG_RED');
  const cmd=(action,accountId,expectedRevision,extra={})=>lock.venueAccountManager(actor,{action,accountId,expectedRevision,...extra});
  for(const id of ['a','b']){
@@ -144,9 +144,28 @@ test('actual coordinator independently activates and suspends two synthetic venu
   assert.equal((await cmd('save',id,0,{account:record})).account.status,'draft');
   assert.equal((await cmd('verify',id,1)).status,'ok');assert.equal((await cmd('activate',id,2,{explicitActivation:true})).account.status,'active');
  }
+ if(intake==='true'){
  const e={text:'TEST VENUE A',id:'ACfixture',eventAt:Date.now(),phone:'+15555550123'};
  assert.equal((await lock.classifyManagedVenue(e)).kind,'inquiry');assert.equal((await lock.classifyManagedVenue({...e,phone:'+15555550124'})).kind,'blocked');
  assert.equal((await cmd('suspend','a',3)).account.status,'suspended');assert.equal((await lock.classifyManagedVenue(e)).kind,'blocked');assert.equal((await lock.classifyManagedVenue({...e,text:'TEST VENUE B'})).kind,'inquiry');
  assert.equal((await lock.classifyManagedVenue({...e,text:'RED'})).kind,'ordinary');
+ }else{
+  const now=Date.now(),id='fixture-manual-ride',booking={id,type:'ASAP',source:'MANUAL',status:'REQUESTED',createdAt:new Date(now).toISOString(),updatedAt:new Date(now).toISOString(),rider:{riderId:null,name:'Synthetic rider',phone:'4055550100'},pricing:{estimate:20.5},metrics:{minutes:20},metadata:{verifiedPositioningMinutes:10}};
+  assert.equal((await lock.classifyManagedVenue({text:'TEST VENUE A',id:'ACfixture',eventAt:now,phone:'+15555550123'})).kind,'ordinary');
+  assert.equal((await lock.createManualStandard(actor,null,'a'.repeat(64),booking)).status,'requested');
+  const window={startMs:now+60000,endMs:now+90*60000,bufferMs:5*60000};
+  const sponsor={accountId:'a',manualRequesterPhone:'+15555550123',requesterVerified:true,sponsorshipConfirmed:true,reviewedFareCents:2050};
+  const accept={id,status:'ACCEPTED',expectedRevision:1,commandId:'manual-accept',window,sponsor};
+  assert.equal((await lock.transitionDriverStandard(actor,{...accept,sponsor:{...sponsor,manualRequesterPhone:'+15555550124'}})).status,'conflict');
+  assert.equal((await lock.transitionDriverStandard(actor,accept)).status,'updated');
+  assert.equal((await lock.transitionDriverStandard(actor,accept)).status,'updated');
+  assert.equal((await lock.transitionDriverStandard(actor,{id,status:'PICKED_UP',expectedRevision:2,commandId:'manual-pickup'})).status,'updated');
+  const complete={id,status:'COMPLETED',expectedRevision:3,commandId:'manual-completion'};
+  assert.equal((await lock.transitionDriverStandard(actor,complete)).status,'updated');
+  assert.equal((await lock.transitionDriverStandard(actor,complete)).status,'updated');
+  const batches=await lock.runVenueCommand(actor,{action:'list'});
+  assert.equal(batches.length,1);assert.equal(batches[0].accountId,'a');assert.equal(batches[0].totalCents,2050);assert.equal(batches[0].count,1);
+  assert.equal((await cmd('suspend','a',3)).account.status,'suspended');
+ }
  assert.equal(providerCalls.length,28);assert.ok(providerCalls.every(([method,path])=>method==='GET'||method==='POST'&&['/v2/orders/search','/oauth2/token/status'].includes(path)));
 });
