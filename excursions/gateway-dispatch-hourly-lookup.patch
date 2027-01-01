@@ -1,0 +1,101 @@
+--- a/dispatch-automation.js
++++ b/dispatch-automation.js
+@@ -1215,16 +1215,30 @@
+  const fields=['accountId','manualRequesterPhone','requesterVerified','sponsorshipConfirmed','reviewedFareCents',...(Object.hasOwn(s??{},'aboveThresholdApproved')?['aboveThresholdApproved']:[])];
+  return dispatchKeys(s,fields)&&typeof s.accountId==='string'&&/^[A-Za-z0-9_-]{1,200}$/.test(s.accountId)&&typeof s.manualRequesterPhone==='string'&&/^\+[1-9][0-9]{7,14}$/.test(s.manualRequesterPhone)&&s.requesterVerified===true&&s.sponsorshipConfirmed===true&&dispatchWhole(s.reviewedFareCents)&&s.reviewedFareCents>0&&(!Object.hasOwn(s,'aboveThresholdApproved')||s.aboveThresholdApproved===true);
+ }
++function validManualExcursionCommand(c){
++ if(!object(c))return false;
++ if(c.action==='quote')return dispatchKeys(c,['action','draft'])&&object(c.draft);
++ if(c.action==='recover')return dispatchKeys(c,['action','requestId'])&&dispatchCommandId(c.requestId)&&c.requestId.length<=80;
++ if(c.action!=='create'||!dispatchKeys(c,['action','draft','requestId','estimate','consent'])||!object(c.draft)||!dispatchCommandId(c.requestId)||c.requestId.length>80)return false;
++ return dispatchKeys(c.estimate,['estimatedTotalCents','pickupFeeCents','minimumMinutes','policyVersion'])&&dispatchWhole(c.estimate.estimatedTotalCents)&&dispatchWhole(c.estimate.pickupFeeCents)&&[60,120].includes(c.estimate.minimumMinutes)&&typeof c.estimate.policyVersion==='string'&&dispatchKeys(c.consent,['accepted','method'])&&c.consent.accepted===true&&['written','verbal','in_person'].includes(c.consent.method);
++}
+ function validBookingBody(body,method,workflow=false){
+  if(!object(body))return false;
+  if(method==='POST'){
+   if(body.action==='quote')return dispatchKeys(body,['action','draft'])&&object(body.draft);
++  if(body.action==='excursionManual')return workflow&&dispatchKeys(body,['action','command'])&&validManualExcursionCommand(body.command);
+   if(body.action==='historicalVenueImport')return workflow&&dispatchKeys(body,['action','draft','sourceReference','serviceDate','confirmedCompleted','sponsor'])&&object(body.draft)&&body.draft.scheduledFor===null&&body.draft.tracking===false&&body.draft.venueSponsorshipRequired===true&&typeof body.sourceReference==='string'&&/^AC[A-Za-z0-9_-]{1,126}$/.test(body.sourceReference)&&typeof body.serviceDate==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(body.serviceDate)&&body.confirmedCompleted===true&&validManualSponsor(body.sponsor);
+ 
+   return body.action==='create'&&dispatchKeys(body,['action','draft','requestId','estimateCents'])&&object(body.draft)&&dispatchCommandId(body.requestId)&&dispatchWhole(body.estimateCents);
+  }
+  if(method==='PUT'&&body.action==='paymentReview')return workflow&&dispatchKeys(body,['action','payment'])&&object(body.payment)&&!Object.hasOwn(body.payment,'bookingId')&&['read','manual','manual_refund','square_inspect','square_refund_verify','alternate_no_transfer','alternate_approve'].includes(body.payment.action);
+  if(method!=='PUT'||!dispatchCommandId(body.commandId)||!dispatchWhole(body.expectedRevision)||body.expectedRevision<1)return false;
++ if(body.action==='reviewExcursion'){
++  const approve=body.reviewAction==='approve';
++  return workflow&&['approve','decline','renew'].includes(body.reviewAction)&&dispatchKeys(body,['action','reviewAction','expectedRevision','commandId',...(approve?['reviewed','repositionMinutes']:[])])&&(!approve||(body.reviewed===true&&dispatchWhole(body.repositionMinutes)&&body.repositionMinutes<=180));
++ }
++ if(body.action==='timeExcursion')return workflow&&dispatchKeys(body,['action','timingAction','expectedRevision','commandId'])&&['arrive','start','finish','no_show'].includes(body.timingAction);
++ if(body.action==='cancelExcursion')return workflow&&dispatchKeys(body,['action','expectedRevision','commandId']);
+  if(body.action==='amendExcursion')return dispatchKeys(body,['action','patch','commandId','expectedRevision','estimateCents','reviewed'])&&object(body.patch)&&Object.keys(body.patch).length>0&&Object.keys(body.patch).every(k=>['pickupMs','durationMinutes','passengers','pickup','dropoff','description','status','customerName','contactPhone'].includes(k))&&body.reviewed===true&&(body.estimateCents===null||dispatchWhole(body.estimateCents));
+  if(body.action==='edit')return (dispatchKeys(body,['action','draft','commandId','expectedRevision','estimateCents'])&&object(body.draft)||dispatchKeys(body,['action','patch','commandId','expectedRevision','estimateCents'])&&object(body.patch)&&Object.keys(body.patch).length>0&&Object.keys(body.patch).every(k=>['name','phone','pickup','dropoff','stops','scheduledFor','passengers','luggageCount','notes','manualTimeText','tracking','fareCents','paymentMethod','passengerPhone'].includes(k)))&&(body.estimateCents===null||dispatchWhole(body.estimateCents));
+  if(body.action!=='transition'||!RIDE_STATUSES.has(body.status))return false;
+@@ -1677,11 +1691,25 @@
+  const now=Date.now();
+  return {...routeInput,scheduledFor:new Date(now+Math.ceil(positioning)*60000).toISOString(),immediateDispatchStartMs:started};
+ }
++// Hourly service protects the entire retained interval, not just drive time.
++// Positioning is verified server-side; the review command cannot shorten it.
++async function hourlyConflictInput(env,d,bookingId,reviewedPosition){
++ if(!Number.isSafeInteger(d?.pickupMs)||d.pickupMs<=Date.now()||!Number.isSafeInteger(d.durationMinutes)||d.durationMinutes<60||d.durationMinutes>1440||d.durationMinutes%15)return {error:'Verified future excursion schedule required'};
++ let candidate;
++ try{candidate=normalizeConflictBody({scheduledFor:new Date(d.pickupMs).toISOString(),pickup:d.pickup,dropoff:d.dropoff,stops:stopAddresses(d.stops),...(bookingId?{bookingId}:{}),bufferMinutes:15})}catch{return {error:'Invalid excursion schedule'}}
++ if(!candidate)return {error:'Excursion itinerary incomplete for Conflict Guard'};
++ let position;
++ try{position=Math.ceil(Number((await googleDirections(env,HQ,candidate.pickup)).minutes))}catch{return {error:'Unable to verify excursion pickup positioning'}}
++ if(!Number.isSafeInteger(position)||position<0||position>180)return {error:'Unverified excursion pickup positioning'};
++ if(reviewedPosition!==undefined){if(!Number.isSafeInteger(reviewedPosition)||reviewedPosition<position||reviewedPosition>180)return {error:'Excursion positioning changed; review the updated interval'};position=reviewedPosition}
++ return {...candidate,repositionMinutes:position,excursionDurationMinutes:d.durationMinutes,immediateDispatchStartMs:d.pickupMs-position*60000};
++}
+ async function writeConflictInput(env,p){
+  if(!object(p))return null;
+  if(p.operation==='create'){
+   if(!validBookingBody(p.data,'POST',true))return {error:'Secure quote/create command required'};
+   if(p.data.action==='quote'||p.data.action==='historicalVenueImport')return null;
++  if(p.data.action==='excursionManual')return p.data.command.action==='create'?hourlyConflictInput(env,p.data.command.draft):null;
+   const d=p.data.draft;
+   if(d.scheduledFor===null)return immediateConflictInput(env,d);
+   if(typeof d.scheduledFor!=='string'||!Number.isFinite(Date.parse(d.scheduledFor)))return {error:'Valid scheduled pickup or explicit ASAP required'};
+@@ -1694,6 +1722,11 @@
+   if(data.action==='transition'&&(data.status!=='ACCEPTED'||data.correctFare===true))return null;
+   const existing=await readBookingForWriteGuard(env,p.bookingId);
+   if(existing.revision!==data.expectedRevision)return {error:'Booking revision changed; reload before retrying'};
++  if(['reviewExcursion','timeExcursion','cancelExcursion'].includes(data.action)){
++   if(existing.type!=='EXCURSION')return {error:'Excursion operation requires an excursion booking'};
++   if(data.action==='timeExcursion'||data.action==='cancelExcursion'||data.reviewAction==='decline')return null;
++   return hourlyConflictInput(env,{pickupMs:existing.pickupMs,durationMinutes:existing.durationMinutes,pickup:existing.itinerary?.pickup,dropoff:existing.itinerary?.dropoff,stops:existing.itinerary?.stops??[]},p.bookingId,data.reviewAction==='approve'?data.repositionMinutes:undefined);
++  }
+   if(data.action==='amendExcursion'){
+    if(existing.type!=='EXCURSION')return {error:'Excursion amendment requires an excursion booking'};
+    const d=data.patch;
+@@ -2283,6 +2316,29 @@
+       return step.do('returning SMS queue control', {retries:{limit:0,delay:'1 second'},timeout:'60 seconds'}, () => runReturningQueueControl(p,this.env));
+     }
+ 
++    // Owner-account Workflow only. The public HTTP dispatcher never exposes
++    // these scoped private read queries or the venue registry.
++    if (['findRides','venueStatus'].includes(p?.operation)) {
++      const keys=p.operation==='findRides'?['name','phone','date','status','limit']:['query','periodStart'];
++      if(!dispatchKeys(p,['operation','query'])||!object(p.query)||Object.keys(p.query).some(k=>!keys.includes(k))||Object.entries(p.query).some(([k,v])=>k==='limit'?!Number.isSafeInteger(v)||v<1||v>20:typeof v!=='string'||v.length>100))return {ok:false,status:400,error:'Invalid scoped owner lookup'};
++      return step.do('private scoped owner lookup',{retries:{limit:0,delay:'1 second'},timeout:'30 seconds'},async()=>{
++        if(!this.env.DISPATCH_BOOKINGS)return {ok:false,status:503,error:'Private lookup unavailable'};
++        const query=new URLSearchParams({scope:p.operation==='findRides'?'lookup':'venueStatus',...p.query});
++        const response=await this.env.DISPATCH_BOOKINGS.fetch(SERVICES.bookings+'/api/driver/bookings?'+query.toString(),{method:'GET',headers:{'Accept':'application/json'}});
++        if(!(response.headers.get('Content-Type')||'').includes('application/json')){await response.body?.cancel();return {ok:false,status:response.status,error:'Unexpected private lookup response'}}
++        const data=await response.json();
++        return {ok:response.ok&&data?.status==='ok',status:response.status,data};
++      });
++    }
++
++    if (p?.operation === 'excursionConflictCheck') {
++      const fields=['operation','pickupMs','durationMinutes','pickup','dropoff','stops',...(Object.hasOwn(p,'bookingId')?['bookingId']:[])];
++      if(!dispatchKeys(p,fields)||!Array.isArray(p.stops)||p.stops.length>3||(p.bookingId!==undefined&&!ID.test(String(p.bookingId))))return {ok:false,status:400,error:'Invalid excursion conflict request'};
++      return step.do('hourly excursion conflict preview',{retries:{limit:0,delay:'1 second'},timeout:'60 seconds'},async()=>{
++        try{const input=await hourlyConflictInput(this.env,p,p.bookingId);if(input.error)return {ok:false,status:400,error:input.error};return {ok:true,data:{...(await buildConflictCheck(this.env,input)),repositionMinutes:input.repositionMinutes}}}catch{return {ok:false,status:503,error:'Excursion Conflict Guard unavailable'}}
++      });
++    }
++
+     // BRING_BIG_RED_ONLINE_V1
+     if (p?.operation === 'bringOnline') {
+       validateWorkflowShiftMode('online', p.mode);
