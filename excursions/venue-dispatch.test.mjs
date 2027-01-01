@@ -90,3 +90,31 @@ test('private managed-account authorization reaches existing atomic payer approv
  assert.equal((await c.transitionDriverStandard(actor,command,now,{id:'managed',active:true})).status,'updated');
  assert.equal(JSON.parse(db.prepare('SELECT approval FROM venue_payer_approvals WHERE booking_id=?').get(id).approval).accountId,'managed');
 });
+
+test('owner sponsored itinerary correction preserves the approved fare and settled journal',async t=>{
+ const {c,db,id,transition,window}=fixture(t);
+ assert.equal((await transition('ACCEPTED',1,now,{window,sponsor})).status,'updated');
+ const edit=(rev,commandId,changes,at,slot)=>c.standardRiders.editDriver(actor,{id,expectedRevision:rev,commandId,changes,window:slot},at);
+ assert.equal(edit(2,'bad-fare',{dropoff:{address:'B'},pricing:{estimate:22}},now,window).status,'conflict');
+ assert.equal(edit(2,'correct-route',{dropoff:{address:'B'},pricing:{estimate:20.5}},now,window).status,'updated');
+ assert.equal((await transition('PICKED_UP',3,now+10*minute)).status,'updated');
+ assert.equal((await transition('COMPLETED',4,now+30*minute)).status,'updated');
+ const journal=db.prepare('SELECT record FROM venue_receivables').get().record;
+ assert.equal(edit(5,'historical-route',{dropoff:{address:'Corrected B'}},now+31*minute).status,'updated');
+ assert.equal(db.prepare('SELECT record FROM venue_receivables').get().record,journal);
+ assert.equal(c.readDriverStandard(actor,id).booking.venueBilling.approvedFareCents,2050);
+});
+
+test('pending sponsored fare correction requires a fresh sponsor review; pre-pickup status correction retains approval',async t=>{
+ const {c,db,id,transition,window}=fixture(t);
+ const edit=(rev,commandId,terms)=>c.standardRiders.editDriver(actor,{id,expectedRevision:rev,commandId,changes:{terms}},now);
+ assert.equal(edit(1,'correct-fare',{fareCents:2200}).status,'updated');
+ assert.equal((await transition('ACCEPTED',2,now,{window,sponsor})).status,'conflict');
+ assert.equal((await transition('ACCEPTED',2,now,{window,sponsor:{...sponsor,reviewedFareCents:2200}})).status,'updated');
+ assert.equal((await transition('ENROUTE',3,now+2*minute)).status,'updated');
+ assert.equal((await transition('ACCEPTED',4,now+3*minute)).status,'updated');
+ assert.equal(c.readDriverStandard(actor,id).booking.venueBilling.approvedFareCents,2200);
+ assert.equal((await transition('PICKED_UP',5,now+4*minute)).status,'updated');
+ assert.equal((await transition('ACCEPTED',6,now+5*minute)).status,'conflict');
+ assert.equal(db.prepare('SELECT count(*) n FROM venue_receivables').get().n,0);
+});

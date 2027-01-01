@@ -10,3 +10,11 @@ test('owner-reviewed request cannot alter quote, forge identity, or bypass gate'
  assert.equal((await host(req(),{on:true})).status,200);assert.equal(calls,1);
  const rider=createOwnerExcursionReviewHost({origin,authenticate:async()=>({role:'rider',id:'rider'}),isReady:()=>true,dispatch:()=>assert.fail()});assert.equal((await rider(req(),{})).status,401);
 });
+
+test('amendment requires owner review, strict patch, and explicit changed quote acceptance',async()=>{
+ const change={id:'booking-a',action:'amend',commandId:'edit-a',expectedRevision:2,reviewed:true,patch:{durationMinutes:135},estimateCents:null};
+ const host=createOwnerExcursionReviewHost({origin,authenticate:async()=>actor,isReady:()=>true,dispatch:async(a,b)=>b.estimateCents===13500?{ok:true,revision:3}:{status:'quote_changed',estimateCents:13500}});
+ for(const b of [{...change,reviewed:false},{...change,patch:{paidCents:6000}},{...change,patch:{status:'completed'}},{...change,patch:{durationMinutes:133}}])assert.equal((await host(req(b),{})).status,400);
+ const quote=await host(req(change),{});assert.equal(quote.status,409);assert.deepEqual(await quote.json(),{status:'quote_changed',estimateCents:13500});
+ assert.equal((await host(req({...change,estimateCents:13500}),{})).status,200);
+});

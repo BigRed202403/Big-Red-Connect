@@ -40,6 +40,10 @@ export class ReservationLock {
     if(c.action==="confirm") {
       if(current.state!=="hold"||conflict(current.start_ms,current.end_ms)) return fail("confirmation blocked");
       sql.exec("UPDATE reservations SET state='confirmed',expires_ms=NULL WHERE id=?",c.id);
+    } else if(c.action==="reschedule_hold") {
+      const {startMs,endMs,bufferMs=0,expiresMs}=c;
+      if(!ownerCorrection||current.state!=="hold"||!valid(startMs)||!valid(endMs)||startMs<now||endMs<=startMs||!valid(bufferMs)||bufferMs>=endMs-startMs||!valid(expiresMs)||expiresMs<=now||expiresMs>current.expires_ms||expiresMs>=endMs||conflict(startMs,endMs))return fail("hold reschedule blocked");
+      sql.exec("UPDATE reservations SET start_ms=?,end_ms=?,buffer_ms=?,expires_ms=? WHERE id=?",startMs,endMs,bufferMs,expiresMs,c.id);
     } else if(c.action==="reschedule") {
       const {startMs,endMs,bufferMs=0}=c;
       if(current.state!=="confirmed"||!valid(startMs)||!valid(endMs)||endMs<=Math.max(startMs,now)||!valid(bufferMs)||bufferMs>=endMs-startMs||conflict(startMs,endMs))return fail("reschedule blocked");

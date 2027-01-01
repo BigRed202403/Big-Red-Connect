@@ -42,3 +42,12 @@ test('only exact requested owner ASAP can be excluded; other active unsafe rides
  assert.equal((await setup({rows:[asap],board:{bookings:[{}]}}).request(query)).status,409);
  assert.equal((await s.request(query+'&view=owner')).status,400);
 });
+
+test('exact private excursion read falls back only from an absent standard ID',async()=>{
+ const view={id:'excursion-a',revision:4,status:'requested',pickupMs:Date.parse('2030-01-01T12:00:00Z'),itinerary:{pickup:'A',dropoff:'B'}};
+ const host=createPrivateDispatchReadHost({isReady:()=>true,list:async()=>[],read:async()=>null,readExcursion:async id=>id===view.id?view:null,excursions:async()=>({bookings:[view]})});
+ const response=await host(new Request(base+'/api/bookings/excursion-a'),{});
+ assert.deepEqual(await response.json(),{booking:{...view,type:'EXCURSION'},revision:4});
+ assert.equal((await host(new Request(base+'/api/bookings/other'),{})).status,404);
+ assert.equal((await host(new Request(base+'/api/driver/bookings?scope=active'),{})).status,409);
+});

@@ -630,3 +630,36 @@ test('renewal queues exactly one rider update, and provider drain is consent gat
  const delivered=[];await lock.notices.drain({send:async r=>{delivered.push(r.event_key);return 'accepted'},canPush:async id=>id===rider.id,clock:()=>at+2});
  assert.deepEqual(delivered,[key]);assert.equal(db.prepare('SELECT state FROM booking_notifications WHERE event_key=?').get(key).state,'accepted');
 });
+
+test('owner excursion amendment is revision-bound, idempotent, and preserves payment and conflicting holds',t=>{
+ const {lock,db,cmd}=fixture(t),owner={role:'owner',id:'owner'},rider={role:'rider',id:'rider'},pricing={pickupFeeCents:0,minimumMinutes:60,pickupTravelMinutes:15};
+ for(const [id,offset] of [['a',0],['b',180*m]]){
+  assert.equal(lock.executeGeneralRiderRequest({id,action:'request',commandId:id+'-request',expectedRevision:0,input:{...request,pickupMs:pickup+offset,acknowledged:true}},rider,now).ok,true);
+  assert.equal(lock.executeOwnerExcursionReview({id,action:'approve',commandId:id+'-approve',expectedRevision:1,reviewed:true,repositionMinutes:15},owner,{holdMinutes:60,bufferMinutes:15},now).ok,true);
+ }
+ const change={id:'a',action:'amend',commandId:'edit-a',expectedRevision:2,reviewed:true,patch:{durationMinutes:135},estimateCents:null};
+ assert.equal(lock.executeOwnerExcursionAmend(change,rider,pricing,now).ok,false);
+ assert.deepEqual(lock.executeOwnerExcursionAmend(change,owner,pricing,now),{status:'quote_changed',estimateCents:13500});
+ const approved={...change,estimateCents:13500};
+ const result=lock.executeOwnerExcursionAmend(approved,owner,pricing,now);
+ assert.deepEqual(result,{ok:true,revision:3});
+ assert.deepEqual(lock.executeOwnerExcursionAmend(approved,owner,pricing,now+1),result);
+ assert.equal(lock.executeOwnerExcursionAmend({...approved,commandId:'stale'},owner,pricing,now).ok,false);
+ assert.equal(lock.executeOwnerExcursionAmend({...approved,commandId:'conflict',expectedRevision:3,patch:{durationMinutes:180},estimateCents:18000},owner,pricing,now).ok,false);
+ const row=lock.readOwnerExcursionAmendment(owner,'a');
+ assert.equal(row.booking.durationMinutes,135);assert.equal(row.booking.paidCents,0);assert.equal(row.booking.holdExpiresMs,now+60*m);
+ assert.equal(db.prepare("SELECT count(*) AS n FROM excursion_owner_amendments").get().n,1);
+ assert.equal(db.prepare("SELECT end_ms FROM reservations WHERE id='a'").get().end_ms,pickup+150*m);
+});
+
+test('unpaid cancelled excursion can return to request; previous cancellation and revision survive',t=>{
+ const {lock,db}=fixture(t),owner={role:'owner',id:'owner'},rider={role:'rider',id:'rider'};
+ const id='cancelled-a';
+ assert.equal(lock.executeGeneralRiderRequest({id,action:'request',commandId:'request-a',expectedRevision:0,input:{...request,acknowledged:true}},rider,now).ok,true);
+ assert.equal(lock.executeOwnerExcursionReview({id,action:'decline',commandId:'decline-a',expectedRevision:1},owner,{holdMinutes:60,bufferMinutes:15},now).ok,true);
+ const c={id,action:'amend',commandId:'correct-a',expectedRevision:2,reviewed:true,patch:{status:'requested'},estimateCents:null};
+ assert.equal(lock.executeOwnerExcursionAmend(c,owner,null,now+1).ok,true);
+ assert.equal(lock.readOwnerExcursionAmendment(owner,id).booking.status,'requested');
+ assert.equal(JSON.parse(db.prepare('SELECT previous_record FROM excursion_owner_amendments').get().previous_record).status,'cancelled');
+ assert.equal(db.prepare('SELECT count(*) n FROM reservations').get().n,0);
+});

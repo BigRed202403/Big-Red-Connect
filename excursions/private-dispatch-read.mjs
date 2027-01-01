@@ -25,7 +25,7 @@ function project(row,{forConflict=false,allowHistorical=false}={}){
   ...(!forConflict&&b.venuePending?{venuePending:b.venuePending}:{}),
   metadata:{estimateMinutes:minutes??null,planBy:forConflict?'pickup':b.metadata?.planBy??null,notes:typeof b.metadata?.notes==='string'?b.metadata.notes:'',luggageCount:b.metadata?.luggageCount??null}};
 }
-export function createPrivateDispatchReadHost({list,read,excursions,isReady}={}){
+export function createPrivateDispatchReadHost({list,read,readExcursion,excursions,isReady}={}){
  if([list,read,excursions,isReady].some(f=>typeof f!=='function'))throw Error('Trusted dispatch read services required');
  return async(req,env)=>{
   const u=new URL(req.url);
@@ -63,6 +63,7 @@ export function createPrivateDispatchReadHost({list,read,excursions,isReady}={})
    const prefix='/api/bookings/',bookingId=u.pathname.startsWith(prefix)?u.pathname.slice(prefix.length):'';
    if(!id(bookingId)||u.search)return json({error:'not found'},404);
    const row=await read(bookingId);
+   if(!row&&typeof readExcursion==='function'){const view=await readExcursion(bookingId);if(view?.id===bookingId)return json({booking:{...view,type:'EXCURSION'},revision:view.revision});}
    if(!row||row.booking?.id!==bookingId)return json({error:'not found'},404);
    return json({booking:project(row,{allowHistorical:true}),revision:row.revision});
   }catch{return json({error:'Dispatch review required; use secure Command Center'},503)}

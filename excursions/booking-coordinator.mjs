@@ -6,7 +6,8 @@ import {sharedLedgerEnabled,sharedLedgerOwnerAuthorized,alternateApprovalEnabled
 import {createSquareHostedCheckout,createLiveSquareHostedCheckout} from './square-hosted-checkout.mjs';
 import {manualExcursionActorAuthorized} from './manual-excursion-gate.mjs';
 import {riderPreview} from './rider-request.mjs';
-import {POLICY} from './domain.mjs';
+import {POLICY,protectedWindow,quote as excursionQuote} from './domain.mjs';
+import {validExcursionPatch} from './owner-excursion-review-host.mjs';
 import {readCoordinatorPaymentHistory} from './coordinator-payment-history.mjs';
 import {assertCollectiblePaymentReference,assertUnusedLegacyPaymentReference} from './legacy-payment-reference-guard.mjs';
 import {SharedPaymentStore} from './shared-payment-store.mjs';
@@ -66,6 +67,7 @@ export class BookingCoordinator extends ReservationLock {
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_rider_owners (booking_id TEXT PRIMARY KEY, rider_id TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS owner_excursion_closed_attempts (booking_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS owner_excursion_requests (booking_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, rider_id TEXT NOT NULL, request_hash TEXT NOT NULL, consent TEXT NOT NULL, created_ms INTEGER NOT NULL, result TEXT NOT NULL)');
+  this.sql.exec('CREATE TABLE IF NOT EXISTS excursion_owner_amendments (booking_id TEXT NOT NULL, prior_revision INTEGER NOT NULL, actor_id TEXT NOT NULL, amended_ms INTEGER NOT NULL, previous_record TEXT NOT NULL, PRIMARY KEY(booking_id,prior_revision))');
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_commands (command_id TEXT PRIMARY KEY, payload TEXT NOT NULL, result TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_projection (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, record TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS payment_references (reference TEXT PRIMARY KEY, booking_id TEXT NOT NULL)');
@@ -963,6 +965,70 @@ export class BookingCoordinator extends ReservationLock {
    return this.commit(command,now);
   });
  }
+ // Owner-only correction. Canonical schedule and dispatch lock are updated atomically;
+ // deposited/settled terms and verified actual start/end times are never overwritten.
+ readOwnerExcursionAmendment(actor,id){
+  if(actor?.role!=='owner'||!nonempty(actor.id)||!nonempty(id)||this.standardRiders.isManaged(id))return null;
+  const row=this.sql.exec('SELECT revision,record FROM booking_state WHERE id=?',id).toArray()[0];
+  if(!row)return null;const booking=JSON.parse(row.record);return booking.kind==='standard'?null:{revision:row.revision,booking};
+ }
+ executeOwnerExcursionAmend(c,actor,pricing,now=Date.now()){
+  if(actor?.role!=='owner'||!nonempty(actor.id)||!nonempty(c?.id)||!nonempty(c.commandId)||!whole(c.expectedRevision)||c.action!=='amend'||c.reviewed!==true||!validExcursionPatch(c.patch)||!(c.estimateCents===null||whole(c.estimateCents)))return {ok:false,error:'invalid amendment'};
+  const command={id:c.id,action:'owner_excursion_amend',commandId:c.commandId,expectedRevision:c.expectedRevision,input:{patch:c.patch,estimateCents:c.estimateCents,actorId:actor.id}};
+  return this.storage.transactionSync(()=>{
+   const sql=this.sql,prior=sql.exec('SELECT payload,result FROM booking_commands WHERE command_id=?',c.commandId).toArray()[0];
+   if(prior)return prior.payload===JSON.stringify(command)?JSON.parse(prior.result):{ok:false,error:'idempotency conflict'};
+   const row=this.readOwnerExcursionAmendment(actor,c.id);if(!row||row.revision!==c.expectedRevision)return {ok:false,error:'stale revision'};
+   const old=row.booking,patch=c.patch,terminal=['completed','cancelled','expired','awaiting_balance'].includes(old.status),active=old.status==='active';
+   const next={...old,itinerary:{...old.itinerary}};
+   for(const k of ['pickup','dropoff','description'])if(Object.hasOwn(patch,k))next.itinerary[k]=patch[k];
+   for(const k of ['pickupMs','durationMinutes','passengers'])if(Object.hasOwn(patch,k))next[k]=patch[k];
+   const schedule=next.pickupMs!==old.pickupMs||next.durationMinutes!==old.durationMinutes||next.itinerary.pickup!==old.itinerary.pickup;
+   if(terminal&&(next.pickupMs!==old.pickupMs||next.durationMinutes!==old.durationMinutes))return {ok:false,error:'historical billing time requires reconciliation'};
+   if(active&&next.pickupMs!==old.pickupMs)return {ok:false,error:'actual start time is immutable'};
+   if((terminal||active||!schedule)&&next.durationMinutes<old.minimum)return {ok:false,error:'minimum duration'};
+   let lock;
+   if(Object.hasOwn(patch,'status')){
+    if(Object.keys(patch).length!==1)return {ok:false,error:'status correction must be separate'};
+    if(patch.status==='confirmed'&&active&&!old.finalFare&&!old.endMs&&!old.refundStatus){
+     next.status='confirmed';delete next.startMs;delete next.driverPresentMs;delete next.timingMode;
+     lock={action:'correct_active_to_confirmed',id:c.id};
+    }else if(patch.status==='requested'&&['cancelled','expired'].includes(old.status)&&old.pickupMs>now&&old.paidCents===0&&!old.finalFare&&!old.refundDueCents&&noVenueTenderEvidence(sql,c.id)&&!this.paymentAttempts.get(c.id)&&!sql.exec("SELECT id FROM reservations WHERE id=? AND (state<>'hold' OR expires_ms>?)",c.id,now).toArray().length){
+     next.status='requested';for(const field of ['driverApproved','holdExpiresMs','window','cancelReason','refundStatus','refundDueCents','driverPresentMs','timingMode'])delete next[field];
+    }else return {ok:false,error:'status or financial history requires review'};
+   }else if(!terminal&&!active&&schedule){
+    if(!['requested','awaiting_payment','confirmed'].includes(old.status)||next.pickupMs<=now||!pricing||!whole(pricing.pickupFeeCents)||![60,120].includes(pricing.minimumMinutes)||!whole(pricing.pickupTravelMinutes)||pricing.pickupTravelMinutes>180||next.durationMinutes<pricing.minimumMinutes)return {ok:false,error:'verified future schedule required'};
+    if(old.status!=='requested'&&(pricing.pickupFeeCents!==old.pickupFeeCents||pricing.minimumMinutes!==old.minimum))return {ok:false,error:'existing financial terms require reconciliation'};
+    if(old.status==='awaiting_payment'&&(!noVenueTenderEvidence(sql,c.id)||this.paymentAttempts.get(c.id)))return {ok:false,error:'payment attempt requires review'};
+    next.pickupFeeCents=pricing.pickupFeeCents;next.minimum=pricing.minimumMinutes;
+    const estimate=excursionQuote({elapsedMs:next.durationMinutes*60000,minimum:next.minimum,pickupFeeCents:next.pickupFeeCents}).totalCents;
+    if(c.estimateCents!==estimate)return {status:'quote_changed',estimateCents:estimate};
+    if(old.status!=='requested'){
+     // Keep original hold expiration and refuse to invalidate any existing payment.
+     const bufferMs=old.window.endMs-old.pickupMs-old.durationMinutes*60000;
+     if(!whole(bufferMs)||bufferMs%60000)return {ok:false,error:'existing window requires review'};
+     next.window=protectedWindow({...next,repositionMinutes:pricing.pickupTravelMinutes,bufferMinutes:bufferMs/60000});
+     if(next.window.startMs<now)return {ok:false,error:'positioning time already passed'};
+     if(old.status==='awaiting_payment'){next.holdExpiresMs=Math.min(old.holdExpiresMs,next.pickupMs);lock={action:'reschedule_hold',id:c.id,...next.window,bufferMs,expiresMs:next.holdExpiresMs};}
+     else{if(old.driverPresentMs!==undefined)return {ok:false,error:'arrival already recorded'};lock={action:'reschedule',id:c.id,...next.window,bufferMs};}
+    }
+   }else if(active&&next.durationMinutes!==old.durationMinutes){
+    if(next.durationMinutes<old.durationMinutes||!old.window||!whole(old.window.endMs))return {ok:false,error:'active duration cannot reduce reserved protection'};
+    const estimate=excursionQuote({elapsedMs:next.durationMinutes*60000,minimum:next.minimum,pickupFeeCents:next.pickupFeeCents}).totalCents;
+    if(c.estimateCents!==estimate)return {status:'quote_changed',estimateCents:estimate};
+    const endMs=old.window.endMs+(next.durationMinutes-old.durationMinutes)*60000;
+    if(!whole(endMs)||endMs<=now)return {ok:false,error:'verified extension required'};
+    next.window={...old.window,endMs};lock={action:'extend',id:c.id,endMs};
+   }
+   if(lock){const result=super.apply(lock,now,{ownerCorrection:true});if(!result.ok)return result;}
+   const revision=row.revision+1,result={ok:true,revision};
+   sql.exec('INSERT INTO excursion_owner_amendments VALUES (?,?,?,?,?)',c.id,row.revision,actor.id,now,JSON.stringify(old));
+   sql.exec('UPDATE booking_state SET revision=?,record=? WHERE id=?',revision,JSON.stringify(next),c.id);
+   sql.exec('INSERT INTO booking_projection VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record',c.id,revision,JSON.stringify(next));
+   sql.exec('INSERT INTO booking_commands VALUES (?,?,?)',c.commandId,JSON.stringify(command),JSON.stringify(result));
+   if(!terminal||next.status==='requested')this.noticeOwnedExcursion(c.id,revision,now,'update');return result;
+  });
+ }
  renewalEligible(b,now){
   if(!b||b.kind==='standard'||!['awaiting_payment','expired'].includes(b.status)||b.driverApproved!==true||!whole(b.holdExpiresMs)||now<b.holdExpiresMs||now>=b.pickupMs||b.paidCents!==0||!b.window||!whole(b.window.startMs)||!whole(b.window.endMs)||b.window.startMs<now||readAlternatePaymentApproval(this.sql,b.id))return false;
   try{const h=readCoordinatorPaymentHistory(this.sql,b.id,now);return !!h?.tracked&&!h.reviewRequired&&h.summary.grossCollectedCents===0&&h.unappliedSquareCents===0&&h.refunds.length===0&&h.lateRefunds.length===0}catch{return false}
@@ -1066,7 +1132,7 @@ export class BookingCoordinator extends ReservationLock {
      lock={action:'reserve',id:c.id,startMs,endMs,bufferMs,reopen:true};
     }else if(c.action==='standard_extend_active'){
      const {endMs}=input;
-     if(options.ownerCorrection!==true||!this.standardRiders.isManaged(c.id)||old.status!=='active'||old.payerKind==='venue'||!whole(endMs)||endMs<=now)return fail('invalid active standard amendment');
+     if(options.ownerCorrection!==true||!this.standardRiders.isManaged(c.id)||old.status!=='active'||(old.payerKind==='venue'&&(input.fareCents!==old.fareCents||this.venueReceivables.approval(c.id)?.approval.fareCents!==old.fareCents))||!whole(endMs)||endMs<=now)return fail('invalid active standard amendment');
      // Retain the existing protected window when the revised itinerary fits.
      const protectedEndMs=Math.max(old.window.endMs,endMs);
      if(input.fareCents!==undefined&&input.fareCents!==old.fareCents){
@@ -1078,14 +1144,14 @@ export class BookingCoordinator extends ReservationLock {
      if(protectedEndMs>old.window.endMs)lock={action:'extend',id:c.id,endMs:protectedEndMs};
     }else if(c.action==='standard_reschedule'){
      const {startMs,endMs,bufferMs}=input;
-     if(old.payerKind==='venue'||old.status!=='confirmed'||![startMs,endMs,bufferMs].every(whole))return fail('invalid standard reschedule');
+     if((old.payerKind==='venue'&&(options.ownerCorrection!==true||!this.standardRiders.isManaged(c.id)||input.fareCents!==old.fareCents||this.venueReceivables.approval(c.id)?.approval.fareCents!==old.fareCents))||old.status!=='confirmed'||![startMs,endMs,bufferMs].every(whole))return fail('invalid standard reschedule');
      if(old.reservationRequiredCents>0||old.sharedPaymentVersion||this.sql.exec('SELECT attempt_id FROM shared_square_checkouts WHERE booking_id=? LIMIT 1',c.id).toArray().length)return fail('reservation change requires review');
      if(input.fareCents!==undefined&&input.fareCents!==old.fareCents&&(!noVenueTenderEvidence(sql,c.id)||this.paymentAttempts.get(c.id)||(old.paidCents??0)>0||!whole(input.fareCents)||!whole(old.fareCents)||this.paymentIntents.get(c.id,'balance')||this.paymentIntents.get(c.id,'reservation')||this.hostedBalance.get(c.id)||this.hostedCheckout.get(c.id)))return fail('fare change requires review');
      next={...old,window:{startMs,endMs},bufferMs,...(input.fareCents!==undefined?{fareCents:input.fareCents}:{})};
      lock={action:'reschedule',id:c.id,startMs,endMs,bufferMs};
     }else{
     const allowed={standard_correct_confirmed:['active','confirmed','correct_active_to_confirmed'],standard_start:['confirmed','active','start'],standard_finish:['active','completed','finish'],standard_cancel:['confirmed','cancelled','cancel'],standard_abort:['active','cancelled','finish'],standard_close:['confirmed','completed','cancel']};
-    if(c.action==='standard_correct_confirmed'&&(options.ownerCorrection!==true||!this.standardRiders.isManaged(c.id)||old.payerKind==='venue'))return fail('owner correction required');
+    if(c.action==='standard_correct_confirmed'&&(options.ownerCorrection!==true||!this.standardRiders.isManaged(c.id)||(old.payerKind==='venue'&&(this.venueReceivables.approval(c.id)?.serviceStartMs!==null||!noVenueTenderEvidence(sql,c.id)))))return fail('owner correction required');
     const rule=allowed[c.action];
     if(!rule||old.status!==rule[0])return fail('invalid standard transition');
     if(['standard_start','standard_close'].includes(c.action)&&(old.reservationRequiredCents??0)>(old.reservationPaidCents??0))return fail('required reservation not paid');

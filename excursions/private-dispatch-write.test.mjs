@@ -44,3 +44,12 @@ test('response and conflict status preserved; oversized payload rejected before 
  const res=await host(new Request(base+'/api/admin/bookings/manual',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'quote',draft:{}})}),{});
  assert.equal(res.status,409);assert.deepEqual(await res.json(),{status:'quote_changed',estimateCents:3000});
 });
+
+test('private excursion amendment is routed through trusted owner review with revision and route ID',async()=>{
+ const host=createPrivateDispatchWriteHost({origin,isReady:()=>true,manual:()=>assert.fail(),transition:()=>assert.fail(),edit:()=>assert.fail(),amendExcursion:async r=>{assert.equal(r.url,origin+'/secure-admin/excursions/review');assert.equal(r.headers.get('Authorization'),null);return Response.json(await r.json())}});
+ const body={action:'amendExcursion',expectedRevision:4,commandId:'amend-a',patch:{description:'Updated route'},estimateCents:null,reviewed:true};
+ const req=b=>new Request(base+'/api/driver/bookings/excursion-a',{method:'PUT',headers:{'Content-Type':'application/json',Authorization:'forged'},body:JSON.stringify(b)});
+ assert.deepEqual(await(await host(req(body),{})).json(),{...body,action:'amend',id:'excursion-a'});
+ assert.equal((await host(req({...body,id:'other'}),{})).status,400);
+ assert.equal((await host(req({...body,reviewed:false}),{})).status,400);
+});

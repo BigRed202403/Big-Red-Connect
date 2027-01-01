@@ -12,7 +12,7 @@ async function bounded(req){
  try{while(true){const {done,value}=await reader.read();if(done)break;n+=value.byteLength;if(n>4096){await reader.cancel();throw Error()}s+=decode.decode(value,{stream:true})}s+=decode.decode()}finally{reader.releaseLock()}
  return JSON.parse(s);
 }
-export function createPrivateDispatchWriteHost({origin,isReady,manual,transition,edit}={}){
+export function createPrivateDispatchWriteHost({origin,isReady,manual,transition,edit,amendExcursion}={}){
  if(typeof origin!=='string'||!origin.startsWith('https://')||new URL(origin).origin!==origin||[isReady,manual,transition,edit].some(f=>typeof f!=='function'))throw Error('Trusted dispatch services required');
  return async(req,env)=>{
   const u=new URL(req.url);
@@ -26,6 +26,9 @@ export function createPrivateDispatchWriteHost({origin,isReady,manual,transition
    if(creating){
     if(b?.action==='quote'&&keys(b,['action','draft'])){}else if(b?.action==='create'&&keys(b,['action','draft','requestId','estimateCents'])&&id(b.requestId)&&whole(b.estimateCents)){}else throw Error();
     path='/secure-admin/standard-bookings/manual';handler=manual;payload=b;
+   }else if(b?.action==='amendExcursion'){
+    if(typeof amendExcursion!=='function'||!keys(b,['action','expectedRevision','commandId','patch','estimateCents','reviewed'])||!id(b.commandId)||!whole(b.expectedRevision)||b.expectedRevision<1||b.reviewed!==true||!(b.estimateCents===null||whole(b.estimateCents)))throw Error();
+    path='/secure-admin/excursions/review';handler=amendExcursion;payload={...b,action:'amend',id:bookingId};
    }else if(b?.action==='edit'){
     if(!(keys(b,['action','expectedRevision','commandId','draft','estimateCents'])||keys(b,['action','expectedRevision','commandId','patch','estimateCents']))||!id(b.commandId)||!whole(b.expectedRevision)||b.expectedRevision<1||!(b.estimateCents===null||whole(b.estimateCents)))throw Error();
     path='/secure-admin/standard-bookings/edit';handler=edit;payload={id:bookingId,expectedRevision:b.expectedRevision,commandId:b.commandId,...(Object.hasOwn(b,'patch')?{patch:b.patch}:{draft:b.draft}),estimateCents:b.estimateCents};
