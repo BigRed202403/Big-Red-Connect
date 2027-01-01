@@ -27,3 +27,16 @@ test('partial owner destination correction uses authoritative remaining fields a
  assert.deepEqual(await service(actor,changed),{status:'quote_changed',estimateCents:1000});assert.equal(saved,0);assert.equal((await service(actor,{...changed,estimateCents:1000})).status,'updated');assert.equal(saved,1);
  await assert.rejects(service(actor,{...changed,patch:{riderId:'forged'}}));
 });
+
+test('open ride capacity is capped at four; unrelated edits and truthful closed history stay editable',async()=>{
+ let current={...booking,rider:{...booking.rider,partySize:4}},writes=0;
+ const service=createSecureStandardEditService({coordinator:{readDriverStandard:async()=>({revision:1,booking:current}),editDriverStandard:async()=>{writes++;return {status:'updated',revision:2}}},resolveRoute:()=>assert.fail('route lookup'),resolveWindow:()=>assert.fail('window lookup'),clock:()=>now});
+ const change=passengers=>({id:booking.id,expectedRevision:1,commandId:'cap-edit',patch:{passengers},estimateCents:null});
+ for(const status of ['REQUESTED','ACCEPTED','ENROUTE','ARRIVED','PICKED_UP']){
+  current={...current,status};assert.deepEqual(await service(actor,change(5)),{status:'capacity_exceeded'});
+ }
+ assert.equal(writes,0);assert.equal((await service(actor,change(4))).status,'updated');
+ current={...current,rider:{...current.rider,partySize:5}};assert.equal((await service(actor,{...change(5),patch:{notes:'existing historic count retained'}})).status,'updated');
+ current={...current,status:'COMPLETED',rider:{...current.rider,partySize:4}};assert.equal((await service(actor,change(5))).status,'updated');
+ assert.equal(writes,3);
+});

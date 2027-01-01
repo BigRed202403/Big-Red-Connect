@@ -27,6 +27,8 @@ export function createSecureStandardEditService({coordinator,resolveRoute,resolv
   const passengerPhone=partial&&Object.hasOwn(input.patch,'passengerPhone')?input.patch.passengerPhone:undefined;
   if(passengerPhone!==undefined&&(!before.metadata?.venueSponsorshipRequired&&!before.venueBilling||typeof passengerPhone!=='string'||passengerPhone!==''&&!/^\d{10}$/.test(phone(passengerPhone))))throw Error('Invalid passenger contact');
   const d=partial?{...draftFor(before),...Object.fromEntries(Object.entries(input.patch).filter(([k])=>!['fareCents','paymentMethod','passengerPhone'].includes(k)))}:input.draft;if(!validate(d))throw Error('Invalid edit');
+  // Never increase an open ride above current vehicle capacity. Preserve actual closed history and existing counts for unrelated corrections.
+  if(!['COMPLETED','CANCELLED','DECLINED'].includes(before.status)&&d.passengers!==before.rider?.partySize&&d.passengers>4)return {status:'capacity_exceeded'};
   // A contact change must be handled by reviewed identity, never an edit of a booking.
   const contactChanged=phone(d.phone)!==phone(before.rider?.phone);
   if(contactChanged&&(!/^\d{10}$/.test(phone(d.phone))||before.metadata?.venueSponsorshipRequired===true||before.venueBilling||(before.rider?.riderId!=null?!reviewedContactAvailable:before.source!=='MANUAL')))return {status:'identity_review_required'};
@@ -84,6 +86,7 @@ export function createSecureStandardEditHost({origin,authenticate,service,isRead
    const r=await service({role:'owner',id:actor.id},b);
    if(r?.status==='updated')return json({status:'updated',revision:r.revision},200);
    if(r?.status==='quote_changed')return json({status:'quote_changed',estimateCents:r.estimateCents},409);
+   if(r?.status==='capacity_exceeded')return json({status:r.status,code:'PASSENGER_CAPACITY_EXCEEDED',maxPassengers:4},409);
    if(['identity_review_required','conflict','not_found'].includes(r?.status))return json({status:r.status},409);
    throw Error();
   }catch{return json({error:'edit unavailable'},503)}

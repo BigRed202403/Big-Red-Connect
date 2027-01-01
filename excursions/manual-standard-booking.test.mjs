@@ -70,3 +70,18 @@ test('historical import uses exactly reviewed fare and a stable actual request; 
  assert.equal(saved.booking.rider.riderId,null);assert.equal(saved.booking.pricing.estimate,22.5);assert.equal(saved.booking.metadata.historicalRouteEstimate,true);assert.equal(saved.booking.scheduledFor,null);
  const replay=await(await host(req(historical),{})).json();assert.equal(replay.replayed,true);assert.equal(routeCalls,1);
 });
+
+test('manual quote and creation deny parties above four before routing or writes',async()=>{
+ let calls=0;const service=createManualStandardBookingService({coordinator:{beginStandardQuote:()=>assert.fail('route budget consumed'),createManualStandard:()=>assert.fail('reservation written')},clock:()=>now,resolveReviewedRider:()=>assert.fail('identity lookup'),resolveRoute:()=>assert.fail('route lookup')});
+ const host=createManualStandardBookingHost({origin,authenticate:async()=>actor,isReady:()=>true,clock:()=>now,service:async(a,input)=>{calls++;return service(a,input)}});
+ const req=b=>new Request(origin+'/secure-admin/standard-bookings/manual',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(b)});
+ for(const passengers of [5,6,7]){
+  for(const action of ['quote','create']){
+   const input={action,draft:{...draft,passengers},...(action==='create'?{requestId:'capacity-test',estimateCents:2750}:{})};
+   const r=await host(req(input),{});assert.equal(r.status,400);
+   assert.deepEqual(await r.json(),{error:'passenger capacity exceeded',code:'PASSENGER_CAPACITY_EXCEEDED',maxPassengers:4});
+   await assert.rejects(service(actor,input),/Invalid manual request/);
+  }
+ }
+ assert.equal(calls,0);
+});

@@ -11,9 +11,10 @@ const whole=n=>Number.isSafeInteger(n)&&n>=0;
 const hash=async v=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(v)))),b=>b.toString(16).padStart(2,'0')).join('');
 const point=address=>({address,name:null,placeId:null,lat:null,lng:null});
 const draftKeys=['phone','name','pickup','dropoff','stops','scheduledFor','passengers','notes','airport','tracking','gate','luggageCount'];
-function validDraft(d,now,quoteOnly=false){
+const MAX_RIDE_PASSENGERS=4;
+function validDraft(d,now,quoteOnly=false,historical=false){
  return (exact(d,draftKeys)||exact(d,[...draftKeys,'venueSponsorshipRequired'])&&d.venueSponsorshipRequired===true)&&(quoteOnly&&d.phone===''||!!normalizeRiderPhone(d.phone))&&str(d.name,120,0)&&str(d.pickup,400)&&str(d.dropoff,400)&&Array.isArray(d.stops)&&d.stops.length<=3&&d.stops.every(s=>str(s,400))&&
- (d.scheduledFor===null||(typeof d.scheduledFor==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(d.scheduledFor)&&Date.parse(d.scheduledFor)>now))&&Number.isSafeInteger(d.passengers)&&d.passengers>=1&&d.passengers<=6&&str(d.notes,500,0)&&str(d.gate,250,0)&&Number.isSafeInteger(d.luggageCount)&&d.luggageCount>=0&&d.luggageCount<=6&&['auto','yes','no'].includes(d.airport)&&typeof d.tracking==='boolean';
+ (d.scheduledFor===null||(typeof d.scheduledFor==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(d.scheduledFor)&&Date.parse(d.scheduledFor)>now))&&Number.isSafeInteger(d.passengers)&&d.passengers>=1&&d.passengers<=(historical?6:MAX_RIDE_PASSENGERS)&&str(d.notes,500,0)&&str(d.gate,250,0)&&Number.isSafeInteger(d.luggageCount)&&d.luggageCount>=0&&d.luggageCount<=6&&['auto','yes','no'].includes(d.airport)&&typeof d.tracking==='boolean';
 }
 // Bounded classifications only. Never propagate provider text, addresses,
 // identity, credentials, or raw exceptions to the owner-facing response.
@@ -32,7 +33,7 @@ function validHistoricalVenue(input,now){
  if(!exact(input,['action','draft','sourceReference','serviceDate','confirmedCompleted','sponsor'])||input.action!=='historicalVenueImport'||!sourceRef(input.sourceReference)||input.confirmedCompleted!==true||input.serviceDate!==centralServiceDate(now))return false;
  const d=input.draft,s=input.sponsor;
  const sponsorKeys=['accountId','manualRequesterPhone','requesterVerified','sponsorshipConfirmed','reviewedFareCents',...(Object.hasOwn(s??{},'aboveThresholdApproved')?['aboveThresholdApproved']:[])];
- return validDraft(d,now)&&d.scheduledFor===null&&d.tracking===false&&d.venueSponsorshipRequired===true&&exact(s,sponsorKeys)&&typeof s.accountId==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(s.accountId)&&typeof s.manualRequesterPhone==='string'&&/^\+1[0-9]{10}$/.test(s.manualRequesterPhone)&&normalizeRiderPhone(d.phone)===s.manualRequesterPhone&&s.requesterVerified===true&&s.sponsorshipConfirmed===true&&whole(s.reviewedFareCents)&&s.reviewedFareCents>0&&(!Object.hasOwn(s,'aboveThresholdApproved')||s.aboveThresholdApproved===true);
+ return validDraft(d,now,false,true)&&d.scheduledFor===null&&d.tracking===false&&d.venueSponsorshipRequired===true&&exact(s,sponsorKeys)&&typeof s.accountId==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(s.accountId)&&typeof s.manualRequesterPhone==='string'&&/^\+1[0-9]{10}$/.test(s.manualRequesterPhone)&&normalizeRiderPhone(d.phone)===s.manualRequesterPhone&&s.requesterVerified===true&&s.sponsorshipConfirmed===true&&whole(s.reviewedFareCents)&&s.reviewedFareCents>0&&(!Object.hasOwn(s,'aboveThresholdApproved')||s.aboveThresholdApproved===true);
 }
 const projection=q=>Object.fromEntries(['estimateCents','baseCents','mileageCents','stopFeeCents','emptyMiles','operatingFloorCents','travelFeeCents','miles','minutes','extendedTrip','origin'].map(k=>[k,q[k]]));
 export function createManualStandardBookingService({coordinator,resolveRoute,resolveReviewedRider,clock=Date.now}={}){
@@ -56,7 +57,7 @@ export function createManualStandardBookingService({coordinator,resolveRoute,res
  }
  return async(actor,input)=>{
   const now=clock(),d=input?.draft;
-  if(actor?.role!=='owner'||typeof actor.id!=='string'||!actor.id||!whole(now)||!validDraft(d,now,input?.action==='quote'))throw Error('Invalid manual request');
+  if(actor?.role!=='owner'||typeof actor.id!=='string'||!actor.id||!whole(now)||!validDraft(d,now,input?.action==='quote',input?.action==='historicalVenueImport'))throw Error('Invalid manual request');
   if(input.action==='quote')return {status:'quote',...projection(await quote(d,now))};
   if(input.action==='historicalVenueImport'){
    if(!validHistoricalVenue(input,now)||typeof coordinator.findHistoricalVenue!=='function'||typeof coordinator.importHistoricalVenue!=='function')throw Error('Verified historical import required');
@@ -106,6 +107,7 @@ export function createManualStandardBookingHost({origin,authenticate,service,isR
    try{while(true){const {done,value}=await reader.read();if(done)break;n+=value.byteLength;if(n>4096){await reader.cancel();throw Error()}s+=decoder.decode(value,{stream:true})}s+=decoder.decode()}finally{reader.releaseLock()}
    b=JSON.parse(s);const keys=b?.action==='quote'?['action','draft']:['action','draft','requestId','estimateCents'];
    if(b?.action==='historicalVenueImport'){if(!validHistoricalVenue(b,clock()))throw Error()}
+   else if(exact(b,keys)&&['quote','create'].includes(b.action)&&Number.isSafeInteger(b.draft?.passengers)&&b.draft.passengers>MAX_RIDE_PASSENGERS)return json({error:'passenger capacity exceeded',code:'PASSENGER_CAPACITY_EXCEEDED',maxPassengers:MAX_RIDE_PASSENGERS},400);
    else if(!exact(b,keys)||!['quote','create'].includes(b.action)||!validDraft(b.draft,clock(),b.action==='quote')||(b.action==='create'&&(!id(b.requestId)||!whole(b.estimateCents))))throw Error();
   }catch{return json({error:'invalid manual request'},400)}
   try{const r=await service({role:'owner',id:actor.id},b);if(!['quote','quote_changed','requested','completed','conflict'].includes(r?.status))throw Error();return json(r,r.status==='quote_changed'||r.status==='conflict'?409:200)}catch(e){return json({error:'manual dispatch unavailable',...(e instanceof ManualQuoteFailure?{code:e.code}:{})},503)}

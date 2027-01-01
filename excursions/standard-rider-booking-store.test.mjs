@@ -146,3 +146,22 @@ test('booking phone correction can only use independently reviewed same canonica
  assert.equal(lock.editDriverStandard(driver,command,now,owner).status,'updated');
  assert.equal((await adapter.readOwned(owner,id)).rider.phone,'4055550111');assert.equal(await adapter.readOwned(other,id),null);
 });
+
+
+test('prospective coordinator denies over-capacity manual creation, amendments and acceptance of old pending records',async t=>{
+ const {request,lock,db}=fixture(t);const {id}=await request();
+ const initial=lock.readDriverStandard(driver,id).booking;
+ const badManual={...initial,id:'capacity-new-manual',source:'MANUAL',status:'REQUESTED',rider:{...initial.rider,riderId:null,partySize:5}};
+ assert.throws(()=>lock.createManualStandard(driver,null,'a'.repeat(64),badManual),/Invalid owner-assisted booking/);
+ assert.deepEqual(lock.editDriverStandard(driver,{id,expectedRevision:1,commandId:'capacity-edit-denied',changes:{rider:{...initial.rider,partySize:5}}},now),{status:'conflict'});
+ assert.equal(lock.readDriverStandard(driver,id).revision,1);
+ // Existing over-capacity legacy data is not rewritten, but cannot reopen or accept.
+ const legacy={...initial,rider:{...initial.rider,partySize:5}};
+ db.prepare('UPDATE standard_rider_records SET record=? WHERE id=?').run(JSON.stringify(legacy),id);
+ assert.deepEqual(await lock.transitionDriverStandard(driver,{id,status:'ACCEPTED',expectedRevision:1,commandId:'capacity-accept-denied',window,fareCents:2000,paymentMethod:'cash'},now),{status:'conflict'});
+ assert.equal(db.prepare('SELECT count(*) AS n FROM reservations').get().n,0);
+ assert.equal(lock.readDriverStandard(driver,id).booking.rider.partySize,5);
+ assert.deepEqual(lock.editDriverStandard(driver,{id,expectedRevision:1,commandId:'capacity-reduce',changes:{rider:{...legacy.rider,partySize:4}}},now),{status:'updated',revision:2});
+ assert.deepEqual(await lock.transitionDriverStandard(driver,{id,status:'ACCEPTED',expectedRevision:2,commandId:'capacity-accept-four',window,fareCents:2000,paymentMethod:'cash'},now),{status:'updated',revision:3});
+ assert.equal(db.prepare('SELECT count(*) AS n FROM reservations').get().n,1);
+});

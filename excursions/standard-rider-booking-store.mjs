@@ -82,7 +82,7 @@ export class StandardRiderBookingStore{
   return row.request_key==='manual:'+bookingId&&row.draft_hash===draftHash?{status:'requested',id:row.id}:{status:'conflict'};
  }
  createManual(actor,owner,draftHash,booking){
-  if(!operator(actor)||actor.role!=='owner'||!(owner===null||ownerId(owner))||!id(booking?.id)||!hash(draftHash)||booking.rider?.riderId!==owner||booking.status!=='REQUESTED'||!['RESERVATION','ASAP'].includes(booking.type)||booking.source!=='MANUAL'||JSON.stringify(booking).length>32768)throw Error('Invalid owner-assisted booking');
+  if(!operator(actor)||actor.role!=='owner'||!(owner===null||ownerId(owner))||!id(booking?.id)||!hash(draftHash)||booking.rider?.riderId!==owner||booking.status!=='REQUESTED'||!['RESERVATION','ASAP'].includes(booking.type)||booking.source!=='MANUAL'||booking.rider?.partySize>4||JSON.stringify(booking).length>32768)throw Error('Invalid owner-assisted booking');
   return this.storage.transactionSync(()=>{
    const existing=this.findManual(actor,booking.id,draftHash);if(existing)return existing;
    if(this.sql.exec('SELECT id FROM booking_state WHERE id=?',booking.id).toArray()[0])return {status:'conflict'};
@@ -127,6 +127,7 @@ export class StandardRiderBookingStore{
    const row=this.#row(bookingId);if(!row)return {status:'not_found'};if(row.revision!==expectedRevision)return {status:'conflict'};
    const before=JSON.parse(row.record),{terms,...recordChanges}=changes,after={...before,...recordChanges,updatedAt:new Date(now).toISOString()};
    if(after.rider?.riderId!==before.rider?.riderId||(after.rider?.phone!==before.rider?.phone&&!(before.metadata?.venueSponsorshipRequired!==true&&!this.venueStore?.approval(bookingId)&&/^\d{10}$/.test(after.rider?.phone)&&(before.source==='MANUAL'&&row.rider_id==='unassigned'&&before.rider?.riderId==null||verifiedContactOwner!==null&&verifiedContactOwner===row.rider_id&&verifiedContactOwner===before.rider?.riderId)))||!['RESERVATION','ASAP'].includes(after.type)||!['REQUESTED','ACCEPTED','ENROUTE','ARRIVED','PICKED_UP','COMPLETED','CANCELLED','DECLINED'].includes(before.status))return {status:'conflict'};
+   if(!['COMPLETED','CANCELLED','DECLINED'].includes(before.status)&&after.rider?.partySize!==before.rider?.partySize&&after.rider?.partySize>4)return {status:'conflict'};
    if(before.metadata?.venueSponsorshipRequired===true&&after.metadata?.venueSponsorshipRequired!==true)return {status:'conflict'};
    if(after.metadata?.passengerPhone!==before.metadata?.passengerPhone&&((before.metadata?.venueSponsorshipRequired!==true&&!this.venueStore?.approval(bookingId))||typeof after.metadata?.passengerPhone!=='string'||after.metadata.passengerPhone!==''&&!/^\d{10}$/.test(after.metadata.passengerPhone)))return {status:'conflict'};
    const routeKey=b=>JSON.stringify([b.type,b.scheduledFor,b.pickup,b.dropoff,b.stops,b.metrics,b.pricing,b.metadata?.verifiedPositioningMinutes]);
@@ -257,6 +258,7 @@ export class StandardRiderBookingStore{
    this.sql.exec('UPDATE standard_rider_records SET revision=? WHERE id=?',revision,row.id);
    return {status:'updated',revision};
   }
+  if(nextStatus==='ACCEPTED'&&['REQUESTED','COMPLETED','CANCELLED','DECLINED'].includes(before.status)&&before.rider?.partySize>4)return {status:'conflict'};
   if(nextStatus==='ACCEPTED'&&pending&&(pending.revision!==row.revision||!sponsor||pending.sponsor!==JSON.stringify(canonical(sponsor))))return {status:'conflict'};
   const approvedVenue=this.venueStore?.approval(row.id);
   const activeCorrection=actor?.role==='owner'&&['ENROUTE','ARRIVED','PICKED_UP'].includes(before.status)&&['ACCEPTED','ENROUTE','ARRIVED','PICKED_UP'].indexOf(nextStatus)>=0&&['ACCEPTED','ENROUTE','ARRIVED','PICKED_UP'].indexOf(nextStatus)<['ACCEPTED','ENROUTE','ARRIVED','PICKED_UP'].indexOf(before.status)&&(!approvedVenue&&before.metadata?.venueSponsorshipRequired!==true||approvedVenue?.serviceStartMs===null&&before.status!=='PICKED_UP'&&noVenueTenderEvidence(this.sql,row.id));
