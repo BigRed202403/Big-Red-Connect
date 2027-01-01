@@ -18,3 +18,23 @@ test('quote cache serializes same rider/draft and rejects cross-rider or expired
  assert.equal(budget.complete(b,key,another.token,quote,now+45001),false);
  assert.equal(budget.begin(a,key,now+300002).state,'new');
 });
+
+test('trusted manual owner may use remaining bounded allocation without lifting public or global cap',t=>{
+ const owner='rider-admin-manual',budget=fixture(t,{dailyTotal:50,dailyPerRider:15});
+ for(let i=0;i<5;i++)assert.equal(budget.reserve(owner,3,now),true);
+ assert.equal(budget.reserve(owner,3,now),false);
+ assert.equal(budget.reserveManualOwner(1,now),false);
+ // Existing 15 calls are retained, not reset; owner can reserve six more
+ // whole three-call quotes (33/35), leaving at least 15 global calls.
+ for(let i=0;i<6;i++)assert.equal(budget.reserveManualOwner(3,now),true);
+ assert.equal(budget.reserveManualOwner(3,now),false);
+ for(let i=0;i<5;i++)assert.equal(budget.reserve(a,3,now),true);
+ assert.equal(budget.reserve(a,1,now),false);
+ assert.equal(budget.reserve(b,1,now),true);
+ assert.equal(budget.reserve(b,1,now),true);
+ assert.equal(budget.reserve(b,1,now),false);
+ assert.equal(budget.reserveManualOwner(3,now),false);
+ assert.equal(budget.reserveManualOwner(3,now+86400000),true);
+ assert.equal(fixture(t,{dailyTotal:50,dailyPerRider:0}).reserveManualOwner(3,now),false);
+ assert.equal(fixture(t,{dailyTotal:0,dailyPerRider:15}).reserveManualOwner(3,now),false);
+});
