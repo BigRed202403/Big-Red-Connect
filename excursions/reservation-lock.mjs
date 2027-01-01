@@ -31,6 +31,7 @@ export class ReservationLock {
       const collisions=conflicts(startMs,endMs);
       if(collisions.some(r=>r.state!=="buffer"||!candidates.has(r.id)))return fail("dispatch conflict");
       if(collisions.length&&!bufferOverride)return fail("completed standard buffer approval required");
+      if(current&&c.reopen===true)sql.exec("DELETE FROM reservations WHERE id=? AND state='buffer'",c.id);
       sql.exec("INSERT INTO reservations VALUES (?,?,?,?,?,?)",c.id,startMs,endMs,c.action==="hold"?"hold":"confirmed",c.action==="hold"?expiresMs:null,bufferMs);
       if(bufferOverride)for(const r of collisions)sql.exec("DELETE FROM reservations WHERE id=? AND state='buffer'",r.id);
       return {ok:true};
