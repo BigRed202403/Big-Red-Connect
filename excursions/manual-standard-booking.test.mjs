@@ -29,3 +29,32 @@ test('manual host prevents client price, coordinates or rider identity injection
  assert.equal((await host(req({action:'quote',draft}),{on:true})).status,200);assert.equal(calls,1);
 });
 
+
+test('manual quote returns fixed diagnostic categories without exposing underlying data or bypassing the budget',async()=>{
+ const req=b=>new Request(origin+'/secure-admin/standard-bookings/manual',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(b)});
+ const goodRoute={verified:true,origin:'HQ',passengerMiles:12,passengerMinutes:30,pickupDistanceMiles:11,positioningMiles:11,positioningMinutes:15,returnMiles:5,returnMinutes:10,airport:false,verifiedPoints:{pickup:p('A'),dropoff:p('B'),stops:[p('C')]}};
+ const cases=[
+  ['QUOTE_CACHE_READ_UNAVAILABLE',{begin:async()=>{throw Error('private-secret')}},0],
+  ['QUOTE_PENDING',{begin:async()=>({state:'pending'})},0],
+  ['QUOTE_ROUTE_BUDGET',{route:async()=>{throw Error('Routing budget unavailable')}},1],
+  ['QUOTE_ROUTE_VERIFICATION',{route:async()=>{throw Error('Exact resolved address required')}},1],
+  ['QUOTE_ROUTE_RESPONSE',{route:async()=>{throw Error('Route unavailable')}},1],
+  ['QUOTE_ROUTE_UNAVAILABLE',{route:async()=>{throw Error('private-secret 4055550123')}},1],
+  ['QUOTE_PRICING_UNAVAILABLE',{route:async()=>({verified:false})},1],
+  ['QUOTE_CACHE_WRITE_UNAVAILABLE',{complete:async()=>{throw Error('private-secret')}},1],
+  ['QUOTE_LEASE_EXPIRED',{complete:async()=>false},1],
+ ];
+ for(const [code,overrides,expectedCalls] of cases){
+  let routeCalls=0,writes=0;
+  const service=createManualStandardBookingService({clock:()=>now,resolveReviewedRider:async()=>null,coordinator:{
+   beginStandardQuote:overrides.begin??(async()=>({state:'new',token:'token'})),
+   completeStandardQuote:overrides.complete??(async()=>true),
+   createManualStandard:async()=>{writes++;throw Error('unexpected write')},
+  },resolveRoute:async()=>{routeCalls++;return overrides.route?overrides.route():goodRoute}});
+  const host=createManualStandardBookingHost({origin,authenticate:async()=>actor,isReady:()=>true,clock:()=>now,service});
+  const res=await host(req({action:'quote',draft:{...draft,venueSponsorshipRequired:true}}),{});
+  assert.equal(res.status,503,code);
+  assert.deepEqual(await res.json(),{error:'manual dispatch unavailable',code});
+  assert.equal(routeCalls,expectedCalls,code);assert.equal(writes,0);
+ }
+});
