@@ -2,11 +2,10 @@
 // iOS-safe: network-first for HTML navigations (detected by Accept header),
 // cache-first for static assets.
 
-const CACHE_NAME = "bigredconnect-v8"; // <-- bump this every SW change
+const CACHE_NAME = "bigredconnect-v9"; // <-- bump this every SW change
 
 const OFFLINE_FILES = [
   "/index.html",
-  "/control.html",
   "/style.css",
   "/style.css?v=20261211-hero",
   "/branding.js?v=e903406",
@@ -14,10 +13,7 @@ const OFFLINE_FILES = [
   "/assets/hero/day.webp",
   "/icon.PNG",
   "/Official%20Logo.png?v=e903406",
-  "/Christmas%20Logo.jpg?v=e903406",
-  "/rider-login.html",
-  "/rider/ride-request.html",
-  "/rider/myride.html"
+  "/Christmas%20Logo.jpg?v=e903406"
 ];
 
 self.addEventListener("install", (event) => {
@@ -39,12 +35,14 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const req = event.request;
   const url = new URL(req.url);
-  // Never intercept protected pages/API calls, driver aliases, or secure modules.
-  // Do not persist private responses or fall back to cached HTML on secure paths.
-  if (req.method !== "GET") return;
-  if (url.origin === self.location.origin && (/^\/(secure-admin|secure-rider|excursions)(\/|$)/.test(url.pathname) || ["/admin-driver.html","/command-center.html"].includes(url.pathname))) return;
-  // Never retain weather responses in the PWA asset cache.
-  if (url.origin === self.location.origin && url.pathname === "/api/hero-weather") return;
+  // Protected rider/owner aliases can return private no-store HTML or redirect
+  // to authenticated pages. Never cache, intercept or provide offline fallback
+  // for either spelling of the alias, including prior legacy owner controls.
+  // Explicit live/no-store reads and dynamic APIs must never use the asset cache.
+  if (req.method !== "GET" || url.origin !== self.location.origin || req.cache === "no-store") return;
+  const path = url.pathname.toLowerCase();
+  if (/^\/(secure-admin|secure-rider|excursions|rider|api)(\/|$)/.test(path)) return;
+  if (/^\/(rider-login|admin-driver|command-center|control|admin|beta-control|beta-admin-driver)(?:\.html)?\/?$/.test(path)) return;
 
   // iOS PWA reliability: treat "page loads" as anything that accepts HTML
   const accept = req.headers.get("accept") || "";
@@ -66,7 +64,7 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // ✅ CACHE-FIRST for same-origin assets (but NEVER cache cross-origin or opaque)
+  // CACHE-FIRST for public same-origin assets only; never persist private or opaque responses.
   event.respondWith((async () => {
     const cached = await caches.match(req);
     if (cached) return cached;
@@ -77,7 +75,7 @@ self.addEventListener("fetch", (event) => {
       // Only cache same-origin "basic" responses
       if (resp && resp.status === 200 && resp.type === "basic" && !/\b(?:no-store|private)\b/i.test(resp.headers.get("Cache-Control") || "")) {
         const cache = await caches.open(CACHE_NAME);
-        cache.put(req, resp.clone());
+        try { await cache.put(req, resp.clone()); } catch { /* Storage limits must not break a live response. */ }
       }
       return resp;
     } catch (err) {
