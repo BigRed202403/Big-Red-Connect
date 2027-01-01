@@ -153,7 +153,8 @@ export class StandardRiderBookingStore{
   const before=JSON.parse(row.record);
   const activeCorrection=actor?.role==='owner'&&['ENROUTE','ARRIVED','PICKED_UP'].includes(before.status)&&['ACCEPTED','ENROUTE','ARRIVED'].includes(nextStatus)&&before.status!==nextStatus&&((before.status!=='PICKED_UP'&&nextStatus!=='ACCEPTED')||!this.venueStore?.approval(row.id));
   const closedLabelCorrection=actor?.role==='owner'&&['CANCELLED','DECLINED'].includes(before.status)&&['CANCELLED','DECLINED'].includes(nextStatus)&&before.status!==nextStatus&&!this.venueStore?.approval(row.id);
-  if(!states.has(nextStatus)||(!allowed[before.status]?.includes(nextStatus)&&!activeCorrection&&!closedLabelCorrection))return {status:'conflict'};
+  const reopenCorrection=actor?.role==='owner'&&['COMPLETED','CANCELLED','DECLINED'].includes(before.status)&&nextStatus==='ACCEPTED'&&!this.venueStore?.approval(row.id);
+  if(!states.has(nextStatus)||(!allowed[before.status]?.includes(nextStatus)&&!activeCorrection&&!closedLabelCorrection&&!reopenCorrection))return {status:'conflict'};
   const lockRevision=this.sql.exec('SELECT revision FROM booking_state WHERE id=?',row.id).toArray()[0]?.revision||0;
   const after={...before,status:nextStatus,updatedAt:new Date(now).toISOString()};
   let venueApproval;
