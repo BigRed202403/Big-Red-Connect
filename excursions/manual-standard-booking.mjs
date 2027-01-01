@@ -27,6 +27,13 @@ const quoteRouteCode=error=>{
  if(['Route unavailable','Invalid route duration','Invalid route distance'].includes(message))return 'QUOTE_ROUTE_RESPONSE';
  return 'QUOTE_ROUTE_UNAVAILABLE';
 };
+const sourceRef=v=>typeof v==='string'&&/^AC[A-Za-z0-9_-]{1,126}$/.test(v);
+function validHistoricalVenue(input,now){
+ if(!exact(input,['action','draft','sourceReference','serviceDate','confirmedCompleted','sponsor'])||input.action!=='historicalVenueImport'||!sourceRef(input.sourceReference)||input.confirmedCompleted!==true||input.serviceDate!==centralServiceDate(now))return false;
+ const d=input.draft,s=input.sponsor;
+ const sponsorKeys=['accountId','manualRequesterPhone','requesterVerified','sponsorshipConfirmed','reviewedFareCents',...(Object.hasOwn(s??{},'aboveThresholdApproved')?['aboveThresholdApproved']:[])];
+ return validDraft(d,now)&&d.scheduledFor===null&&d.tracking===false&&d.venueSponsorshipRequired===true&&exact(s,sponsorKeys)&&typeof s.accountId==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(s.accountId)&&typeof s.manualRequesterPhone==='string'&&/^\+1[0-9]{10}$/.test(s.manualRequesterPhone)&&normalizeRiderPhone(d.phone)===s.manualRequesterPhone&&s.requesterVerified===true&&s.sponsorshipConfirmed===true&&whole(s.reviewedFareCents)&&s.reviewedFareCents>0&&(!Object.hasOwn(s,'aboveThresholdApproved')||s.aboveThresholdApproved===true);
+}
 const projection=q=>Object.fromEntries(['estimateCents','baseCents','mileageCents','stopFeeCents','emptyMiles','operatingFloorCents','travelFeeCents','miles','minutes','extendedTrip','origin'].map(k=>[k,q[k]]));
 export function createManualStandardBookingService({coordinator,resolveRoute,resolveReviewedRider,clock=Date.now}={}){
  if(!coordinator||typeof resolveRoute!=='function'||typeof resolveReviewedRider!=='function'||typeof clock!=='function')throw Error('Trusted manual dispatch required');
@@ -51,6 +58,21 @@ export function createManualStandardBookingService({coordinator,resolveRoute,res
   const now=clock(),d=input?.draft;
   if(actor?.role!=='owner'||typeof actor.id!=='string'||!actor.id||!whole(now)||!validDraft(d,now,input?.action==='quote'))throw Error('Invalid manual request');
   if(input.action==='quote')return {status:'quote',...projection(await quote(d,now))};
+  if(input.action==='historicalVenueImport'){
+   if(!validHistoricalVenue(input,now)||typeof coordinator.findHistoricalVenue!=='function'||typeof coordinator.importHistoricalVenue!=='function')throw Error('Verified historical import required');
+   const bookingId='BR-manual-historical-'+await hash([input.sponsor.accountId,input.sourceReference]);
+   const draftHash=await hash(input);
+   const old=await coordinator.findHistoricalVenue(actor,bookingId,draftHash,input.sourceReference);if(old)return old;
+   // Server quote supplies verified geometry only. Actual approved historical
+   // fare comes from the reviewed sponsor, not a current route price.
+   const q=await quote(d,now),points=q.verifiedPoints,fare=input.sponsor.reviewedFareCents,ts=new Date(now).toISOString();
+   const verified=(p,address)=>{if(p?.address!==address||!str(p.placeId,300)||!Number.isFinite(p.lat)||Math.abs(p.lat)>90||!Number.isFinite(p.lng)||Math.abs(p.lng)>180)throw Error('Unverified actual route');return p};
+   if(!Array.isArray(points?.stops)||points.stops.length!==d.stops.length)throw Error('Verified actual route unavailable');
+   const booking={id:bookingId,source:'MANUAL',type:'ASAP',status:'REQUESTED',createdAt:ts,updatedAt:ts,scheduledFor:null,
+    pickup:{...verified(points.pickup,d.pickup),gate:d.gate},dropoff:verified(points.dropoff,d.dropoff),stops:points.stops.map((p,i)=>verified(p,d.stops[i])),
+    rider:{riderId:null,name:d.name,phone:normalizeRiderPhone(d.phone).slice(2),partySize:d.passengers},pricing:{estimate:fare/100},metrics:{miles:q.miles,minutes:q.minutes},metadata:{venueSponsorshipRequired:true,historicalSourceReference:input.sourceReference,historicalRouteEstimate:true,notes:d.notes,estimateFare:fare/100,planBy:'pickup',luggageCount:d.luggageCount,identityReviewRequired:true}};
+   return coordinator.importHistoricalVenue(actor,{booking,draftHash,sourceReference:input.sourceReference,serviceDate:input.serviceDate,sponsor:input.sponsor});
+  }
   if(input.action!=='create'||!id(input.requestId)||!whole(input.estimateCents))throw Error('Invalid manual submission');
   const bookingId='BR-manual-'+await hash([actor.id,input.requestId]),draftHash=await hash(d);
   const old=await coordinator.findManualStandard(actor,bookingId,draftHash);if(old)return old;
@@ -83,9 +105,10 @@ export function createManualStandardBookingHost({origin,authenticate,service,isR
    const reader=req.body.getReader(),decoder=new TextDecoder('utf-8',{fatal:true});let n=0,s='';
    try{while(true){const {done,value}=await reader.read();if(done)break;n+=value.byteLength;if(n>4096){await reader.cancel();throw Error()}s+=decoder.decode(value,{stream:true})}s+=decoder.decode()}finally{reader.releaseLock()}
    b=JSON.parse(s);const keys=b?.action==='quote'?['action','draft']:['action','draft','requestId','estimateCents'];
-   if(!exact(b,keys)||!['quote','create'].includes(b.action)||!validDraft(b.draft,clock(),b.action==='quote')||(b.action==='create'&&(!id(b.requestId)||!whole(b.estimateCents))))throw Error();
+   if(b?.action==='historicalVenueImport'){if(!validHistoricalVenue(b,clock()))throw Error()}
+   else if(!exact(b,keys)||!['quote','create'].includes(b.action)||!validDraft(b.draft,clock(),b.action==='quote')||(b.action==='create'&&(!id(b.requestId)||!whole(b.estimateCents))))throw Error();
   }catch{return json({error:'invalid manual request'},400)}
-  try{const r=await service({role:'owner',id:actor.id},b);if(!['quote','quote_changed','requested','conflict'].includes(r?.status))throw Error();return json(r,r.status==='quote_changed'||r.status==='conflict'?409:200)}catch(e){return json({error:'manual dispatch unavailable',...(e instanceof ManualQuoteFailure?{code:e.code}:{})},503)}
+  try{const r=await service({role:'owner',id:actor.id},b);if(!['quote','quote_changed','requested','completed','conflict'].includes(r?.status))throw Error();return json(r,r.status==='quote_changed'||r.status==='conflict'?409:200)}catch(e){return json({error:'manual dispatch unavailable',...(e instanceof ManualQuoteFailure?{code:e.code}:{})},503)}
  };
 }
 
