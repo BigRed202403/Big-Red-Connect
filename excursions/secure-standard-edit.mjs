@@ -26,9 +26,15 @@ export function createSecureStandardEditService({coordinator,resolveRoute,resolv
   const changes={rider:{...before.rider,name:d.name,partySize:d.passengers},metadata:{...before.metadata,notes:d.notes,luggageCount:d.luggageCount,manualTimeText:d.manualTimeText}};
   let window;
   if(routeChanged){
-   if(!['REQUESTED','ACCEPTED'].includes(before.status)||(type==='ASAP'&&before.source!=='MANUAL')||(type==='RESERVATION'&&Date.parse(d.scheduledFor)<=now))return {status:'conflict'};
+   const pending=['REQUESTED','ACCEPTED'].includes(before.status);
+   const active=['ENROUTE','ARRIVED','PICKED_UP'].includes(before.status);
+   const closed=['COMPLETED','CANCELLED','DECLINED'].includes(before.status);
+   if(!pending&&!active&&!closed)return {status:'conflict'};
+   if(pending&&((type==='ASAP'&&before.source!=='MANUAL')||(type==='RESERVATION'&&Date.parse(d.scheduledFor)<=now)))return {status:'conflict'};
+   // Historical and active amendments must not implicitly change the service schedule.
+   if(!pending&&(type!==before.type||d.scheduledFor!==(before.scheduledFor??null)))return {status:'conflict'};
    const manual=before.source==='MANUAL',paymentMethod=before.metadata?.paymentPreference==='card'?'card':'cash',airportOverride=['auto','yes','no'].includes(before.metadata?.airportOverride)?before.metadata.airportOverride:'auto';
-   const scheduledMs=d.scheduledFor===null?now:Date.parse(d.scheduledFor);
+   const scheduledMs=d.scheduledFor===null?(!pending&&Number.isFinite(Date.parse(before.createdAt))?Date.parse(before.createdAt):now):Date.parse(d.scheduledFor);
    const key=await hash(['owner-edit-v2',centralServiceDate(scheduledMs),d.pickup,d.dropoff,d.stops,d.scheduledFor,manual,airportOverride,paymentMethod,d.tracking]);
    const entry=await coordinator.beginStandardQuote(budgetOwner,key);let q=entry?.quote;
    if(entry?.state==='new'){
