@@ -1,4 +1,4 @@
-import {centralServiceDate,venueWeek} from './venue-billing.mjs';
+import {centralServiceDate,venueWeek,venueEmailHash} from './venue-billing.mjs';
 import {excursionView} from './booking-view.mjs';
 import {createVenueAccountManager,venueManagerPath,venueManagerEnabled} from './venue-account-manager.mjs';
 import {createVenueAccountManagerHost} from './venue-account-manager-host.mjs';
@@ -26,7 +26,7 @@ import {standardSettlementEnabled,readStandardSettlement,settleStandardReceived,
 // The public entrypoint is a strict router; private SQLite namespaces are never
 // forwarded directly. All configuration values come from Worker bindings.
 import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
-import {createPrivateDispatchReadHost,normalizeDispatchLookup,lookupCanonicalBookings,normalizeVenueStatusQuery,venueBalancePreview} from './private-dispatch-read.mjs';
+import {createPrivateDispatchReadHost,normalizeDispatchLookup,lookupCanonicalBookings,normalizeVenueStatusQuery,venueBalancePreview,readVenueProviderBatch} from './private-dispatch-read.mjs';
 import {createPrivateDispatchWriteHost} from './private-dispatch-write.mjs';
 import {BookingCoordinator} from './booking-coordinator.mjs';
 import {RiderProfileStore} from './rider-profile-store.mjs';
@@ -165,7 +165,18 @@ export class ProductionBookingCoordinator extends DurableObject{
   const q=normalizeVenueStatusQuery(query);if(!q)return null;
   const list=await (await this.#manager()).command(actor,{action:'list'});if(list?.status!=='ok'||!Array.isArray(list.accounts))return null;
   const period=q.periodStart??venueWeek(centralServiceDate(Date.now())).start;
-  const accounts=list.accounts.filter(a=>typeof a.id==='string'&&typeof a.name==='string'&&(a.id.toLowerCase()===q.query||a.name.toLowerCase().includes(q.query))).map(a=>({accountId:a.id,name:a.name,status:a.status,requestersConfirmed:a.requestersConfirmed===true,termsConfirmed:a.termsConfirmed===true,representatives:Array.isArray(a.representatives)?a.representatives.map(r=>({name:r.name,phone:r.phone})):[],billingEmail:a.billingEmail??null,fareApprovalThresholdCents:a.fareApprovalThresholdCents??null,customerConfigured:!!a.customerId,globalVenueBillingEnabled:venueProviderEnabled(this.bindings),balance:venueBalancePreview(this.impl.sql,a,period)}));
+  const matched=list.accounts.filter(a=>typeof a.id==='string'&&typeof a.name==='string'&&(a.id.toLowerCase()===q.query||a.name.toLowerCase().includes(q.query)));
+  const accounts=matched.map(a=>({accountId:a.id,name:a.name,status:a.status,requestersConfirmed:a.requestersConfirmed===true,termsConfirmed:a.termsConfirmed===true,representatives:Array.isArray(a.representatives)?a.representatives.map(r=>({name:r.name,phone:r.phone})):[],billingEmail:a.billingEmail??null,fareApprovalThresholdCents:a.fareApprovalThresholdCents??null,customerConfigured:!!a.customerId,globalVenueBillingEnabled:venueProviderEnabled(this.bindings),balance:venueBalancePreview(this.impl.sql,a,period)}));
+  if(q.provider==='verify'){
+   const a=matched.length===1?matched[0]:null;
+   if(!a||!(a.id.toLowerCase()===q.query||a.name.toLowerCase()===q.query))return {status:'ok',accounts,providerEvidence:{status:'select_exact_venue'}};
+   if(a.status!=='active'||!a.customerId||a.termsConfirmed!==true||!venueProviderEnabled(this.bindings))return {status:'ok',accounts,providerEvidence:{status:'unavailable'}};
+   try{const emailHash=await venueEmailHash(a.billingEmail);const provider=createProductionVenueInvoiceTransport(this.bindings);
+    const batch=readVenueProviderBatch(this.impl.sql,a,period);const providerEvidence=await provider.inspectVenueWeek({owner:actor,accountId:a.id,periodStart:period,customerId:a.customerId,batch,...(emailHash?{recipientEmailHash:emailHash}:{})});
+    if(!batch&&accounts[0].balance.totals.some(x=>x.totalCents>0)){providerEvidence.status='review_required';providerEvidence.issues.push('canonical_balance_without_provider_batch')}
+    return {status:'ok',accounts,providerEvidence};
+   }catch{return {status:'ok',accounts,providerEvidence:{status:'review_required',issues:['provider_read_unavailable']}}}
+  }
   return {status:'ok',accounts};
  }
  readPrivateDispatchSlots(actor){this.#check();if(!ownerMatches(actor,this.bindings))return null;return this.impl.readPrivateDispatchSlots(actor)}
