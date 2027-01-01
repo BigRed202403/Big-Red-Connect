@@ -19,7 +19,7 @@ export class StandardRouteBudget {
  // Retain the original bucket and the same atomic global limit. Reserve at
  // least one normal rider allowance from owner consumption when possible.
  reserveManualOwner(calls,now=Date.now()){
-  if(calls!==3)return false;
+  if(![1,3].includes(calls))return false;
   const ownerCap=Math.max(this.dailyPerRider,this.dailyTotal-this.dailyPerRider);
   return this.#reserve(manualOwner,calls,now,ownerCap);
  }
