@@ -47,6 +47,9 @@ export class ReservationLock {
       if(current.state!=="confirmed" || now<current.start_ms) return fail("start blocked");
       if(sql.exec("SELECT id FROM reservations WHERE id<>? AND (state='active' OR (state='buffer' AND end_ms>?)) LIMIT 1",c.id,now).toArray().length) return fail("another ride active or buffer in effect");
       sql.exec("UPDATE reservations SET state='active' WHERE id=?",c.id);
+    } else if(c.action==="correct_active_to_confirmed") {
+      if(current.state!=="active"||current.end_ms<=now||conflict(current.start_ms,current.end_ms))return fail("status correction blocked");
+      sql.exec("UPDATE reservations SET state='confirmed' WHERE id=?",c.id);
     } else if(c.action==="extend") {
       if(!["confirmed","active"].includes(current.state)||!valid(c.endMs)||c.endMs<=Math.max(current.end_ms,now)||conflict(current.start_ms,c.endMs)) return fail("extension blocked");
       sql.exec("UPDATE reservations SET end_ms=? WHERE id=?",c.endMs,c.id);
