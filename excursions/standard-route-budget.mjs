@@ -1,5 +1,6 @@
 // Private, coordinator-local request budget and short-lived verified route quote cache.
 // Limits are deployment policy, not caller-selected; unset/zero means no network calls.
+const manualOwner='rider-admin-manual';
 const ownerId=v=>typeof v==='string'&&/^rider-[A-Za-z0-9_-]{1,122}$/.test(v);
 const hash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const whole=v=>Number.isSafeInteger(v)&&v>=0;
@@ -12,13 +13,24 @@ export class StandardRouteBudget {
   this.sql.exec('CREATE TABLE IF NOT EXISTS standard_route_quotes (rider_id TEXT NOT NULL, draft_hash TEXT NOT NULL, state TEXT NOT NULL, token TEXT NOT NULL, expires_ms INTEGER NOT NULL, body TEXT, PRIMARY KEY(rider_id,draft_hash))');
  }
  reserve(owner,calls,now=Date.now()){
+  return this.#reserve(owner,calls,now,this.dailyPerRider);
+ }
+ // Only the authenticated owner-specific coordinator method may invoke this.
+ // Retain the original bucket and the same atomic global limit. Reserve at
+ // least one normal rider allowance from owner consumption when possible.
+ reserveManualOwner(calls,now=Date.now()){
+  if(calls!==3)return false;
+  const ownerCap=Math.max(this.dailyPerRider,this.dailyTotal-this.dailyPerRider);
+  return this.#reserve(manualOwner,calls,now,ownerCap);
+ }
+ #reserve(owner,calls,now,perOwner){
   if(!ownerId(owner)||!whole(now)||![1,3].includes(calls)||this.dailyTotal<calls||this.dailyPerRider<calls)return false;
   const date=day(now);
   return this.storage.transactionSync(()=>{
    this.sql.exec('DELETE FROM standard_route_budget WHERE day<?',date);
    const total=this.sql.exec('SELECT COALESCE(SUM(calls),0) AS n FROM standard_route_budget WHERE day=?',date).toArray()[0].n;
    const current=this.sql.exec('SELECT calls FROM standard_route_budget WHERE day=? AND rider_id=?',date,owner).toArray()[0]?.calls||0;
-   if(total+calls>this.dailyTotal||current+calls>this.dailyPerRider)return false;
+   if(total+calls>this.dailyTotal||current+calls>perOwner)return false;
    this.sql.exec('INSERT INTO standard_route_budget VALUES (?,?,?) ON CONFLICT(day,rider_id) DO UPDATE SET calls=standard_route_budget.calls+excluded.calls',date,owner,calls);return true;
   });
  }
