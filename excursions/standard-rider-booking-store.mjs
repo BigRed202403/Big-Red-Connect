@@ -99,7 +99,13 @@ export class StandardRiderBookingStore{
    const routeKey=b=>JSON.stringify([b.type,b.scheduledFor,b.pickup,b.dropoff,b.stops,b.metrics,b.pricing,b.metadata?.verifiedPositioningMinutes]);
    const routeChanged=routeKey(before)!==routeKey(after);
    if(routeChanged&&this.venueStore?.approval(bookingId))return {status:'conflict'};
-   if(routeChanged&&!['REQUESTED','ACCEPTED'].includes(before.status))return {status:'conflict'};
+   const historical=['COMPLETED','CANCELLED','DECLINED'].includes(before.status);
+   if(routeChanged&&historical){
+    // Historical itinerary corrections do not reopen dispatch slots or alter settled terms.
+    if(after.type!==before.type||after.scheduledFor!==before.scheduledFor)return {status:'conflict'};
+    after.pricing=before.pricing;
+    after.metadata={...before.metadata,notes:after.metadata?.notes,luggageCount:after.metadata?.luggageCount,manualTimeText:after.metadata?.manualTimeText};
+   }else if(routeChanged&&!['REQUESTED','ACCEPTED'].includes(before.status))return {status:'conflict'};
    if(routeChanged&&before.status==='ACCEPTED'){
     const revision=this.sql.exec('SELECT revision FROM booking_state WHERE id=?',bookingId).toArray()[0]?.revision||0;
     let command;try{command=standardDispatchTransition({before,after,window,revision,commandId:'standard-edit:'+commandId,now})}catch{return {status:'conflict'};}
