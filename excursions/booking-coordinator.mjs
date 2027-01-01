@@ -1050,7 +1050,12 @@ export class BookingCoordinator extends ReservationLock {
     }
     lock={action:'reserve',id:c.id,startMs,endMs,bufferMs};
    }else if(old?.kind==='standard'){
-    if(c.action==='standard_reschedule'){
+    if(c.action==='standard_extend_active'){
+     const {endMs}=input;
+     if(old.status!=='active'||old.payerKind==='venue'||!whole(endMs)||endMs<=Math.max(old.window.endMs,now))return fail('invalid active standard extension');
+     next={...old,window:{...old.window,endMs}};
+     lock={action:'extend',id:c.id,endMs};
+    }else if(c.action==='standard_reschedule'){
      const {startMs,endMs,bufferMs}=input;
      if(old.payerKind==='venue'||old.status!=='confirmed'||![startMs,endMs,bufferMs].every(whole))return fail('invalid standard reschedule');
      if(old.reservationRequiredCents>0||old.sharedPaymentVersion||this.sql.exec('SELECT attempt_id FROM shared_square_checkouts WHERE booking_id=? LIMIT 1',c.id).toArray().length)return fail('reservation change requires review');
