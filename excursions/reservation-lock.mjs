@@ -26,7 +26,7 @@ export class ReservationLock {
     if(c.action==="hold" || c.action==="reserve") {
       const {startMs,endMs,expiresMs,bufferMs=0}=c;
       if(!valid(startMs)||!valid(endMs)||endMs<=Math.max(startMs,now)||!valid(bufferMs)||bufferMs>=endMs-startMs) return fail("invalid window");
-      if(current) return fail("reservation already exists");
+      if(current&&!(c.reopen===true&&c.action==="reserve"&&current.state==="buffer")) return fail("reservation already exists");
       if(c.action==="hold"&&(!valid(expiresMs)||expiresMs<=now||expiresMs>=endMs)) return fail("invalid expiry");
       const collisions=conflicts(startMs,endMs);
       if(collisions.some(r=>r.state!=="buffer"||!candidates.has(r.id)))return fail("dispatch conflict");
