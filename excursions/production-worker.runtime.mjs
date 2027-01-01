@@ -153,7 +153,7 @@ for(const intake of ['true','false'])test('actual coordinator venue activation a
   const now=Date.now(),id='fixture-manual-ride',booking={id,type:'ASAP',source:'MANUAL',status:'REQUESTED',createdAt:new Date(now).toISOString(),updatedAt:new Date(now).toISOString(),rider:{riderId:null,name:'Synthetic rider',phone:'4055550100'},pricing:{estimate:20.5},metrics:{minutes:20},metadata:{verifiedPositioningMinutes:10}};
   assert.equal((await lock.classifyManagedVenue({text:'TEST VENUE A',id:'ACfixture',eventAt:now,phone:'+15555550123'})).kind,'ordinary');
   assert.equal((await lock.createManualStandard(actor,null,'a'.repeat(64),booking)).status,'requested');
-  const window={startMs:now+60000,endMs:now+90*60000,bufferMs:5*60000};
+  const window={startMs:now,endMs:now+90*60000,bufferMs:5*60000};
   const sponsor={accountId:'a',manualRequesterPhone:'+15555550123',requesterVerified:true,sponsorshipConfirmed:true,reviewedFareCents:2050};
   const accept={id,status:'ACCEPTED',expectedRevision:1,commandId:'manual-accept',window,sponsor};
   assert.equal((await lock.transitionDriverStandard(actor,{...accept,sponsor:{...sponsor,manualRequesterPhone:'+15555550124'}})).status,'conflict');
