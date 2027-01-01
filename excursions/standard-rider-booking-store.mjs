@@ -95,7 +95,7 @@ export class StandardRiderBookingStore{
    if(replay)return replay.payload===payload?JSON.parse(replay.result):{status:'conflict'};
    const row=this.#row(bookingId);if(!row)return {status:'not_found'};if(row.revision!==expectedRevision)return {status:'conflict'};
    const before=JSON.parse(row.record),after={...before,...changes,updatedAt:new Date(now).toISOString()};
-   if(after.rider?.riderId!==before.rider?.riderId||after.rider?.phone!==before.rider?.phone||!['RESERVATION','ASAP'].includes(after.type)||!['REQUESTED','ACCEPTED','ENROUTE','ARRIVED','PICKED_UP'].includes(before.status))return {status:'conflict'};
+   if(after.rider?.riderId!==before.rider?.riderId||after.rider?.phone!==before.rider?.phone||!['RESERVATION','ASAP'].includes(after.type)||!['REQUESTED','ACCEPTED','ENROUTE','ARRIVED','PICKED_UP','COMPLETED','CANCELLED','DECLINED'].includes(before.status))return {status:'conflict'};
    const routeKey=b=>JSON.stringify([b.type,b.scheduledFor,b.pickup,b.dropoff,b.stops,b.metrics,b.pricing,b.metadata?.verifiedPositioningMinutes]);
    const routeChanged=routeKey(before)!==routeKey(after);
    if(routeChanged&&this.venueStore?.approval(bookingId))return {status:'conflict'};
