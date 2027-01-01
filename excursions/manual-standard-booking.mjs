@@ -15,18 +15,36 @@ function validDraft(d,now,quoteOnly=false){
  return (exact(d,draftKeys)||exact(d,[...draftKeys,'venueSponsorshipRequired'])&&d.venueSponsorshipRequired===true)&&(quoteOnly&&d.phone===''||!!normalizeRiderPhone(d.phone))&&str(d.name,120,0)&&str(d.pickup,400)&&str(d.dropoff,400)&&Array.isArray(d.stops)&&d.stops.length<=3&&d.stops.every(s=>str(s,400))&&
  (d.scheduledFor===null||(typeof d.scheduledFor==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(d.scheduledFor)&&Date.parse(d.scheduledFor)>now))&&Number.isSafeInteger(d.passengers)&&d.passengers>=1&&d.passengers<=6&&str(d.notes,500,0)&&str(d.gate,250,0)&&Number.isSafeInteger(d.luggageCount)&&d.luggageCount>=0&&d.luggageCount<=6&&['auto','yes','no'].includes(d.airport)&&typeof d.tracking==='boolean';
 }
+// Bounded classifications only. Never propagate provider text, addresses,
+// identity, credentials, or raw exceptions to the owner-facing response.
+class ManualQuoteFailure extends Error {
+ constructor(code){super('manual dispatch unavailable');this.code=code;}
+}
+const quoteRouteCode=error=>{
+ const message=error instanceof Error?error.message:'';
+ if(message==='Routing budget unavailable')return 'QUOTE_ROUTE_BUDGET';
+ if(['Exact resolved address required','Unverified stops','Stop address changed','Selected address changed','Verified coordinates absent'].includes(message))return 'QUOTE_ROUTE_VERIFICATION';
+ if(['Route unavailable','Invalid route duration','Invalid route distance'].includes(message))return 'QUOTE_ROUTE_RESPONSE';
+ return 'QUOTE_ROUTE_UNAVAILABLE';
+};
 const projection=q=>Object.fromEntries(['estimateCents','baseCents','mileageCents','stopFeeCents','emptyMiles','operatingFloorCents','travelFeeCents','miles','minutes','extendedTrip','origin'].map(k=>[k,q[k]]));
 export function createManualStandardBookingService({coordinator,resolveRoute,resolveReviewedRider,clock=Date.now}={}){
  if(!coordinator||typeof resolveRoute!=='function'||typeof resolveReviewedRider!=='function'||typeof clock!=='function')throw Error('Trusted manual dispatch required');
  async function quote(d,now){
   const scheduledMs=d.scheduledFor===null?now:Date.parse(d.scheduledFor);
-  const key=await hash(['manual-quote-v2',centralServiceDate(scheduledMs),d.pickup,d.dropoff,d.stops,d.scheduledFor,d.airport,d.tracking]);
-  const entry=await coordinator.beginStandardQuote(budgetOwner,key);
+  let key,entry;
+  try{
+   key=await hash(['manual-quote-v2',centralServiceDate(scheduledMs),d.pickup,d.dropoff,d.stops,d.scheduledFor,d.airport,d.tracking]);
+   entry=await coordinator.beginStandardQuote(budgetOwner,key);
+  }catch{throw new ManualQuoteFailure('QUOTE_CACHE_READ_UNAVAILABLE')}
   if(entry?.state==='ready')return entry.quote;
-  if(entry?.state!=='new')throw Error('Quote processing; retry shortly');
-  const route=await resolveRoute({pickup:point(d.pickup),dropoff:point(d.dropoff),stops:d.stops.map(point),owner:budgetOwner,origin:d.scheduledFor===null&&d.tracking?'MANUAL_LIVE':'HQ'});
-  const q=manualStandardQuote({route,airportOverride:d.airport,scheduledMs});
-  if(!await coordinator.completeStandardQuote(budgetOwner,key,entry.token,q))throw Error('Quote expired');
+  if(entry?.state==='pending')throw new ManualQuoteFailure('QUOTE_PENDING');
+  if(entry?.state!=='new')throw new ManualQuoteFailure('QUOTE_CACHE_READ_UNAVAILABLE');
+  let route,q;
+  try{route=await resolveRoute({pickup:point(d.pickup),dropoff:point(d.dropoff),stops:d.stops.map(point),owner:budgetOwner,origin:d.scheduledFor===null&&d.tracking?'MANUAL_LIVE':'HQ'})}catch(e){throw new ManualQuoteFailure(quoteRouteCode(e))}
+  try{q=manualStandardQuote({route,airportOverride:d.airport,scheduledMs})}catch{throw new ManualQuoteFailure('QUOTE_PRICING_UNAVAILABLE')}
+  let completed;try{completed=await coordinator.completeStandardQuote(budgetOwner,key,entry.token,q)}catch{throw new ManualQuoteFailure('QUOTE_CACHE_WRITE_UNAVAILABLE')}
+  if(completed!==true)throw new ManualQuoteFailure('QUOTE_LEASE_EXPIRED');
   return q;
  }
  return async(actor,input)=>{
@@ -67,7 +85,7 @@ export function createManualStandardBookingHost({origin,authenticate,service,isR
    b=JSON.parse(s);const keys=b?.action==='quote'?['action','draft']:['action','draft','requestId','estimateCents'];
    if(!exact(b,keys)||!['quote','create'].includes(b.action)||!validDraft(b.draft,clock(),b.action==='quote')||(b.action==='create'&&(!id(b.requestId)||!whole(b.estimateCents))))throw Error();
   }catch{return json({error:'invalid manual request'},400)}
-  try{const r=await service({role:'owner',id:actor.id},b);if(!['quote','quote_changed','requested','conflict'].includes(r?.status))throw Error();return json(r,r.status==='quote_changed'||r.status==='conflict'?409:200)}catch{return json({error:'manual dispatch unavailable'},503)}
+  try{const r=await service({role:'owner',id:actor.id},b);if(!['quote','quote_changed','requested','conflict'].includes(r?.status))throw Error();return json(r,r.status==='quote_changed'||r.status==='conflict'?409:200)}catch(e){return json({error:'manual dispatch unavailable',...(e instanceof ManualQuoteFailure?{code:e.code}:{})},503)}
  };
 }
 
