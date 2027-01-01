@@ -36,6 +36,7 @@ test('sponsored ride is owner-approved, completed atomically, never rider collec
  const b=JSON.parse(db.prepare('SELECT record FROM booking_state WHERE id=?').get(id).record);
  assert.equal(b.paymentStatus,'venue_balance_due');assert.equal(b.paymentMethod,undefined);assert.equal(b.paidCents,0);
  assert.equal(readCoordinatorPaymentHistory(c.sql,id,now+30*minute).collectibleCents,0);
+ assert.equal(c.standardHistoryNeedsReview(id,now+30*minute),false);
  assert.equal(readDriverPayment(c.sql,id).status,'venue_balance_due');assert.equal(readDriverPayment(c.sql,id).recordedOutstandingCents,2050);
  const rider=readRiderPayment(c.sql,id);assert.equal(rider.balanceDueCents,0);assert.equal(rider.receiptAvailable,false);assert.equal(JSON.stringify(rider).includes('fixture-venue'),false);
  assert.equal(db.prepare('SELECT count(*) n FROM payment_references').get().n,0);
