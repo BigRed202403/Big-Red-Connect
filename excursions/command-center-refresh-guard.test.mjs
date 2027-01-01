@@ -44,3 +44,32 @@ test('real anchor-shaped script guards automatic and user form reads without alt
  const t=vm.runInContext('loadTicker()',ctx);fields.tickerMessage.value='operator editing';calls[1].resolve({active:false,message:'old',expires:'later'});await t;assert.equal(fields.tickerMessage.value,'operator editing');assert.equal(fields.tickerActive.value,'true');
  const t2=vm.runInContext('loadTicker()',ctx);calls[2].resolve({active:false,message:'verified',expires:'later'});await t2;assert.equal(fields.tickerMessage.value,'verified');assert.equal(fields.tickerActive.value,'false');
 });
+
+test('verified availability starts saved GPS once, stops on external Offline and suppresses a late position',async()=>{
+ const source=String.raw`let secureDriverRelease=true;
+ async function loadBookings(){try{
+  const data=await (await secureDriverClient()).list('all');if(data===null)return;state.bookings=data;
+  renderDispatch();renderRideGlance();window.__brcPlaceExcursions?.()
+ }catch{}}
+ async function updateRide(id,status){try{}catch{}}
+ function wire(){
+ $('dispatchList').onchange=e=>{if(e.target.dataset.rideStatus)updateRide(e.target.dataset.rideStatus,e.target.value)};
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden){renderAlertToggle();loadBookings();pollMusic();}});
+ setInterval(()=>{if(!document.hidden&&state.scope==='active')loadBookings()},60000);
+ }
+ function manageGps(){if(state.gpsTimer){clearInterval(state.gpsTimer);state.gpsTimer=null}if(!state.tracking||!['online','away'].includes(state.status))return;sendGps();state.gpsTimer=setInterval(sendGps,60000)}
+ function sendGps(){if(!navigator.geolocation)return;navigator.geolocation.getCurrentPosition(async p=>{try{sent.push(p.coords.latitude)}catch{}},()=>{})}
+ async function loadStatus(){const data=await jsonFetch('status');state.status=data.status;renderStatus();state.lastStatus=data;}
+ function pageHide(){if(state.gpsTimer)clearInterval(state.gpsTimer)}
+ `;
+ const html=enhanceCommandCenterRefresh(source);assert.match(html,/refreshEffectiveGpsStatus/);assert.match(html,/if\(!gpsTrackingAllowed\(\)\)return;try/);assert.match(html,/state.lastStatus=data;manageGps/);
+ const fields={statusSelect:{value:'offline'},saveStatusBtn:{disabled:false}},state={status:'offline',tracking:true,gpsTimer:null},sent=[],position=[],cleared=[],timers=[];
+ let status='online';
+ const ctx={document:{hidden:false},window:{},state,sent,$:k=>fields[k],API:{status:'status'},jsonFetch:async()=>({status}),markHealth(){},renderStatus:()=>{fields.statusSelect.value=state.status},navigator:{geolocation:{getCurrentPosition:cb=>position.push(cb)}},setInterval:cb=>{timers.push(cb);return timers.length},clearInterval:id=>cleared.push(id)};
+ vm.createContext(ctx);new vm.Script(html).runInContext(ctx);
+ await vm.runInContext('loadStatus()',ctx);assert.equal(timers.length,1);assert.equal(position.length,1);assert.equal(state.gpsTimer,1);
+ await vm.runInContext('refreshEffectiveGpsStatus()',ctx);assert.equal(timers.length,1);assert.equal(position.length,1);
+ fields.statusSelect.value='away';status='offline';await vm.runInContext('refreshEffectiveGpsStatus()',ctx);assert.equal(state.status,'offline');assert.equal(state.gpsTimer,null);assert.deepEqual(cleared,[1]);assert.equal(fields.statusSelect.value,'away');
+ await position[0]({coords:{latitude:0}});assert.deepEqual(sent,[]);
+ state.tracking=false;status='online';await vm.runInContext('refreshEffectiveGpsStatus()',ctx);assert.equal(state.gpsTimer,null);assert.equal(timers.length,1);
+});
