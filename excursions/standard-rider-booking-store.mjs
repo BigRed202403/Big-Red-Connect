@@ -1,4 +1,4 @@
-import {approveVenuePayer,noVenueTenderEvidence,centralServiceDate} from './venue-billing.mjs';
+import {approveVenuePayer,noVenueTenderEvidence,centralServiceDate,venueWeek} from './venue-billing.mjs';
 import {standardFareTerms} from './production-standard-settlement.mjs';
 import {standardDispatchTransition} from './standard-dispatch-cutover.mjs';
 // Private durable storage, in the SAME coordinator object/transaction as dispatch slots.
@@ -88,6 +88,34 @@ export class StandardRiderBookingStore{
    if(this.sql.exec('SELECT id FROM booking_state WHERE id=?',booking.id).toArray()[0])return {status:'conflict'};
    this.sql.exec('INSERT INTO standard_rider_records VALUES (?,?,?,?,?,?)',booking.id,owner||'unassigned','manual:'+booking.id,draftHash,1,JSON.stringify(booking));
    return {status:'requested',id:booking.id};
+  });
+ }
+ // Same-day actual-service import. Both transient REQUESTED revisions
+ // and its canonical completion/receivable live in one SQLite transaction.
+ // It never creates a prospective slot, notification or rider ownership.
+ findHistoricalVenue(actor,bookingId,draftHash,sourceReference){
+  if(!operator(actor)||actor.role!=='owner'||!id(bookingId)||!hash(draftHash)||typeof sourceReference!=='string'||!/^AC[A-Za-z0-9_-]{1,126}$/.test(sourceReference))throw Error('Verified historical import required');
+  const row=this.#row(bookingId);if(!row)return null;
+  const r=JSON.parse(row.record),link=this.sql.exec('SELECT booking_id FROM venue_inquiry_links WHERE inquiry_id=?',sourceReference).toArray()[0];
+  const journal=this.sql.exec('SELECT booking_id FROM venue_receivables WHERE booking_id=?',bookingId).toArray()[0];
+  return row.request_key==='historical:'+sourceReference&&row.draft_hash===draftHash&&r.status==='COMPLETED'&&link?.booking_id===bookingId&&journal?{status:'completed',id:bookingId,revision:row.revision,replayed:true}:{status:'conflict'};
+ }
+ importHistoricalVenue(actor,{booking,draftHash,sourceReference,serviceDate,sponsor}={},now=Date.now(),trustedVenue){
+  const bookingId=booking?.id;
+  if(!operator(actor)||actor.role!=='owner'||!id(bookingId)||!hash(draftHash)||typeof sourceReference!=='string'||!/^AC[A-Za-z0-9_-]{1,126}$/.test(sourceReference)||!whole(now)||centralServiceDate(now)!==serviceDate||!this.requireFinancialTerms||!this.venueStore||trustedVenue?.active!==true||trustedVenue.id!==sponsor?.accountId||sponsor.inquiryId!==sourceReference||sponsor.requesterVerified!==true||sponsor.sponsorshipConfirmed!==true||!whole(sponsor.reviewedFareCents)||sponsor.reviewedFareCents<=0||booking.source!=='MANUAL'||booking.type!=='ASAP'||booking.status!=='REQUESTED'||booking.scheduledFor!==null||booking.rider?.riderId!==null||booking.metadata?.venueSponsorshipRequired!==true||booking.metadata?.historicalSourceReference!==sourceReference||booking.metadata?.historicalRouteEstimate!==true||booking.pricing?.estimate!==sponsor.reviewedFareCents/100||booking.metadata?.paymentPreference!==undefined||centralServiceDate(Date.parse(booking.createdAt))!==serviceDate||JSON.stringify(booking).length>32768)return {status:'conflict'};
+  return this.storage.transactionSync(()=>{
+   const old=this.findHistoricalVenue(actor,bookingId,draftHash,sourceReference);if(old)return old;
+   if(this.sql.exec('SELECT id FROM booking_state WHERE id=?',bookingId).toArray().length||this.sql.exec('SELECT booking_id FROM venue_inquiry_links WHERE inquiry_id=?',sourceReference).toArray().length||this.sql.exec('SELECT booking_id FROM venue_fare_amendment_inquiries WHERE inquiry_id=?',sourceReference).toArray().length||this.sql.exec('SELECT account_id FROM venue_billing_batches WHERE account_id=? AND period_start=?',sponsor.accountId,venueWeek(serviceDate).start).toArray().length)return {status:'conflict'};
+   // An earlier manual booking might lack the source reference. Fail closed
+   // on same-day matching actual venue route, not a second bill for it.
+   const possible=this.sql.exec("SELECT record FROM standard_rider_records WHERE lower(trim(json_extract(record,'$.pickup.address')))=lower(trim(?)) AND lower(trim(json_extract(record,'$.dropoff.address')))=lower(trim(?)) LIMIT 100",booking.pickup.address,booking.dropoff.address).toArray();
+   if(possible.some(x=>{const r=JSON.parse(x.record);return r.metadata?.venueSponsorshipRequired===true&&centralServiceDate(Date.parse(r.createdAt))===serviceDate}))return {status:'conflict'};
+   this.sql.exec('INSERT INTO standard_rider_records VALUES (?,?,?,?,?,?)',bookingId,'unassigned','historical:'+sourceReference,draftHash,1,JSON.stringify(booking));
+   const assigned=this.#transition(this.#row(bookingId),'REQUESTED',{actor,commandId:'historical-payer:'+bookingId,now,bufferOverride:false,sponsor,trustedVenue});
+   if(assigned?.status!=='updated')throw Error('Historical payer assignment rejected');
+   const completed=this.#transition(this.#row(bookingId),'COMPLETED',{actor,commandId:'historical-completion:'+bookingId,now,bufferOverride:false,sponsor,trustedVenue,reconcileServiceDate:serviceDate});
+   if(completed?.status!=='updated')throw Error('Historical completion rejected');
+   return {status:'completed',id:bookingId,revision:completed.revision};
   });
  }
  editDriver(actor,{id:bookingId,expectedRevision,commandId,changes,window}={},now=Date.now(),verifiedContactOwner=null){
@@ -306,5 +334,6 @@ export class StandardRiderBookingStore{
   });
  }
 }
+
 
 
