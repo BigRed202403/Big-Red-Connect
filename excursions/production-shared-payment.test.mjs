@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {createProductionSharedPaymentHost,SHARED_PAYMENT_PATH,validSharedPaymentCommand,runOwnedSharedCheckout} from './production-shared-payment.mjs';
+import {createProductionSharedPaymentHost,SHARED_PAYMENT_PATH,validSharedPaymentCommand,runOwnedSharedCheckout,runProductionSharedPayment} from './production-shared-payment.mjs';
 const gates='ADMIN_ENABLED SHARED_DISPATCH_READY STANDARD_BOOKINGS_READY LEGACY_BOOKINGS_FENCED TRANSACTIONAL_PROFILE_READY LEGACY_PROFILE_FENCED GENERAL_REQUEST_ENABLED OWNER_REVIEW_READY OPERATIONAL_TIMING_ENABLED LIVE_PAYMENT_ENABLED LIVE_PAYMENTS_READY STANDARD_MANUAL_READY MANUAL_OWNER_ENABLED MANUAL_OWNER_READY SHARED_LEDGER_ENABLED SHARED_LEDGER_READY LIVE_REFUNDS_ENABLED STANDARD_SETTLEMENT_ENABLED STANDARD_SETTLEMENT_READY STANDARD_HOSTED_PAYMENT_ENABLED'.split(' ').map(k=>'EXCURSION_'+k);
 const env={EXCURSION_ENVIRONMENT:'production',EXCURSION_OWNER_EMAIL:'owner@example.test',...Object.fromEntries(gates.map(k=>[k,'true']))},origin='https://example.test';
 const owner={role:'owner',id:env.EXCURSION_OWNER_EMAIL};
@@ -51,4 +51,41 @@ test('rider cannot start or verify Square while alternate transfer is outstandin
  const rider={role:'rider',id:'rider-one'},args={env,actor:rider,bookingId:'booking',kind:'standard'};
  const c={readOwnedContext:()=>({booking:{kind:'standard'}}),readSharedRiderPayment:()=>({alternatePayment:{state:'review_required'}}),beginSharedSquareCheckout:()=>assert.fail('unexpected checkout')};
  for(const action of ['open','verify'])assert.deepEqual(await runOwnedSharedCheckout({...args,coordinator:c,action}),{status:'review_required'});
+});
+
+import {DatabaseSync} from 'node:sqlite';
+import {VenueReceivableStore} from './venue-billing.mjs';
+test('sponsored read routes to venue journal with zero passenger collection and fences rider payment writes',async t=>{
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ const sql={exec(q,...args){const stmt=db.prepare(q);if(/^SELECT\b/i.test(q))return {toArray:()=>stmt.all(...args)};stmt.run(...args);return {toArray:()=>[]}}};
+ const storage={sql,transactionSync(fn){db.exec('BEGIN IMMEDIATE');try{const r=fn();db.exec('COMMIT');return r}catch(e){db.exec('ROLLBACK');throw e}}};
+ const ledger=new VenueReceivableStore(storage);ledger.initialize();
+ db.exec('CREATE TABLE booking_state(id TEXT,revision INTEGER,record TEXT); CREATE TABLE venue_invoice_outbox(account_id TEXT,period_start TEXT,state TEXT,record TEXT)');
+ for(const table of ['charge_intents','hosted_checkout_intents','hosted_balance_intents','shared_square_checkouts','shared_payment_receipts','shared_payment_refunds','shared_refund_attempts','alternate_payment_approvals','reservation_payment_dispositions','standard_payment_settlements','payment_references','refund_queue'])db.exec('CREATE TABLE '+table+'(booking_id TEXT)');
+ const id='booking',b={id,kind:'standard',status:'completed',payerKind:'venue',paidCents:0,fareCents:2375,paymentStatus:'venue_balance_due',finalFare:{totalCents:2375,surchargeCents:0}};
+ db.prepare('INSERT INTO booking_state VALUES (?,?,?)').run(id,1,JSON.stringify(b));
+ db.prepare('INSERT INTO venue_payer_approvals(booking_id,approval) VALUES (?,?)').run(id,JSON.stringify({bookingId:id,accountId:'venue',fareCents:2375}));
+ const journal={bookingId:id,accountId:'venue',periodStart:'2026-12-28',fareCents:2375};
+ db.prepare('INSERT INTO venue_receivables VALUES (?,?,?,?,?)').run(id,'venue',journal.periodStart,JSON.stringify(journal),'unbilled');
+ db.prepare('INSERT INTO venue_invoice_outbox VALUES (?,?,?,?)').run('venue',journal.periodStart,'order_open',JSON.stringify({orderId:'order'}));
+ const noWrite=()=>assert.fail('unexpected collection or projection');
+ const c={sql,storage,scheduleNotices:noWrite,scheduleProjection:noWrite};
+ const read=()=>runProductionSharedPayment({env,coordinator:c,actor:owner,b:{action:'read',bookingId:id}});
+ let p=(await read()).payment;
+ assert.equal(p.reviewRequired,false);assert.equal(p.venueBilling.status,'unbilled');assert.equal(p.venueBilling.venueOutstandingCents,2375);
+ assert.equal(p.status,'venue_balance_due');assert.equal(p.collectibleCents,0);assert.equal(p.balanceDueCents,0);assert.equal(p.receiptAvailable,false);
+ const manual={action:'manual',bookingId:id,commandId:'wrong-tender',expectedRevision:1,purpose:'balance',method:'cash',reference:'not-real',amountCents:2375,confirmedReceived:true,alternateApproved:false,establishedCustomer:false,goodPaymentStanding:false};
+ await assert.rejects(runProductionSharedPayment({env,coordinator:c,actor:owner,b:manual}),/Venue-sponsored/);
+ // A normal open order is not a paid invoice. Only actual verified matching
+ // allocation plus paid batch yields venue_paid, not a rider receipt.
+ db.prepare("UPDATE venue_receivables SET state='frozen' WHERE booking_id=?").run(id);
+ db.prepare("UPDATE venue_invoice_outbox SET state='partial',record=?").run(JSON.stringify({invoiceId:'invoice'}));
+ db.prepare('INSERT INTO venue_invoice_allocations VALUES (?,?,?,?)').run(id,'invoice','partial',0);
+ p=(await read()).payment;assert.equal(p.venueBilling.status,'partial');assert.equal(p.venueBilling.venueOutstandingCents,null);assert.equal(p.collectibleCents,0);
+ db.exec("UPDATE venue_invoice_outbox SET state='paid'; UPDATE venue_invoice_allocations SET state='paid',allocated_cents=2375");
+ p=(await read()).payment;assert.equal(p.status,'venue_paid');assert.equal(p.venueBilling.venuePaid,true);assert.equal(p.receiptAvailable,false);
+ db.exec("UPDATE venue_invoice_allocations SET allocated_cents=100");
+ p=(await read()).payment;assert.equal(p.reviewRequired,true);assert.equal(p.venueBilling.venuePaid,false);assert.equal(p.collectibleCents,0);
+ db.prepare('INSERT INTO shared_payment_receipts VALUES (?)').run(id);
+ assert.ok((await read()).payment.issues.includes('venue_booking_or_tender_mismatch'));
 });
