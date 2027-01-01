@@ -58,3 +58,15 @@ test('manual quote returns fixed diagnostic categories without exposing underlyi
   assert.equal(routeCalls,expectedCalls,code);assert.equal(writes,0);
  }
 });
+test('historical import uses exactly reviewed fare and a stable actual request; replay avoids route and never creates a prospective ride',async()=>{
+ let saved=null,routeCalls=0;
+ const historical={action:'historicalVenueImport',draft:{...draft,name:'',phone:'4055550123',tracking:false,venueSponsorshipRequired:true},sourceReference:'ACfixture-history',serviceDate:'2026-12-19',confirmedCompleted:true,sponsor:{accountId:'fixture-venue',manualRequesterPhone:'+14055550123',requesterVerified:true,sponsorshipConfirmed:true,reviewedFareCents:2250}};
+ const coordinator={beginStandardQuote:async()=>({state:'new',token:'token'}),completeStandardQuote:async()=>true,findHistoricalVenue:async(a,id)=>saved?{status:'completed',id,revision:3,replayed:true}:null,importHistoricalVenue:async(a,c)=>{saved=c;return {status:'completed',id:c.booking.id,revision:3}},createManualStandard:()=>assert.fail('prospective booking')};
+ const service=createManualStandardBookingService({clock:()=>now,coordinator,resolveReviewedRider:()=>assert.fail('requester is not the rider'),resolveRoute:async()=>{routeCalls++;return {verified:true,origin:'HQ',passengerMiles:12,passengerMinutes:30,pickupDistanceMiles:11,positioningMiles:11,positioningMinutes:15,returnMiles:5,returnMinutes:10,airport:false,verifiedPoints:{pickup:p('A'),dropoff:p('B'),stops:[p('C')]}}}});
+ const host=createManualStandardBookingHost({origin,authenticate:async()=>actor,isReady:()=>true,clock:()=>now,service});
+ const req=b=>new Request(origin+'/secure-admin/standard-bookings/manual',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(b)});
+ for(const bad of [{...historical,confirmedCompleted:false},{...historical,serviceDate:'2026-12-18'},{...historical,sponsor:{...historical.sponsor,manualRequesterPhone:'+14055550999'}},{...historical,draft:{...historical.draft,scheduledFor:new Date(now+3600000).toISOString()}}])assert.equal((await host(req(bad),{})).status,400);
+ assert.equal((await host(req(historical),{})).status,200);assert.equal(routeCalls,1);
+ assert.equal(saved.booking.rider.riderId,null);assert.equal(saved.booking.pricing.estimate,22.5);assert.equal(saved.booking.metadata.historicalRouteEstimate,true);assert.equal(saved.booking.scheduledFor,null);
+ const replay=await(await host(req(historical),{})).json();assert.equal(replay.replayed,true);assert.equal(routeCalls,1);
+});
