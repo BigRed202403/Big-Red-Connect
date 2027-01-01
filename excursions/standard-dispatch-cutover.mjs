@@ -40,6 +40,7 @@ export function standardDispatchTransition({before,after,window,revision,command
   if(closed.has(b))return command('standard_cancel');
  }
  if(active.has(a)){
+  if(b==='ACCEPTED')return command('standard_correct_confirmed');
   if(active.has(b)){
    if(!window)return null;
    if(a!==b||!validWindow(window,now))throw Error('Invalid active amendment window');
