@@ -129,6 +129,10 @@ export class ProductionBookingCoordinator extends DurableObject{
  beginStandardQuote(owner,key){this.#check();return this.impl.beginStandardQuote(owner,key)}
  completeStandardQuote(owner,key,token,quote){this.#check();return this.impl.completeStandardQuote(owner,key,token,quote)}
  reserveStandardRouteBudget(owner,calls){this.#check();return this.impl.reserveStandardRouteBudget(owner,calls)}
+ // This private RPC is separate from the ordinary rider budget; actor is
+ // server-derived by the authenticated owner hosts, never supplied in a draft.
+ reserveOwnerManualRouteBudget(actor,calls){if(!manualReady(this.bindings)||!ownerMatches(actor,this.bindings))return false;return this.impl.standardRouteBudget.reserveManualOwner(calls)}
+
  async createOwnedStandard(...args){this.#check();await this.impl.scheduleNotices();return this.impl.createOwnedStandard(...args)}
  readOwnedStandard(...args){this.#check();return this.impl.readOwnedStandard(...args)}
  listOwnedStandard(...args){this.#check();return this.impl.listOwnedStandard(...args)}
@@ -376,7 +380,7 @@ export class PrivateDispatchWrites extends WorkerEntrypoint {
    const origin=env.EXCURSION_RIDER_ORIGIN,actor={id:ownerEmail(env),role:'owner'},authenticate=async()=>actor;
    const coordinator=standardBookingCoordinatorBinding(env);
    const resolveWindow=createVerifiedStandardWindowResolver({bufferMinutes:intConfig(env.EXCURSION_STANDARD_BUFFER_MINUTES)});
-   function routeResolver(){return createGoogleStandardRouteResolver({routeTransport:createPrivateRouteTransport(env.PRIVATE_ROUTING),hq:{lat:35.31810,lng:-97.49453},eventPlaceIds:parseIds(env.EXCURSION_EVENT_PLACE_IDS),airportPlaceIds:parseIds(env.EXCURSION_AIRPORT_PLACE_IDS||'[]'),reserveBudget:({owner,calls})=>coordinator.reserveStandardRouteBudget(owner,calls),resolvePositionOrigin:createTrustedManualPosition({locationService:env.DRIVER_LOCATION})})}
+   function routeResolver(){return createGoogleStandardRouteResolver({routeTransport:createPrivateRouteTransport(env.PRIVATE_ROUTING),hq:{lat:35.31810,lng:-97.49453},eventPlaceIds:parseIds(env.EXCURSION_EVENT_PLACE_IDS),airportPlaceIds:parseIds(env.EXCURSION_AIRPORT_PLACE_IDS||'[]'),reserveBudget:({owner,calls})=>owner==='rider-admin-manual'?coordinator.reserveOwnerManualRouteBudget(actor,calls):false,resolvePositionOrigin:createTrustedManualPosition({locationService:env.DRIVER_LOCATION})})}
    return createPrivateDispatchWriteHost({origin,isReady:privateWritesReady,
     manual:(r,e)=>createManualStandardBookingHost({origin,authenticate,isReady:privateWritesReady,service:createManualStandardBookingService({coordinator,resolveRoute:routeResolver(),resolveReviewedRider:(a,phone)=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).resolveManualRider(a,phone)})})(r,e),
     edit:(r,e)=>createSecureStandardEditHost({origin,authenticate,isReady:privateWritesReady,service:createSecureStandardEditService({coordinator,resolveRoute:routeResolver(),resolveWindow,reviewedContactAvailable:true})})(r,e),
@@ -451,7 +455,7 @@ export default {
    if(['/secure-admin/standard-bookings/manual','/secure-admin/standard-bookings/edit'].includes(u.pathname)){
     if(!manualReady(env))return hidden();
     const coordinator=standardBookingCoordinatorBinding(env),resolvePositionOrigin=createTrustedManualPosition({locationService:env.DRIVER_LOCATION});
-    const resolveRoute=createGoogleStandardRouteResolver({routeTransport:createPrivateRouteTransport(env.PRIVATE_ROUTING),hq:{lat:35.31810,lng:-97.49453},eventPlaceIds:parseIds(env.EXCURSION_EVENT_PLACE_IDS),airportPlaceIds:parseIds(env.EXCURSION_AIRPORT_PLACE_IDS||'[]'),reserveBudget:({owner,calls})=>coordinator.reserveStandardRouteBudget(owner,calls),resolvePositionOrigin});
+    const resolveRoute=createGoogleStandardRouteResolver({routeTransport:createPrivateRouteTransport(env.PRIVATE_ROUTING),hq:{lat:35.31810,lng:-97.49453},eventPlaceIds:parseIds(env.EXCURSION_EVENT_PLACE_IDS),airportPlaceIds:parseIds(env.EXCURSION_AIRPORT_PLACE_IDS||'[]'),reserveBudget:({owner,calls})=>owner==='rider-admin-manual'?coordinator.reserveOwnerManualRouteBudget({id:ownerEmail(env),role:'owner'},calls):false,resolvePositionOrigin});
     if(u.pathname==='/secure-admin/standard-bookings/edit'){
      if(env.EXCURSION_STANDARD_FALLBACK_READY!=='true')return hidden();
      const service=createSecureStandardEditService({coordinator,resolveRoute,reviewedContactAvailable:true,resolveWindow:createVerifiedStandardWindowResolver({bufferMinutes:intConfig(env.EXCURSION_STANDARD_BUFFER_MINUTES)})});
