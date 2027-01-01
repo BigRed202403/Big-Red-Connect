@@ -24,7 +24,7 @@ export function createPrivateDispatchWriteHost({origin,isReady,manual,transition
   try{
    b=await bounded(req);
    if(creating){
-    if(b?.action==='quote'&&keys(b,['action','draft'])){}else if(b?.action==='create'&&keys(b,['action','draft','requestId','estimateCents'])&&id(b.requestId)&&whole(b.estimateCents)){}else throw Error();
+    if(b?.action==='quote'&&keys(b,['action','draft'])){}else if(b?.action==='historicalVenueImport'&&keys(b,['action','draft','sourceReference','serviceDate','confirmedCompleted','sponsor'])&&typeof b.sourceReference==='string'&&/^AC[A-Za-z0-9_-]{1,126}$/.test(b.sourceReference)&&b.confirmedCompleted===true){}else if(b?.action==='create'&&keys(b,['action','draft','requestId','estimateCents'])&&id(b.requestId)&&whole(b.estimateCents)){}else throw Error();
     path='/secure-admin/standard-bookings/manual';handler=manual;payload=b;
    }else if(b?.action==='paymentReview'){
     if(typeof paymentReview!=='function'||!keys(b,['action','payment'])||!b.payment||typeof b.payment!=='object'||Array.isArray(b.payment)||Object.hasOwn(b.payment,'bookingId')||!['read','manual','manual_refund','square_inspect','square_refund_verify','alternate_no_transfer','alternate_approve'].includes(b.payment.action))throw Error();
@@ -49,3 +49,4 @@ export function createPrivateDispatchWriteHost({origin,isReady,manual,transition
   }catch{return json({error:'Dispatch unavailable; use secure Command Center'},503)}
  };
 }
+
