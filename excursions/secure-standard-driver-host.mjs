@@ -4,7 +4,7 @@ import {standardRideWindow} from './bookings-adapter.mjs';
 const path='/secure-admin/standard-bookings';
 const ID=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,200}$/.test(x);
 const WHOLE=x=>Number.isSafeInteger(x)&&x>=0;
-const statuses=new Set(['ACCEPTED','ENROUTE','ARRIVED','PICKED_UP','COMPLETED','CANCELLED','DECLINED']);
+const statuses=new Set(['REQUESTED','ACCEPTED','ENROUTE','ARRIVED','PICKED_UP','COMPLETED','CANCELLED','DECLINED']);
 const json=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff'}});
 export function createVerifiedStandardWindowResolver({bufferMinutes}={}){
  if(!WHOLE(bufferMinutes)||bufferMinutes>120)throw Error('Configured dispatch buffer required');
@@ -47,8 +47,9 @@ export function createStandardDriverBookingHost({origin,authenticate,coordinator
    if(Object.hasOwn(b,'bufferOverride')&&(b.bufferOverride!==true||b.status!=='ACCEPTED'||trustedActor.role!=='owner'))return json({error:'invalid buffer override'},400);
    if(Object.hasOwn(b,'sponsor')){
     const s=b.sponsor;
-    if(trustedActor.role!=='owner'||b.status!=='ACCEPTED'||Object.hasOwn(b,'paymentMethod')||!s||typeof s!=='object'||Object.keys(s).sort().join(',')!==['accountId','requesterVerified','reviewedFareCents','sponsorshipConfirmed',...(Object.hasOwn(s,'manualRequesterPhone')?['manualRequesterPhone']:[]),...(Object.hasOwn(s,'inquiryId')?['inquiryId']:[]),...(Object.hasOwn(s,'aboveThresholdApproved')?['aboveThresholdApproved']:[])].sort().join(',')||(Object.hasOwn(s,'aboveThresholdApproved')&&s.aboveThresholdApproved!==true)||(Object.hasOwn(s,'manualRequesterPhone')&&(Object.hasOwn(s,'inquiryId')||typeof s.manualRequesterPhone!=='string'||!/^\+[1-9][0-9]{7,14}$/.test(s.manualRequesterPhone)))||!ID(s.accountId)||s.requesterVerified!==true||s.sponsorshipConfirmed!==true||!WHOLE(s.reviewedFareCents)||s.reviewedFareCents===0)return json({error:'invalid sponsor approval'},400);
+    if(trustedActor.role!=='owner'||!['REQUESTED','ACCEPTED'].includes(b.status)||Object.hasOwn(b,'paymentMethod')||!s||typeof s!=='object'||Object.keys(s).sort().join(',')!==['accountId','requesterVerified','reviewedFareCents','sponsorshipConfirmed',...(Object.hasOwn(s,'manualRequesterPhone')?['manualRequesterPhone']:[]),...(Object.hasOwn(s,'inquiryId')?['inquiryId']:[]),...(Object.hasOwn(s,'aboveThresholdApproved')?['aboveThresholdApproved']:[])].sort().join(',')||(Object.hasOwn(s,'aboveThresholdApproved')&&s.aboveThresholdApproved!==true)||(Object.hasOwn(s,'manualRequesterPhone')&&(Object.hasOwn(s,'inquiryId')||typeof s.manualRequesterPhone!=='string'||!/^\+[1-9][0-9]{7,14}$/.test(s.manualRequesterPhone)))||!ID(s.accountId)||s.requesterVerified!==true||s.sponsorshipConfirmed!==true||!WHOLE(s.reviewedFareCents)||s.reviewedFareCents===0)return json({error:'invalid sponsor approval'},400);
    }
+   if(b.status==='REQUESTED'&&(!b.sponsor||!Object.hasOwn(b.sponsor,'manualRequesterPhone')))return json({error:'invalid sponsor assignment'},400);
    const record=await coordinator.readDriverStandard(trustedActor,id);
    if(!record||record.booking?.id!==id)return json({error:'not found'},404);
    if(b.bufferOverride===true&&record.booking.status!=='REQUESTED')return json({error:'buffer override requires pending acceptance'},409);

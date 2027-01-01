@@ -44,3 +44,10 @@ test('response and conflict status preserved; oversized payload rejected before 
  const res=await host(new Request(base+'/api/admin/bookings/manual',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'quote',draft:{}})}),{});
  assert.equal(res.status,409);assert.deepEqual(await res.json(),{status:'quote_changed',estimateCents:3000});
 });
+test('pending payer only forwards explicit sponsor without tender or override',async()=>{
+ const s=setup(),path='/api/driver/bookings/ride-1',body={action:'transition',status:'REQUESTED',commandId:'assign',expectedRevision:1,sponsor:{accountId:'test-venue'}};
+ const {sponsor,...bare}=body;
+ for(const b of [bare,{...body,paymentMethod:'cash'},{...body,bufferOverride:true}])assert.equal((await s.request(path,'PUT',b)).status,400);
+ assert.equal((await s.request(path,'PUT',body)).status,200);
+ assert.deepEqual(s.calls[0].body,{status:'REQUESTED',commandId:'assign',expectedRevision:1,sponsor});
+});

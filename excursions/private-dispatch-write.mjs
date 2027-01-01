@@ -31,7 +31,7 @@ export function createPrivateDispatchWriteHost({origin,isReady,manual,transition
     path='/secure-admin/standard-bookings/edit';handler=edit;payload={id:bookingId,expectedRevision:b.expectedRevision,commandId:b.commandId,draft:b.draft,estimateCents:b.estimateCents};
    }else{
     const fields=['action','expectedRevision','commandId','status',...(Object.hasOwn(b??{},'paymentMethod')?['paymentMethod']:[]),...(Object.hasOwn(b??{},'bufferOverride')?['bufferOverride']:[]),...(Object.hasOwn(b??{},'sponsor')?['sponsor']:[])];
-    if(b?.action!=='transition'||!keys(b,fields)||!id(b.commandId)||!whole(b.expectedRevision)||b.expectedRevision<1||!['ACCEPTED','ENROUTE','ARRIVED','PICKED_UP','COMPLETED','CANCELLED','DECLINED'].includes(b.status))throw Error();
+    if(b?.action!=='transition'||!keys(b,fields)||!id(b.commandId)||!whole(b.expectedRevision)||b.expectedRevision<1||!['REQUESTED','ACCEPTED','ENROUTE','ARRIVED','PICKED_UP','COMPLETED','CANCELLED','DECLINED'].includes(b.status)||(b.status==='REQUESTED'&&(!Object.hasOwn(b,'sponsor')||Object.hasOwn(b,'bufferOverride')||Object.hasOwn(b,'paymentMethod'))))throw Error();
     path='/secure-admin/standard-bookings?id='+encodeURIComponent(bookingId);handler=transition;const {action,...command}=b;payload=command;
    }
   }catch{return json({error:'Explicit secure dispatch command required'},400)}

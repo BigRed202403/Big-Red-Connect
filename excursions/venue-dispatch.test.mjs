@@ -8,11 +8,11 @@ import {readDriverPayment,readRiderPayment} from './financial-reconciliation.mjs
 import {readCoordinatorPaymentHistory} from './coordinator-payment-history.mjs';
 const now=Date.parse('2026-12-28T06:00:00Z'),minute=60000,actor={role:'owner',id:'owner@example.test'};
 const sponsor={accountId:'fixture-venue',requesterVerified:true,sponsorshipConfirmed:true,reviewedFareCents:2050};
-function fixture(t,enabled=true){
+function fixture(t,enabled=true,designated=false){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  const storage={sql:{exec(q,...args){const stmt=db.prepare(q);if(/^SELECT\b/i.test(q))return {toArray:()=>stmt.all(...args)};stmt.run(...args);return {toArray:()=>[]}}},transactionSync(fn){db.exec('BEGIN IMMEDIATE');try{const r=fn();db.exec('COMMIT');return r}catch(e){db.exec('ROLLBACK');throw e}}};
  const env={EXCURSION_ENVIRONMENT:'production',EXCURSION_STANDARD_SETTLEMENT_ENABLED:'true',EXCURSION_VENUE_BILLING_ENABLED:enabled?'true':'false',EXCURSION_VENUE_ACCOUNTS:JSON.stringify({'fixture-venue':{active:true,customerId:'synthetic'}})};
- const c=new BookingCoordinator({storage},env),id='fixture-ride',booking={id,type:'ASAP',source:'MANUAL',status:'REQUESTED',createdAt:new Date(now).toISOString(),updatedAt:new Date(now).toISOString(),rider:{riderId:null,name:'Synthetic rider',phone:'4055550100'},pricing:{estimate:20.5},metrics:{minutes:20},metadata:{verifiedPositioningMinutes:10}};
+ const c=new BookingCoordinator({storage},env),id='fixture-ride',booking={id,type:'ASAP',source:'MANUAL',status:'REQUESTED',createdAt:new Date(now).toISOString(),updatedAt:new Date(now).toISOString(),rider:{riderId:null,name:'Synthetic rider',phone:'4055550100'},pricing:{estimate:20.5},metrics:{minutes:20},metadata:{verifiedPositioningMinutes:10,...(designated?{venueSponsorshipRequired:true}:{})}};
  assert.equal(c.createManualStandard(actor,null,'a'.repeat(64),booking).status,'requested');
  const transition=(status,rev,at,more={},a=actor)=>c.transitionDriverStandard(a,{id,status,expectedRevision:rev,commandId:'transition-'+rev,...more},at);
  const window={startMs:now+minute,endMs:now+90*minute,bufferMs:5*minute};
@@ -89,4 +89,50 @@ test('private managed-account authorization reaches existing atomic payer approv
  assert.equal((await c.transitionDriverStandard(actor,command,now,{id:'different',active:true})).status,'conflict');
  assert.equal((await c.transitionDriverStandard(actor,command,now,{id:'managed',active:true})).status,'updated');
  assert.equal(JSON.parse(db.prepare('SELECT approval FROM venue_payer_approvals WHERE booking_id=?').get(id).approval).accountId,'managed');
+});
+
+
+test('pending payer is separate from lock, revalidated at acceptance, and never billed until completion',async t=>{
+ const {c,db,id,window}=fixture(t,true,true);
+ const other={id:'other-ride',type:'ASAP',source:'MANUAL',status:'REQUESTED',createdAt:new Date(now).toISOString(),updatedAt:new Date(now).toISOString(),rider:{riderId:null,name:'Other fixture',phone:'4055550101'},pricing:{estimate:20},metrics:{minutes:20},metadata:{verifiedPositioningMinutes:10}};
+ assert.equal(c.createManualStandard(actor,null,'b'.repeat(64),other).status,'requested');
+ assert.equal((await c.transitionDriverStandard(actor,{id:other.id,status:'ACCEPTED',expectedRevision:1,commandId:'other-accept',window,paymentMethod:'cash'},now)).status,'updated');
+ const assign={id,status:'REQUESTED',expectedRevision:1,commandId:'pending-sponsor',sponsor};
+ assert.equal((await c.transitionDriverStandard({role:'driver',id:'driver'},assign,now)).status,'conflict');
+ assert.equal((await c.transitionDriverStandard(actor,{...assign,sponsor:{...sponsor,reviewedFareCents:1}},now)).status,'conflict');
+ assert.equal((await c.transitionDriverStandard(actor,{...assign,paymentMethod:'cash'},now)).status,'conflict');
+ assert.equal((await c.transitionDriverStandard(actor,assign,now)).status,'updated');
+ assert.deepEqual(await c.transitionDriverStandard(actor,assign,now),{status:'updated',revision:2});
+ assert.equal(c.readDriverStandard(actor,id).booking.status,'REQUESTED');
+ assert.deepEqual(c.readDriverStandard(actor,id).booking.venuePending,{accountId:sponsor.accountId,approvedFareCents:2050,status:'pending_acceptance'});
+ assert.equal(db.prepare('SELECT count(*) n FROM venue_payer_approvals').get().n,0);
+ assert.equal(db.prepare('SELECT count(*) n FROM venue_receivables').get().n,0);
+ const accept={id,status:'ACCEPTED',expectedRevision:2,commandId:'accept-pending',window,sponsor};
+ assert.equal((await c.transitionDriverStandard(actor,{...accept,expectedRevision:1},now)).status,'conflict');
+ assert.equal((await c.transitionDriverStandard(actor,{...accept,sponsor:undefined,paymentMethod:'cash'},now)).status,'conflict');
+ assert.equal((await c.transitionDriverStandard(actor,accept,now)).status,'conflict');
+ assert.equal(c.readDriverStandard(actor,other.id).booking.status,'ACCEPTED');
+ assert.equal(c.readDriverStandard(actor,id).booking.venuePending.accountId,sponsor.accountId);
+ assert.equal((await c.transitionDriverStandard(actor,{id:other.id,status:'CANCELLED',expectedRevision:2,commandId:'other-cancel'},now)).status,'updated');
+ assert.equal((await c.transitionDriverStandard(actor,accept,now)).status,'updated');
+ assert.equal(c.readDriverStandard(actor,id).booking.venuePending,undefined);
+ assert.equal(c.readDriverStandard(actor,id).booking.venueBilling.accountId,sponsor.accountId);
+ assert.equal(db.prepare('SELECT count(*) n FROM venue_receivables').get().n,0);
+ assert.equal((await c.transitionDriverStandard(actor,{id,status:'PICKED_UP',expectedRevision:3,commandId:'pickup'},now+10*minute)).status,'updated');
+ assert.equal((await c.transitionDriverStandard(actor,{id,status:'COMPLETED',expectedRevision:4,commandId:'complete'},now+30*minute)).status,'updated');
+ assert.equal(db.prepare('SELECT count(*) n FROM venue_receivables').get().n,1);
+});
+test('pending sponsorship cannot attach to ordinary rides and is invalidated by edits/cancel',async t=>{
+ const ordinary=fixture(t);
+ assert.equal((await ordinary.transition('REQUESTED',1,now,{sponsor})).status,'conflict');
+ const {c,db,id}=fixture(t,true,true);
+ const assign={id,status:'REQUESTED',expectedRevision:1,commandId:'pending',sponsor};
+ assert.equal((await c.transitionDriverStandard(actor,assign,now)).status,'updated');
+ const current=c.readDriverStandard(actor,id);
+ assert.equal(c.standardRiders.editDriver(actor,{id,expectedRevision:current.revision,commandId:'edit-pending',changes:{metadata:{...current.booking.metadata,notes:'reviewed edit'}}},now).status,'updated');
+ assert.equal(c.readDriverStandard(actor,id).booking.venuePending,undefined);
+ assert.equal((await c.transitionDriverStandard(actor,{...assign,commandId:'pending-again',expectedRevision:3},now)).status,'updated');
+ assert.equal((await c.transitionDriverStandard(actor,{id,status:'CANCELLED',expectedRevision:4,commandId:'cancel-pending'},now)).status,'updated');
+ assert.equal(db.prepare('SELECT count(*) n FROM standard_pending_venue').get().n,0);
+ assert.equal(db.prepare('SELECT count(*) n FROM venue_receivables').get().n,0);
 });
