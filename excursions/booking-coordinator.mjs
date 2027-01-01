@@ -1068,7 +1068,7 @@ export class BookingCoordinator extends ReservationLock {
      next={...old,window:{startMs,endMs},bufferMs,...(input.fareCents!==undefined?{fareCents:input.fareCents}:{})};
      lock={action:'reschedule',id:c.id,startMs,endMs,bufferMs};
     }else{
-    const allowed={standard_start:['confirmed','active','start'],standard_finish:['active','completed','finish'],standard_cancel:['confirmed','cancelled','cancel'],standard_abort:['active','cancelled','finish'],standard_close:['confirmed','completed','cancel']};
+    const allowed={standard_correct_confirmed:['active','confirmed','correct_active_to_confirmed'],standard_start:['confirmed','active','start'],standard_finish:['active','completed','finish'],standard_cancel:['confirmed','cancelled','cancel'],standard_abort:['active','cancelled','finish'],standard_close:['confirmed','completed','cancel']};
     const rule=allowed[c.action];
     if(!rule||old.status!==rule[0])return fail('invalid standard transition');
     if(['standard_start','standard_close'].includes(c.action)&&(old.reservationRequiredCents??0)>(old.reservationPaidCents??0))return fail('required reservation not paid');
