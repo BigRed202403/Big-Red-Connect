@@ -72,3 +72,19 @@ test('actual completed venue import keeps reviewed source and discards caller id
  assert.deepEqual(x.calls[0].body,body);
  assert.equal(x.calls[0].headers['cf-access-jwt-assertion'],undefined);
 });
+test('hourly manual, review, timing and cancellation delegate only to existing authenticated hosts',async()=>{
+ const calls=[],handler=kind=>async r=>{calls.push({kind,url:r.url,body:await r.json(),auth:r.headers.get('Authorization')});return Response.json({ok:true})};
+ const host=createPrivateDispatchWriteHost({origin,isReady:()=>true,manual:()=>assert.fail(),transition:()=>assert.fail(),edit:()=>assert.fail(),manualExcursion:handler('manualExcursion'),amendExcursion:handler('review'),timingExcursion:handler('timing'),cancellationExcursion:handler('cancel')});
+ const req=(path,method,body)=>new Request(base+path,{method,headers:{'Content-Type':'application/json',Authorization:'forged'},body:JSON.stringify(body)});
+ const createPath='/api/admin/bookings/manual',updatePath='/api/driver/bookings/excursion-a';
+ assert.equal((await host(req(createPath,'POST',{action:'excursionManual',command:{action:'quote',draft:{}}}),{})).status,200);
+ assert.equal((await host(req(updatePath,'PUT',{action:'reviewExcursion',reviewAction:'approve',reviewed:true,repositionMinutes:9,expectedRevision:2,commandId:'approve'}),{})).status,200);
+ assert.equal((await host(req(updatePath,'PUT',{action:'timeExcursion',timingAction:'finish',expectedRevision:3,commandId:'finish'}),{})).status,200);
+ assert.equal((await host(req(updatePath,'PUT',{action:'cancelExcursion',expectedRevision:4,commandId:'cancel'}),{})).status,200);
+ assert.deepEqual(calls.map(x=>x.url),['/secure-admin/excursions/manual','/secure-admin/excursions/review','/secure-admin/excursions/timing','/secure-admin/excursions/cancel'].map(x=>origin+x));
+ assert.deepEqual(calls[1].body,{id:'excursion-a',commandId:'approve',expectedRevision:2,action:'approve',reviewed:true,repositionMinutes:9});
+ assert.deepEqual(calls[2].body,{id:'excursion-a',commandId:'finish',expectedRevision:3,action:'finish'});
+ assert.ok(calls.every(x=>x.auth===null));
+ for(const b of [{action:'reviewExcursion',reviewAction:'approve',reviewed:false,repositionMinutes:9,expectedRevision:2,commandId:'bad'},{action:'timeExcursion',timingAction:'charge',expectedRevision:3,commandId:'bad'},{action:'cancelExcursion',expectedRevision:4,commandId:'bad',id:'other'}])assert.equal((await host(req(updatePath,'PUT',b),{})).status,400);
+ assert.equal(calls.length,4);
+});
