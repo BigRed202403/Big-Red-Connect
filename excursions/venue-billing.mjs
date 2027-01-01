@@ -153,3 +153,52 @@ export function noVenueTenderEvidence(sql,bookingId){
  const tables=['charge_intents','hosted_checkout_intents','hosted_balance_intents','shared_square_checkouts','shared_payment_receipts','shared_payment_refunds','shared_refund_attempts','alternate_payment_approvals','reservation_payment_dispositions','standard_payment_settlements','payment_references','refund_queue'];
  return tables.every(t=>!rows(sql,'SELECT booking_id FROM '+t+' WHERE booking_id=? LIMIT 1',bookingId).length);
 }
+
+// Owner-only payment presentation uses the venue journal, not the passenger
+// shared-payment ledger. This function never mutates state or contacts Square.
+// A paid venue allocation is a provider-reconciled venue balance, not rider tender.
+export function venuePaymentReview(sql,bookingId){
+ const row=rows(sql,'SELECT revision,record FROM booking_state WHERE id=?',bookingId)[0];
+ if(!row)return null;
+ const b=JSON.parse(row.record);
+ if(b.payerKind!=='venue')return null;
+ const reasons=new Set(),note=s=>reasons.add(s);
+ const arow=rows(sql,'SELECT approval FROM venue_payer_approvals WHERE booking_id=?',bookingId)[0];
+ let approval=null;try{approval=arow?JSON.parse(arow.approval):null}catch{note('venue_approval_invalid')}
+ if(b.kind!=='standard'||b.id!==bookingId||!positive(row.revision)||!positive(b.fareCents)||b.paidCents!==0||b.paymentMethod!==undefined||!noVenueTenderEvidence(sql,bookingId))note('venue_booking_or_tender_mismatch');
+ if(!approval||approval.bookingId!==bookingId||!id(approval.accountId)||approval.fareCents!==b.fareCents)note('venue_approval_mismatch');
+ const jr=rows(sql,'SELECT account_id,period_start,record,state FROM venue_receivables WHERE booking_id=?',bookingId)[0];
+ const allocation=rows(sql,'SELECT invoice_id,state,allocated_cents FROM venue_invoice_allocations WHERE booking_id=?',bookingId)[0];
+ let journal=null,batch=null;
+ try{if(jr)journal=JSON.parse(jr.record)}catch{note('venue_receivable_invalid')}
+ if(jr){
+  // The outbox is provisioned lazily by the existing invoice coordinator.
+  // A first completed unbilled ride can legitimately precede that table.
+  const hasOutbox=rows(sql,"SELECT name FROM sqlite_master WHERE type='table' AND name='venue_invoice_outbox'").length>0;
+  const outbox=hasOutbox?rows(sql,'SELECT state,record FROM venue_invoice_outbox WHERE account_id=? AND period_start=?',jr.account_id,jr.period_start)[0]:null;
+  try{if(outbox)batch={...JSON.parse(outbox.record),state:outbox.state}}catch{note('venue_invoice_invalid')}
+  if(jr.state==='frozen'&&!batch)note('venue_invoice_missing');
+ }
+ let paid=false,venueState='pending_service',outstandingCents=0;
+ if(b.status==='completed'){
+  if(b.paymentStatus!=='venue_balance_due'||b.finalFare?.totalCents!==b.fareCents||b.finalFare?.surchargeCents!==0||!journal||jr.account_id!==approval?.accountId||journal.accountId!==jr.account_id||journal.bookingId!==bookingId||journal.periodStart!==jr.period_start||journal.fareCents!==b.fareCents||!['unbilled','frozen'].includes(jr.state))note('venue_receivable_mismatch');
+  venueState=jr?.state==='frozen'?(batch?.state??'frozen'):'unbilled';
+  outstandingCents=b.fareCents;
+  if(batch?.state==='review'||jr?.state==='review')note('venue_invoice_review');
+  if(allocation){
+   if(!batch?.invoiceId||batch.invoiceId!==allocation.invoice_id||jr?.state!=='frozen'||!['paid','partial','outstanding','review'].includes(allocation.state))note('venue_allocation_mismatch');
+   else if(allocation.state==='paid'){
+    if(batch.state==='paid'&&allocation.allocated_cents===b.fareCents){paid=true;venueState='paid';outstandingCents=0}
+    else note('venue_allocation_mismatch');
+   }else if(allocation.state==='partial'){venueState='partial';outstandingCents=null}
+   else if(allocation.state==='review')note('venue_invoice_review');
+  }else if(batch?.state==='paid')note('venue_allocation_missing');
+  if(batch?.state==='partial')outstandingCents=null;
+ }else{
+  if(jr||allocation||!['confirmed','active','cancelled'].includes(b.status))note('venue_service_state_mismatch');
+  if(b.status==='cancelled')venueState='not_billable';
+ }
+ const reviewRequired=reasons.size>0;
+ if(reviewRequired){paid=false;venueState='review';outstandingCents=null}
+ return {bookingId,revision:row.revision,rideKind:'standard',rideStatus:b.status,payerKind:'venue',status:reviewRequired?'venue_review_required':paid?'venue_paid':b.status==='completed'?'venue_balance_due':'venue_not_due',paymentMethod:null,finalFareCents:b.status==='completed'?b.fareCents:null,receivedCents:0,refundedCents:0,reservationPaidCents:0,reservationDueCents:0,balanceDueCents:0,refundDueCents:0,tipCents:0,receiptAvailable:false,alternateApprovalAvailable:false,reviewRequired,issues:[...reasons],recordedReceiptsCents:0,recordedRefundsCents:0,recordedOutstandingCents:0,collectibleCents:0,unappliedSquareCents:0,receipts:[],venueBilling:{accountId:approval?.accountId??null,periodStart:jr?.period_start??null,status:venueState,approvedFareCents:approval?.fareCents??null,venueOutstandingCents:outstandingCents,venuePaid:paid}};
+}
