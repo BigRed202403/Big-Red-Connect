@@ -89,3 +89,9 @@ test('same-tab recovery stores only opaque request ID and no rider data',async()
  const restored=createManualExcursionClient({recoveryStore,fetcher:async(_p,init)=>{assert.deepEqual(JSON.parse(init.body),{action:'recover',requestId:'one'});return Response.json({status:'closed_uncreated'})}});
  assert.equal(restored.view().needsRecovery,true);assert.equal((await restored.retry()).status,'closed_uncreated');assert.equal(restored.view().needsRecovery,false);assert.equal(entries.size,0);
 });
+test('manual quote reports verified pickup positioning without inventing an ETA or creating a booking',async t=>{
+ const {service,count}=fixture(t,{pricing:{highDemand:false,pickupFeeCents:1000,pickupTravelMinutes:17,venueLabel:'Custom itinerary'}});
+ const q=await service(owner,{action:'quote',draft:{...draft,phone:''}});
+ assert.equal(q.status,'quote');assert.equal(q.estimate.pickupTravelMinutes,17);assert.equal(q.estimate.reservationCents,6000);assert.equal(q.estimate.estimatedTotalCents,13000);
+ assert.equal(count('booking_state'),0);
+});
