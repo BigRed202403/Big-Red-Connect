@@ -64,6 +64,65 @@ export function createSquareVenueInvoices({environment='sandbox',accessToken,loc
   if(reconciliation){await call('/payments?'+new URLSearchParams({location_id:locationId,limit:'1'}));await call('/disputes?'+new URLSearchParams({location_id:locationId,limit:'1'}));}
   return {status:'read_verified' ,merchantId:loc.merchant_id,locationId,customerId,writeScopesVerified:false};
  }
+ // Owner-directed inspection of the exact registered customer and weekly
+ // provider objects. SearchInvoices is a read-only POST; no other mutation
+ // endpoint is reachable, and no provider identifier or contact email is returned.
+ async function inspectVenueWeek({owner,accountId,periodStart,customerId,batch=null,recipientEmailHash}={}){
+  if(!actor(owner)||!valid(accountId)||!valid(customerId)||venueWeek(periodStart).start!==periodStart||
+     (recipientEmailHash!==undefined&&!validVenueEmailHash(recipientEmailHash)))return error();
+  const c=(await call('/customers/'+segment(customerId))).customer;
+  if(c?.id!==customerId)return error();
+  const label=value=>typeof value==='string'&&value.length<=160&&!/[\u0000-\u001f\u007f]/.test(value)?value.trim()||null:null;
+  const companyName=label(c.company_name),contactName=[label(c.given_name),label(c.family_name)].filter(Boolean).join(' ')||null;
+  const customer={companyName,contactName,customerMappingVerified:true,billingEmailConfigured:typeof c.email_address==='string'&&c.email_address.length>0,
+    billingEmailMatches:recipientEmailHash===undefined?null:await venueEmailHash(c.email_address)===recipientEmailHash};
+  const issues=[];if(recipientEmailHash!==undefined&&!customer.billingEmailMatches)issues.push('billing_email_mismatch');let order=null,providerOrder=null,providerInvoice=null,invoiceSearchComplete=false,plan=null;
+  if(batch){
+   if(batch.accountId!==accountId||batch.periodStart!==periodStart||batch.customerId!==customerId)issues.push('local_mapping_mismatch');
+   else if(batch.orderId){
+    try{
+     plan=checked(batch.syncedPlan);if(plan.accountId!==accountId||plan.periodStart!==periodStart)throw Error();
+     order=verifyOrder(await getOrder(batch.orderId),await expectedOrder(plan,locationId,customerId),plan,{draftOnly:false});
+     if(order.id!==batch.orderId)throw Error();
+     providerOrder={state:order.state,totalCents:plan.totalCents,lineCount:order.line_items.length,matchesSyncedPlan:true};
+    }catch{issues.push('order_not_verified');order=null;plan=null;}
+   }else if(batch.invoiceId||batch.syncedPlan)issues.push('local_order_missing');
+   if(batch.pending)issues.push('local_sync_pending');
+  }
+  try{
+   const title='Transportation Services | '+periodStart+'–'+venueWeek(periodStart).end;
+   const candidates=new Map(),seenCursors=new Set();let cursor=null;
+   for(let page=0;page<2;page++){
+    const result=await call('/invoices/search','POST',{query:{filter:{location_ids:[locationId],customer_ids:[customerId]}},limit:25,...(cursor?{cursor}:{})});
+    const invoices=result.invoices??[];
+    if(!Array.isArray(invoices)||invoices.length>25)throw Error();
+    for(const inv of invoices){
+     if(!valid(inv?.id))throw Error();
+     if(inv.title===title||batch?.orderId&&inv.order_id===batch.orderId||batch?.invoiceId&&inv.id===batch.invoiceId){
+      if(inv.location_id!==locationId||inv.primary_recipient?.customer_id!==customerId)throw Error();
+      candidates.set(inv.id,inv);
+     }
+    }
+    cursor=result.cursor??null;
+    if(!cursor){invoiceSearchComplete=true;break;}
+    if(!valid(cursor,2000)||seenCursors.has(cursor))throw Error();seenCursors.add(cursor);
+   }
+   if(!invoiceSearchComplete)issues.push('invoice_search_incomplete');
+   if(candidates.size>1)issues.push('multiple_weekly_invoice_matches');
+   else if(candidates.size===1){
+    const inv=[...candidates.values()][0];
+    if(!order||!plan||!batch?.invoiceId||inv.id!==batch.invoiceId||!batch.terms)issues.push('unmapped_provider_invoice');
+    else{
+     const actual=await getInvoice(batch.invoiceId);
+     const verified=await verifyInvoice(actual,order,plan,batch.terms.dueDate,{draftOnly:actual?.status==='DRAFT',deliveryMethod:batch.terms.deliveryMethod,recipientEmailHash:batch.terms.recipientEmailHash});
+     if(verified.id!==batch.invoiceId)throw Error();
+     providerInvoice={exists:true,status:verified.status,amountCents:plan.totalCents,paidCents:verified.payment_requests[0].total_completed_amount_money.amount,dueDate:verified.payment_requests[0].due_date};
+    }
+   }else if(batch?.invoiceId)issues.push('registered_invoice_not_found');
+   else if(invoiceSearchComplete)providerInvoice={exists:false,status:'no_matching_invoice'};
+  }catch{issues.push('invoice_search_or_verification_failed')}
+  return {status:issues.length?'review_required':'provider_verified',customer,order:providerOrder,invoice:providerInvoice,invoiceSearchComplete,issues};
+ }
  // Token introspection is read-only even though Square uses POST. Verify the
  // actual configured access token, not merely the application's dashboard.
  async function verifyPermissions(customerId,options={}){
@@ -173,7 +232,7 @@ export function createSquareVenueInvoices({environment='sandbox',accessToken,loc
   const review=disputed||refunded>0||paid!==completed||paid>p.totalCents||!['UNPAID','PARTIALLY_PAID','PAID'].includes(invoice.status)||(invoice.status==='PAID'&&net!==p.totalCents)||(invoice.status!=='PAID'&&net===p.totalCents);
   return {status:review?'review':net===p.totalCents?'paid':net?'partial':'outstanding',totalCents:p.totalCents,paidCents:paid,refundedCents:refunded,outstandingCents:Math.max(0,p.totalCents-net),references};
  }
- return Object.freeze({verifyAccount,verifyPermissions,createOrder,appendOrder,createDraft,publishReviewed,reconcile});
+ return Object.freeze({verifyAccount,inspectVenueWeek,verifyPermissions,createOrder,appendOrder,createDraft,publishReviewed,reconcile});
 }
 export function createProductionVenueInvoiceTransport(env,fetcher){
  return createSquareVenueInvoices({environment:'production',accessToken:env.SQUARE_LIVE_ACCESS_TOKEN,locationId:env.SQUARE_LIVE_LOCATION_ID,apiVersion:env.SQUARE_LIVE_API_VERSION,liveEnabled:env.EXCURSION_VENUE_BILLING_LIVE_ENABLED==='true',autoEmailAccount:env.EXCURSION_VENUE_AUTO_EMAIL_ACCOUNT,fetcher});
