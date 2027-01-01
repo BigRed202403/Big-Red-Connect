@@ -65,3 +65,15 @@ test('manual ride shortcut is injected exactly once into protected dispatch head
  assert.equal(html.split('<div class="dispatch-head"><button class="btn small" type="button" data-open="manual">').length,2);
  assert.match(html,/id="manualDrawer"/);
 });
+
+test('protected manual ride forms mark the sponsored draft only when billing is enabled',async()=>{
+ const {releasePages}=await import('./production-static-page-content.mjs');const {Script}=await import('node:vm');
+ const owner='owner@example.test',gates={...env,EXCURSION_OWNER_EMAIL:owner,EXCURSION_GENERAL_REQUEST_ENABLED:'true',EXCURSION_OWNER_REVIEW_READY:'true',EXCURSION_OPERATIONAL_TIMING_ENABLED:'true',EXCURSION_MANUAL_OWNER_ENABLED:'true',EXCURSION_MANUAL_OWNER_READY:'true',EXCURSION_REVIEWED_VENUES:JSON.stringify([{id:'test',label:'Test',highDemandWindows:[]}]),EXCURSION_VENUE_BILLING_ENABLED:'true'};
+ const host=createDriverPageRelease({origin,authenticate:async()=>({role:'owner',id:owner}),loadPage:async path=>new Response(releasePages[path],{headers:{'Content-Type':'text/html'}})});
+ for(const path of ['/secure-admin/command-center','/secure-admin/driver']){
+  const req=new Request(origin+path),html=await(await host(req,gates)).text();
+  assert.match(html,/Venue-sponsored ride/);assert.match(html,/\.\.\.\(document\.getElementById\("brcManualRideType"\)/);
+  const draft=[...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)].find(m=>/function secureManual(?:Fallback)?Draft/.test(m[1]));assert.ok(draft);assert.doesNotThrow(()=>new Script(draft[1]));
+  assert.doesNotMatch(await(await host(req,{...gates,EXCURSION_VENUE_BILLING_ENABLED:'false'})).text(),/option\.textContent="Venue-sponsored ride"/);
+ }
+});

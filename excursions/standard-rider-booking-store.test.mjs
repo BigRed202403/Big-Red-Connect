@@ -95,3 +95,11 @@ test('owner edit preserves verified identity and atomically reschedules only wit
  assert.equal(db.prepare('SELECT start_ms FROM reservations WHERE id=?').get(id).start_ms,nextWindow.startMs);
  assert.equal(lock.readOwnedStandard(owner,id).scheduledFor,changed.scheduledFor);
 });
+
+test('pending sponsored manual ride cannot be accepted as passenger-paid or have its designation removed',async t=>{
+ const {lock}=fixture(t),booking={id:'BR-manual-venue-required',type:'ASAP',source:'MANUAL',status:'REQUESTED',createdAt:new Date(now).toISOString(),updatedAt:new Date(now).toISOString(),rider:{riderId:null,name:'Example',phone:'4055550100'},pricing:{estimate:20},metrics:{minutes:20},metadata:{verifiedPositioningMinutes:10,venueSponsorshipRequired:true}};
+ assert.equal(lock.createManualStandard(driver,null,'b'.repeat(64),booking).status,'requested');
+ assert.deepEqual(await lock.transitionDriverStandard(driver,{id:booking.id,status:'ACCEPTED',expectedRevision:1,commandId:'accept-venue-as-passenger',window,fareCents:2000,paymentMethod:'cash'},now),{status:'conflict'});
+ assert.equal(lock.readDriverStandard(driver,booking.id).booking.status,'REQUESTED');
+ assert.equal(lock.editDriverStandard(driver,{id:booking.id,expectedRevision:1,commandId:'remove-sponsor',changes:{metadata:{}}},now).status,'conflict');
+});

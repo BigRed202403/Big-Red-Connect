@@ -17,8 +17,10 @@ test('manual request quotes from live GPS only for ASAP; unreviewed phone remain
  const service=createManualStandardBookingService({coordinator,clock:()=>now,resolveReviewedRider:async()=>null,resolveRoute:async input=>{routeCalls++;selectedOrigin=input.origin;return {verified:true,origin:input.origin==='HQ'?'HQ':'LIVE',passengerMiles:12,passengerMinutes:30,pickupDistanceMiles:11,positioningMiles:11,positioningMinutes:15,returnMiles:5,returnMinutes:10,airport:false,verifiedPoints:{pickup:p('A'),dropoff:p('B'),stops:[p('C')]}}}});
  const quote=await service(actor,{action:'quote',draft});assert.equal(selectedOrigin,'MANUAL_LIVE');assert.equal(quote.estimateCents,2750);
  assert.equal((await service(actor,{action:'create',draft,requestId:'id',estimateCents:1})).status,'quote_changed');assert.equal(stored,null);
- const saved=await service(actor,{action:'create',draft,requestId:'id',estimateCents:2750});assert.equal(stored.type,'ASAP');assert.equal(stored.rider.riderId,null);assert.equal(stored.metadata.identityReviewRequired,true);
+ const saved=await service(actor,{action:'create',draft,requestId:'id',estimateCents:2750});assert.equal(stored.type,'ASAP');assert.equal(stored.rider.riderId,null);assert.equal(stored.metadata.identityReviewRequired,true);assert.equal(stored.metadata.venueSponsorshipRequired,undefined);
  assert.deepEqual(await service(actor,{action:'create',draft,requestId:'id',estimateCents:2750}),saved);assert.equal(routeCalls,1);
+ stored=null;await service(actor,{action:'create',draft:{...draft,venueSponsorshipRequired:true},requestId:'venue-id',estimateCents:2750});assert.equal(stored.metadata.venueSponsorshipRequired,true);assert.equal(stored.status,'REQUESTED');
+ await assert.rejects(service(actor,{action:'quote',draft:{...draft,venueSponsorshipRequired:false}}));
  await service(actor,{action:'quote',draft:{...draft,scheduledFor:new Date(now+3600000).toISOString()}});assert.equal(selectedOrigin,'HQ');
 });
 test('manual host prevents client price, coordinates or rider identity injection',async()=>{
@@ -26,6 +28,6 @@ test('manual host prevents client price, coordinates or rider identity injection
  const req=b=>new Request(origin+'/secure-admin/standard-bookings/manual',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(b)});
  assert.equal((await host(req({action:'quote',draft}),{on:false})).status,404);
  assert.equal((await host(req({action:'quote',draft:{...draft,riderId:'rider-injected'}}),{on:true})).status,400);
- assert.equal((await host(req({action:'quote',draft}),{on:true})).status,200);assert.equal(calls,1);
+ assert.equal((await host(req({action:'quote',draft}),{on:true})).status,200);assert.equal(calls,1);assert.equal((await host(req({action:'quote',draft:{...draft,venueSponsorshipRequired:true}}),{on:true})).status,200);
 });
 

@@ -32,7 +32,7 @@ export function createDriverPageRelease({origin,loadPage,authenticate}={}){
     next=next.replace('<article class="ride-card ${b.status', '<article data-brc-start="${Date.parse(b.scheduledFor||b.createdAt)||0}" data-brc-standard-status="${esc(b.status)}" data-brc-payment-review="${b.historyPaymentReview===false?"false":"true"}" class="ride-card ${b.status');
     next=next.replace("let rides=state.scope==='all'?state.bookings:state.bookings.filter(b=>['REQUESTED','ACCEPTED','ENROUTE','ARRIVED','PICKED_UP'].includes(b.status));","let rides=state.bookings;");
     next=next.replace(".list(state.scope);if(data===null)",".list('all');if(data===null)");
-    next=next.replace('<div class="ride-top"><span class="ride-name">','<p class="brc-ride-kind">REGULAR RIDE</p><div class="ride-top"><span class="ride-name">');
+    next=next.replace('<div class="ride-top"><span class="ride-name">','<p class="brc-ride-kind">${b.metadata?.venueSponsorshipRequired===true?"VENUE-SPONSORED RIDE":"REGULAR RIDE"}</p><div class="ride-top"><span class="ride-name">');
     next=next.replace("$('dispatchRefreshBtn').onclick=loadBookings;", "$('dispatchRefreshBtn').onclick=async()=>{await loadBookings();await window.__brcRefreshExcursions?.()};");
     next=next.replace("<div class=\"ride-meta\">📍","<div class=\"ride-meta\">${b.pushStatus?`<span class=\"brc-push-status brc-push-${b.pushStatus==='available'?'available':b.pushStatus==='unavailable'?'unavailable':'unknown'}\">${b.pushStatus==='available'?'Push enabled':b.pushStatus==='unavailable'?'Text rider manually':'Push status unknown'}</span><br>`:\"\"}📍");
     next=next.replace("renderDispatch();renderRideGlance()", "renderDispatch();renderRideGlance();window.__brcPlaceExcursions?.()");
@@ -57,7 +57,14 @@ export function createDriverPageRelease({origin,loadPage,authenticate}={}){
     try{
      const venues=JSON.stringify(reviewedExcursionVenues(env.EXCURSION_REVIEWED_VENUES)).replace(/</g,'\\u003c');
      const refresh=u.pathname==='/secure-admin/driver'?'window.refreshDispatchNow?.({force:true})':'window.loadBookings?.()';
-     const feature='<script type="module">import {mountPermanentManualExcursion} from "/excursions/permanent-manual-excursion.mjs";mountPermanentManualExcursion({venues:'+venues+',onCreated:()=>{'+refresh+'}});</script>';
+     // Mark the secure draft, never the legacy write path. Only expose the option if the expected draft exists.
+     let sponsorship=false;
+     if(venueOwnerEnabled(env)){
+      const original=next;
+      next=next.replace(/(function secureManual(?:Fallback)?Draft\(\)\{[\s\S]*?return \{[^\n]+)(\};)/,(_m,draft,end)=>draft+',...(document.getElementById("brcManualRideType")?.value==="venue-sponsored"?{venueSponsorshipRequired:true}:{})'+end);
+      sponsorship=next!==original;
+     }
+     const feature='<script type="module">import {mountPermanentManualExcursion} from "/excursions/permanent-manual-excursion.mjs";const mounted=mountPermanentManualExcursion({venues:'+venues+',onCreated:()=>{'+refresh+'}});'+(sponsorship?"const selector=mounted?.selector;if(selector){selector.id=\"brcManualRideType\";for(const option of Array.from(selector.options))if(option.value===\"sponsored\")option.remove();const option=document.createElement(\"option\");option.value=\"venue-sponsored\";option.textContent=\"Venue-sponsored ride\";selector.append(option);const note=document.createElement(\"p\");note.className=\"span2\";note.textContent=\"Create a pending ride, then in Command Center → Venue billing choose the venue and authorized requester and confirm the fare. Do not accept as passenger-paid.\";note.hidden=true;selector.parentElement.after(note);selector.addEventListener(\"change\",()=>{const selected=selector.value===\"venue-sponsored\";note.hidden=!selected;if(selected){const create=document.getElementById(\"createRideBtn\")||document.getElementById(\"btnCreateManualRide\");if(create)create.textContent=\"Create pending sponsored ride\";}});}":'')+'</script>';
      next=next.replace(/<\/body>/i,feature+'</body>');
     }catch{/* Existing standard console remains available if the manual catalog is not ready. */}
    }
