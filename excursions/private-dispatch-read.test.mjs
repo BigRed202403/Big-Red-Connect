@@ -81,8 +81,10 @@ test('private scope lookup validates filters and venue query; no writes, duplica
  const read=path=>host(new Request(base+path),{});
  assert.equal((await read('/api/driver/bookings?scope=lookup&name=Fixture&limit=5')).status,200);
  assert.equal((await read('/api/driver/bookings?scope=venueStatus&query=Fixture&periodStart=2026-12-28')).status,200);
+ assert.equal((await read('/api/driver/bookings?scope=venueStatus&query=Fixture&provider=verify')).status,200);
+ assert.equal((await read('/api/driver/bookings?scope=venueStatus&query=Fixture&provider=write')).status,400);
  for(const path of ['/api/driver/bookings?scope=lookup','/api/driver/bookings?scope=lookup&name=A','/api/driver/bookings?scope=lookup&name=Fixture&name=Other','/api/driver/bookings?scope=lookup&name=Fixture&sql=SELECT','/api/driver/bookings?scope=venueStatus&query=Fixture&periodStart=2026-12-29'])assert.equal((await read(path)).status,400);
- assert.deepEqual(calls,[{name:'Fixture',limit:5},{query:'Fixture',periodStart:'2026-12-28'}]);
+ assert.deepEqual(calls,[{name:'Fixture',limit:5},{query:'Fixture',periodStart:'2026-12-28'},{query:'Fixture',provider:'verify'}]);
 });
 test('read-only venue balance distinguishes canonical unbilled total from provider-synced order and no invoice',t=>{
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());const sql={exec(q,...args){return {toArray:()=>db.prepare(q).all(...args)}}};
