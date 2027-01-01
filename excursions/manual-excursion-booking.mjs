@@ -48,7 +48,7 @@ export function createManualExcursionService({coordinator,resolvePricing,resolve
   const pricing=await resolvePricing({draft,actor,now});
   if(typeof pricing?.highDemand!=='boolean'||!whole(pricing.pickupFeeCents))throw Error('Verified pricing required');
   const q=riderPreview(draft,{...pricing,nowMs:now}),current=estimate(q);
-  const view={...current,hourlyCents:q.hourlyCents,reservationCents:q.reservationCents,estimatedAfterReservationCents:q.estimatedAfterReservationCents};
+  const view={...current,hourlyCents:q.hourlyCents,reservationCents:q.reservationCents,estimatedAfterReservationCents:q.estimatedAfterReservationCents,...(Number.isSafeInteger(pricing.pickupTravelMinutes)&&pricing.pickupTravelMinutes>=0&&pricing.pickupTravelMinutes<=180?{pickupTravelMinutes:pricing.pickupTravelMinutes}:{})};
   if(input.action==='quote')return {status:'quote',estimate:view};
   if(estimateKeys.some(k=>input.estimate[k]!==current[k]))return {status:'quote_changed',estimate:view};
   const identity=await resolveReviewedRider(actor,phone);
