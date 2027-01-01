@@ -19,3 +19,11 @@ test('driver edit host rejects arbitrary riderId and refund/payment metadata',as
  const req=b=>new Request(origin+'/secure-admin/standard-bookings/edit',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(b)});
  assert.equal((await host(req(input),{on:false})).status,404);assert.equal((await host(req({...input,draft:{...draft,riderId:'forged'}}),{on:true})).status,400);assert.equal((await host(req(input),{on:true})).status,200);assert.equal(calls,1);
 });
+
+test('partial owner destination correction uses authoritative remaining fields and never writes on quote preview',async()=>{
+ let saved=0,cache;const p=address=>({address,placeId:address,lat:35,lng:-97});
+ const service=createSecureStandardEditService({coordinator:{readDriverStandard:async()=>({revision:1,booking:{...booking,status:'COMPLETED',rider:{...booking.rider,partySize:3},metadata:{...booking.metadata,notes:'old note'}}}),beginStandardQuote:async()=>cache?{state:'ready',quote:cache}:{state:'new',token:'token'},completeStandardQuote:async(a,k,t,q)=>{cache=q;return true},editDriverStandard:async(a,c)=>{saved++;assert.equal(c.changes.dropoff.address,'C');assert.equal(c.changes.rider.partySize,3);assert.equal(c.changes.metadata.notes,'old note');assert.equal(c.window,undefined);return {status:'updated',revision:2}}},resolveRoute:async()=>({verified:true,origin:'HQ',airport:false,passengerMiles:5,passengerMinutes:20,pickupDistanceMiles:1,positioningMiles:1,positioningMinutes:1,returnMiles:1,returnMinutes:1,verifiedPoints:{pickup:p('A'),dropoff:p('C'),stops:[]}}),resolveWindow:()=>assert.fail(),clock:()=>now});
+ const changed={id:booking.id,expectedRevision:1,commandId:'partial',patch:{dropoff:'C'},estimateCents:null};
+ assert.deepEqual(await service(actor,changed),{status:'quote_changed',estimateCents:1000});assert.equal(saved,0);assert.equal((await service(actor,{...changed,estimateCents:1000})).status,'updated');assert.equal(saved,1);
+ await assert.rejects(service(actor,{...changed,patch:{riderId:'forged'}}));
+});

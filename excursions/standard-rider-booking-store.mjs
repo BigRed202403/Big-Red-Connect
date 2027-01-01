@@ -1,4 +1,4 @@
-import {approveVenuePayer,noVenueTenderEvidence} from './venue-billing.mjs';
+import {approveVenuePayer,noVenueTenderEvidence,centralServiceDate} from './venue-billing.mjs';
 import {standardFareTerms} from './production-standard-settlement.mjs';
 import {standardDispatchTransition} from './standard-dispatch-cutover.mjs';
 // Private durable storage, in the SAME coordinator object/transaction as dispatch slots.
@@ -30,6 +30,8 @@ export class StandardRiderBookingStore{
   this.storage=storage;this.sql=storage.sql;this.commitDispatch=commitDispatch;this.notice=notice;this.requireFinancialTerms=requireFinancialTerms;this.venueStore=venueStore;this.resolveVenueAccount=resolveVenueAccount;
   this.sql.exec('CREATE TABLE IF NOT EXISTS standard_rider_records (id TEXT PRIMARY KEY, rider_id TEXT NOT NULL, request_key TEXT NOT NULL, draft_hash TEXT NOT NULL, revision INTEGER NOT NULL, record TEXT NOT NULL, UNIQUE(rider_id,request_key))');
   this.sql.exec('CREATE INDEX IF NOT EXISTS standard_rider_owner_idx ON standard_rider_records(rider_id)');
+  this.sql.exec('CREATE TABLE IF NOT EXISTS standard_pending_venue (booking_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, sponsor TEXT NOT NULL, approval TEXT NOT NULL)');
+  this.sql.exec('CREATE TABLE IF NOT EXISTS standard_owner_amendments (booking_id TEXT NOT NULL, prior_revision INTEGER NOT NULL, actor_id TEXT NOT NULL, amended_ms INTEGER NOT NULL, previous_record TEXT NOT NULL, PRIMARY KEY(booking_id,prior_revision))');
   this.sql.exec('CREATE TABLE IF NOT EXISTS standard_rider_commands (command_id TEXT PRIMARY KEY, payload TEXT NOT NULL, result TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS standard_rider_migration (slot INTEGER PRIMARY KEY CHECK(slot=1), source_digest TEXT NOT NULL, plan_digest TEXT NOT NULL, record_count INTEGER NOT NULL, accepted_count INTEGER NOT NULL)');
  }
@@ -88,16 +90,25 @@ export class StandardRiderBookingStore{
   });
  }
  editDriver(actor,{id:bookingId,expectedRevision,commandId,changes,window}={},now=Date.now()){
-  if(!operator(actor)||actor.role!=='owner'||!id(bookingId)||!id(commandId)||!whole(expectedRevision)||!whole(now)||!changes||Object.keys(changes).some(k=>!['pickup','dropoff','stops','scheduledFor','type','rider','metadata','metrics','pricing'].includes(k)))return {status:'conflict'};
+  if(!operator(actor)||actor.role!=='owner'||!id(bookingId)||!id(commandId)||!whole(expectedRevision)||!whole(now)||!changes||Object.keys(changes).some(k=>!['pickup','dropoff','stops','scheduledFor','type','rider','metadata','metrics','pricing','terms'].includes(k)))return {status:'conflict'};
   const payload=JSON.stringify({actor:actor.id,bookingId,expectedRevision,changes});
   return this.storage.transactionSync(()=>{
    const replay=this.sql.exec('SELECT * FROM standard_rider_commands WHERE command_id=?',commandId).toArray()[0];
    if(replay)return replay.payload===payload?JSON.parse(replay.result):{status:'conflict'};
    const row=this.#row(bookingId);if(!row)return {status:'not_found'};if(row.revision!==expectedRevision)return {status:'conflict'};
-   const before=JSON.parse(row.record),after={...before,...changes,updatedAt:new Date(now).toISOString()};
-   if(after.rider?.riderId!==before.rider?.riderId||after.rider?.phone!==before.rider?.phone||!['RESERVATION','ASAP'].includes(after.type)||!['REQUESTED','ACCEPTED','ENROUTE','ARRIVED','PICKED_UP','COMPLETED','CANCELLED','DECLINED'].includes(before.status))return {status:'conflict'};
+   const before=JSON.parse(row.record),{terms,...recordChanges}=changes,after={...before,...recordChanges,updatedAt:new Date(now).toISOString()};
+   if(after.rider?.riderId!==before.rider?.riderId||(after.rider?.phone!==before.rider?.phone&&!(before.source==='MANUAL'&&row.rider_id==='unassigned'&&before.rider?.riderId==null&&before.metadata?.venueSponsorshipRequired!==true&&!this.venueStore?.approval(bookingId)&&/^\d{10}$/.test(after.rider?.phone)))||!['RESERVATION','ASAP'].includes(after.type)||!['REQUESTED','ACCEPTED','ENROUTE','ARRIVED','PICKED_UP','COMPLETED','CANCELLED','DECLINED'].includes(before.status))return {status:'conflict'};
+   if(before.metadata?.venueSponsorshipRequired===true&&after.metadata?.venueSponsorshipRequired!==true)return {status:'conflict'};
    const routeKey=b=>JSON.stringify([b.type,b.scheduledFor,b.pickup,b.dropoff,b.stops,b.metrics,b.pricing,b.metadata?.verifiedPositioningMinutes]);
    const routeChanged=routeKey(before)!==routeKey(after);
+   if(terms!==undefined){
+    if(routeChanged||this.venueStore?.approval(bookingId)||before.metadata?.venueSponsorshipRequired===true||!terms||Object.keys(terms).length===0||Object.keys(terms).some(k=>!['fareCents','paymentMethod'].includes(k))||(Object.hasOwn(terms,'fareCents')&&!whole(terms.fareCents))||(Object.hasOwn(terms,'paymentMethod')&&!['square','cash','cash_app','venmo'].includes(terms.paymentMethod)))return {status:'conflict'};
+    const canonical=this.sql.exec('SELECT revision FROM booking_state WHERE id=?',bookingId).toArray()[0];
+    if(canonical){if(this.commitDispatch({id:bookingId,action:'standard_correct_terms',expectedRevision:canonical.revision,commandId:'standard-terms:'+commandId,input:terms},now,{ownerCorrection:true})?.ok!==true)return {status:'conflict'};}
+    else if(before.status!=='REQUESTED')return {status:'conflict'};
+    if(Object.hasOwn(terms,'fareCents')){after.pricing={...before.pricing,estimate:terms.fareCents/100};after.metadata={...after.metadata,estimateFare:terms.fareCents/100};}
+    if(Object.hasOwn(terms,'paymentMethod'))after.metadata={...after.metadata,paymentPreference:terms.paymentMethod==='square'?'card':terms.paymentMethod};
+   }
    if(routeChanged&&this.venueStore?.approval(bookingId))return {status:'conflict'};
    const historical=['COMPLETED','CANCELLED','DECLINED'].includes(before.status);
    if(routeChanged&&historical){
@@ -117,9 +128,11 @@ export class StandardRiderBookingStore{
     let command;try{command=standardDispatchTransition({before,after,window,revision,commandId:'standard-edit:'+commandId,now})}catch{return {status:'conflict'};}
     if(command?.action!==(activeAmendment?'standard_extend_active':'standard_reschedule'))return {status:'conflict'};
     if(this.requireFinancialTerms){const current=JSON.parse(this.sql.exec('SELECT record FROM booking_state WHERE id=?',bookingId).toArray()[0]?.record||'null');if(!current||!whole(current.fareCents))return {status:'conflict'};try{command.input.fareCents=standardFareTerms(after,current.paymentMethod).fareCents}catch{return {status:'conflict'}}}
-    if(this.commitDispatch(command,now)?.ok!==true)return {status:'conflict'};
+    if(this.commitDispatch(command,now,{ownerCorrection:true})?.ok!==true)return {status:'conflict'};
    }
    const revision=row.revision+1,result={status:'updated',revision};
+   this.sql.exec('INSERT INTO standard_owner_amendments VALUES (?,?,?,?,?)',bookingId,row.revision,actor.id,now,row.record);
+   this.sql.exec('DELETE FROM standard_pending_venue WHERE booking_id=?',bookingId);
    this.sql.exec('UPDATE standard_rider_records SET revision=?,record=? WHERE id=?',revision,JSON.stringify(after),bookingId);
    this.sql.exec('INSERT INTO standard_rider_commands VALUES (?,?,?)',commandId,payload,JSON.stringify(result));return result;
   });
@@ -135,7 +148,13 @@ export class StandardRiderBookingStore{
  #venueOwnerView(actor,bookingId){
   if(actor.role!=='owner'||!this.venueStore)return {};
   const venue=this.venueStore.approval(bookingId);
-  if(!venue)return {};
+  if(!venue){
+   const pending=this.sql.exec('SELECT * FROM standard_pending_venue WHERE booking_id=?',bookingId).toArray()[0];
+   const booking=this.#row(bookingId);
+   if(!pending||!booking||pending.revision!==booking.revision||JSON.parse(booking.record).status!=='REQUESTED')return {};
+   const approval=JSON.parse(pending.approval);
+   return {venuePending:{accountId:approval.accountId,approvedFareCents:approval.fareCents,status:'pending_acceptance'}};
+  }
   const journal=this.sql.exec('SELECT state FROM venue_receivables WHERE booking_id=?',bookingId).toArray()[0];
   const allocation=this.sql.exec('SELECT state FROM venue_invoice_allocations WHERE booking_id=?',bookingId).toArray()[0];
   return {venueBilling:{accountId:venue.approval.accountId,approvedFareCents:venue.approval.fareCents,status:allocation?.state??journal?.state??'approved'}};
@@ -149,23 +168,57 @@ export class StandardRiderBookingStore{
   if(!operator(actor)||!id(bookingId))return null;
   const row=this.#row(bookingId);return row?{revision:row.revision,booking:{...JSON.parse(row.record),...this.#venueOwnerView(actor,bookingId)}}:null;
  }
- #transition(row,nextStatus,{commandId,window,now,fareCents,paymentMethod,ownerCanOverrideCompletedStandardBuffer=false,bufferOverride=false,actor,sponsor,trustedVenue}){
+ #transition(row,nextStatus,{commandId,window,now,fareCents,paymentMethod,ownerCanOverrideCompletedStandardBuffer=false,bufferOverride=false,actor,sponsor,trustedVenue,reconcileServiceDate}){
   const before=JSON.parse(row.record);
-  const activeCorrection=actor?.role==='owner'&&['ENROUTE','ARRIVED','PICKED_UP'].includes(before.status)&&['ACCEPTED','ENROUTE','ARRIVED'].includes(nextStatus)&&before.status!==nextStatus&&((before.status!=='PICKED_UP'&&nextStatus!=='ACCEPTED')||!this.venueStore?.approval(row.id));
+  const pending=this.sql.exec('SELECT * FROM standard_pending_venue WHERE booking_id=?',row.id).toArray()[0];
+  if(reconcileServiceDate!==undefined){
+   if(actor?.role!=='owner'||nextStatus!=='COMPLETED'||before.status!=='REQUESTED'||before.source!=='MANUAL'||before.type!=='ASAP'||before.scheduledFor!=null||before.metadata?.venueSponsorshipRequired!==true||!pending||pending.revision!==row.revision||!sponsor||pending.sponsor!==JSON.stringify(canonical(sponsor))||window!==undefined||fareCents!==undefined||paymentMethod!==undefined||bufferOverride||!this.venueStore||!this.requireFinancialTerms||this.venueStore.approval(row.id)||!noVenueTenderEvidence(this.sql,row.id))return {status:'conflict'};
+   let approval;
+   try{
+    if(reconcileServiceDate!==centralServiceDate(now)||reconcileServiceDate!==centralServiceDate(Date.parse(before.createdAt)))return {status:'conflict'};
+    approval=approveVenuePayer({actor,booking:before,revision:row.revision,account:trustedVenue===undefined?this.resolveVenueAccount(sponsor.accountId):trustedVenue?.id===sponsor.accountId?trustedVenue:null,requesterVerified:sponsor.requesterVerified,sponsorshipConfirmed:sponsor.sponsorshipConfirmed,reviewedFareCents:sponsor.reviewedFareCents,now});
+   }catch{return {status:'conflict'}}
+   const applied=this.commitDispatch({id:row.id,action:'standard_reconcile_venue',expectedRevision:0,commandId,input:{fareCents:approval.fareCents,serviceDate:reconcileServiceDate,verifiedBy:actor.id}},now,{ownerVenueReconciliation:true});
+   if(applied?.ok!==true)return {status:'conflict'};
+   const revision=row.revision+1,after={...before,status:'COMPLETED',updatedAt:new Date(now).toISOString(),metadata:{...before.metadata,historicalCompletion:{serviceDate:reconcileServiceDate,reconciledAt:now}}};
+   this.venueStore.recordApproval(approval,sponsor.inquiryId);
+   this.venueStore.journalReconciled({actor,approval,before,after:{...after,canonical:applied.booking},completionRevision:revision,serviceDate:reconcileServiceDate,reconciledAt:now,financialEvidenceClear:noVenueTenderEvidence(this.sql,row.id)});
+   this.sql.exec('DELETE FROM standard_pending_venue WHERE booking_id=?',row.id);
+   this.sql.exec('UPDATE standard_rider_records SET revision=?,record=? WHERE id=?',revision,JSON.stringify(after),row.id);
+   return {status:'updated',revision};
+  }
+  if(nextStatus==='REQUESTED'){
+   // Sponsor-only command: no reservation, rider payment, or receivable.
+   if(before.status!=='REQUESTED'||before.metadata?.venueSponsorshipRequired!==true||!sponsor||pending||window!==undefined||fareCents!==undefined||paymentMethod!==undefined||bufferOverride||!this.venueStore||!this.requireFinancialTerms||this.venueStore.approval(row.id)||!noVenueTenderEvidence(this.sql,row.id))return {status:'conflict'};
+   let approval;
+   try{approval=approveVenuePayer({actor,booking:before,revision:row.revision,account:trustedVenue===undefined?this.resolveVenueAccount(sponsor.accountId):trustedVenue?.id===sponsor.accountId?trustedVenue:null,requesterVerified:sponsor.requesterVerified,sponsorshipConfirmed:sponsor.sponsorshipConfirmed,reviewedFareCents:sponsor.reviewedFareCents,now})}catch{return {status:'conflict'};}
+   const revision=row.revision+1;
+   this.sql.exec('INSERT INTO standard_pending_venue VALUES (?,?,?,?)',row.id,revision,JSON.stringify(canonical(sponsor)),JSON.stringify(approval));
+   this.sql.exec('UPDATE standard_rider_records SET revision=? WHERE id=?',revision,row.id);
+   return {status:'updated',revision};
+  }
+  if(nextStatus==='ACCEPTED'&&pending&&(pending.revision!==row.revision||!sponsor||pending.sponsor!==JSON.stringify(canonical(sponsor))))return {status:'conflict'};
+  const activeCorrection=actor?.role==='owner'&&['ENROUTE','ARRIVED','PICKED_UP'].includes(before.status)&&['ACCEPTED','ENROUTE','ARRIVED','PICKED_UP'].indexOf(nextStatus)>=0&&['ACCEPTED','ENROUTE','ARRIVED','PICKED_UP'].indexOf(nextStatus)<['ACCEPTED','ENROUTE','ARRIVED','PICKED_UP'].indexOf(before.status)&&!this.venueStore?.approval(row.id)&&before.metadata?.venueSponsorshipRequired!==true;
   const closedLabelCorrection=actor?.role==='owner'&&['CANCELLED','DECLINED'].includes(before.status)&&['CANCELLED','DECLINED'].includes(nextStatus)&&before.status!==nextStatus&&!this.venueStore?.approval(row.id);
-  const reopenCorrection=actor?.role==='owner'&&['COMPLETED','CANCELLED','DECLINED'].includes(before.status)&&nextStatus==='ACCEPTED'&&!this.venueStore?.approval(row.id);
+  const reopenCorrection=actor?.role==='owner'&&['COMPLETED','CANCELLED','DECLINED'].includes(before.status)&&nextStatus==='ACCEPTED'&&!this.venueStore?.approval(row.id)&&before.metadata?.venueSponsorshipRequired!==true;
   if(!states.has(nextStatus)||(!allowed[before.status]?.includes(nextStatus)&&!activeCorrection&&!closedLabelCorrection&&!reopenCorrection))return {status:'conflict'};
   const lockRevision=this.sql.exec('SELECT revision FROM booking_state WHERE id=?',row.id).toArray()[0]?.revision||0;
   const after={...before,status:nextStatus,updatedAt:new Date(now).toISOString()};
   let venueApproval;
   const existingVenue=this.venueStore?.approval(row.id);
+  if(nextStatus==='ACCEPTED'&&before.metadata?.venueSponsorshipRequired===true&&sponsor===undefined)return {status:'conflict'};
   if(sponsor!==undefined){
    if(existingVenue||nextStatus!=='ACCEPTED'||before.status!=='REQUESTED'||fareCents!==undefined||paymentMethod!==undefined||!this.venueStore||!this.requireFinancialTerms||!noVenueTenderEvidence(this.sql,row.id))return {status:'conflict'};
    try{venueApproval=approveVenuePayer({actor,booking:before,revision:row.revision,account:trustedVenue===undefined?this.resolveVenueAccount(sponsor.accountId):trustedVenue?.id===sponsor.accountId?trustedVenue:null,requesterVerified:sponsor.requesterVerified,sponsorshipConfirmed:sponsor.sponsorshipConfirmed,reviewedFareCents:sponsor.reviewedFareCents,now})}catch{return {status:'conflict'};}
   }
   if(existingVenue&&nextStatus==='COMPLETED'&&(actor?.role!=='owner'||before.status!=='PICKED_UP'||existingVenue.serviceStartMs===null||!noVenueTenderEvidence(this.sql,row.id)))return {status:'conflict'};
   let command;
-  try{command=closedLabelCorrection?null:standardDispatchTransition({before,after,window,revision:lockRevision,commandId,now})}catch{return {status:'conflict'}}
+  try{command=closedLabelCorrection?null:standardDispatchTransition({before,after,window,revision:lockRevision,commandId,now});
+   if(reopenCorrection&&lockRevision===0){
+    if(before.status==='COMPLETED'||!noVenueTenderEvidence(this.sql,row.id)||this.sql.exec('SELECT booking_id FROM reservation_payment_attempts WHERE booking_id=?',row.id).toArray().length)return {status:'conflict'};
+    command={...command,action:'standard_reserve'};
+   }
+  }catch{return {status:'conflict'}}
   if(venueApproval){
    if(command?.action!=='standard_reserve')return {status:'conflict'};
    command.input={...command.input,fareCents:venueApproval.fareCents,payerKind:'venue'};
@@ -176,26 +229,30 @@ export class StandardRiderBookingStore{
    command.input={...command.input,fareCents,paymentMethod};
   }else if(fareCents!==undefined||paymentMethod!==undefined)return {status:'conflict'};
   let applied;
-  if(command){if(bufferOverride){if(!ownerCanOverrideCompletedStandardBuffer||command.action!=='standard_reserve')return {status:'conflict'};command.input.bufferOverride=true;}const result=this.commitDispatch(command,now,{ownerCanOverrideCompletedStandardBuffer,ownerVenueApproved:!!venueApproval,ownerCorrection:reopenCorrection});applied=result;if(result?.ok!==true)return {status:result?.error==='completed standard buffer approval required'?'buffer_override_required':'conflict'};}
+  if(command){if(bufferOverride){if(!ownerCanOverrideCompletedStandardBuffer||command.action!=='standard_reserve')return {status:'conflict'};command.input.bufferOverride=true;}const result=this.commitDispatch(command,now,{ownerCanOverrideCompletedStandardBuffer,ownerVenueApproved:!!venueApproval,ownerCorrection:reopenCorrection||activeCorrection});applied=result;if(result?.ok!==true)return {status:result?.error==='completed standard buffer approval required'?'buffer_override_required':'conflict'};}
   const revision=row.revision+1;
+  if(activeCorrection||closedLabelCorrection||reopenCorrection)this.sql.exec('INSERT INTO standard_owner_amendments VALUES (?,?,?,?,?)',row.id,row.revision,actor.id,now,row.record);
   if(venueApproval)this.venueStore.recordApproval(venueApproval,sponsor.inquiryId);
+  if(pending)this.sql.exec('DELETE FROM standard_pending_venue WHERE booking_id=?',row.id);
   if(existingVenue&&nextStatus==='PICKED_UP')this.venueStore.markPickup(row.id,now);
   if(existingVenue&&nextStatus==='COMPLETED')this.venueStore.journal({actor,approval:existingVenue.approval,before,after:{...after,canonical:applied?.booking},completionRevision:revision,serviceStartMs:existingVenue.serviceStartMs,completedAt:now,financialEvidenceClear:noVenueTenderEvidence(this.sql,row.id)});
   this.sql.exec('UPDATE standard_rider_records SET revision=?,record=? WHERE id=?',revision,JSON.stringify(after),row.id);
-  if(before.status!==nextStatus&&row.rider_id!=='unassigned')this.notice('standard:'+row.id+':'+revision,row.rider_id,'standard_'+nextStatus.toLowerCase(),now);
+  if(before.status!==nextStatus&&!activeCorrection&&!closedLabelCorrection&&row.rider_id!=='unassigned')this.notice('standard:'+row.id+':'+revision,row.rider_id,'standard_'+nextStatus.toLowerCase(),now);
   return {status:'updated',revision};
  }
- transitionDriver(actor,{id:bookingId,expectedRevision,commandId,status,window,fareCents,paymentMethod,bufferOverride=false,sponsor}={},now=Date.now(),trustedVenue){
+ transitionDriver(actor,{id:bookingId,expectedRevision,commandId,status,window,fareCents,paymentMethod,bufferOverride=false,sponsor,reconcileServiceDate}={},now=Date.now(),trustedVenue){
   if(!operator(actor)||!id(bookingId)||!id(commandId)||commandId.length>150||!whole(expectedRevision)||!whole(now))return {status:'conflict'};
   if(typeof bufferOverride!=='boolean'||(bufferOverride&&(actor.role!=='owner'||status!=='ACCEPTED')))return {status:'conflict'};
-  if(sponsor!==undefined&&(!sponsor||typeof sponsor!=='object'||Object.keys(sponsor).sort().join(',')!==['accountId','requesterVerified','reviewedFareCents','sponsorshipConfirmed',...(Object.hasOwn(sponsor,'inquiryId')?['inquiryId']:[]),...(Object.hasOwn(sponsor,'aboveThresholdApproved')?['aboveThresholdApproved']:[])].sort().join(',')||(Object.hasOwn(sponsor,'aboveThresholdApproved')&&sponsor.aboveThresholdApproved!==true)||actor.role!=='owner'||status!=='ACCEPTED'))return {status:'conflict'};
-  const payload=JSON.stringify({actor:actor.id,bookingId,expectedRevision,status,fareCents,paymentMethod,...(bufferOverride?{bufferOverride:true}:{}),...(sponsor?{sponsor:canonical(sponsor)}:{})});
+  if(sponsor!==undefined&&(!sponsor||typeof sponsor!=='object'||Object.keys(sponsor).sort().join(',')!==['accountId','requesterVerified','reviewedFareCents','sponsorshipConfirmed',...(Object.hasOwn(sponsor,'inquiryId')?['inquiryId']:[]),...(Object.hasOwn(sponsor,'aboveThresholdApproved')?['aboveThresholdApproved']:[])].sort().join(',')||(Object.hasOwn(sponsor,'aboveThresholdApproved')&&sponsor.aboveThresholdApproved!==true)||actor.role!=='owner'||!(['ACCEPTED','REQUESTED'].includes(status)||(status==='COMPLETED'&&reconcileServiceDate!==undefined))))return {status:'conflict'};
+  if(status==='REQUESTED'&&!sponsor)return {status:'conflict'};
+  if(reconcileServiceDate!==undefined&&(actor.role!=='owner'||status!=='COMPLETED'||typeof reconcileServiceDate!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(reconcileServiceDate)||!sponsor||window!==undefined||fareCents!==undefined||paymentMethod!==undefined||bufferOverride))return {status:'conflict'};
+  const payload=JSON.stringify({actor:actor.id,bookingId,expectedRevision,status,fareCents,paymentMethod,...(bufferOverride?{bufferOverride:true}:{}),...(sponsor?{sponsor:canonical(sponsor)}:{}),...(reconcileServiceDate!==undefined?{reconcileServiceDate}:{})});
   return this.storage.transactionSync(()=>{
    const old=this.sql.exec('SELECT * FROM standard_rider_commands WHERE command_id=?',commandId).toArray()[0];
    if(old)return old.payload===payload?JSON.parse(old.result):{status:'conflict'};
    const row=this.#row(bookingId);if(!row)return {status:'not_found'};
    if(row.revision!==expectedRevision)return {status:'conflict'};
-   const result=this.#transition(row,status,{commandId:'standard-driver:'+commandId,window,now,fareCents,paymentMethod,ownerCanOverrideCompletedStandardBuffer:actor.role==='owner',bufferOverride,actor,sponsor,trustedVenue});
+   const result=this.#transition(row,status,{commandId:'standard-driver:'+commandId,window,now,fareCents,paymentMethod,ownerCanOverrideCompletedStandardBuffer:actor.role==='owner',bufferOverride,actor,sponsor,trustedVenue,reconcileServiceDate});
    if(result.status==='updated')this.sql.exec('INSERT INTO standard_rider_commands VALUES (?,?,?)',commandId,payload,JSON.stringify(result));
    return result;
   });

@@ -12,7 +12,7 @@ const hash=async v=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-25
 const point=address=>({address,name:null,placeId:null,lat:null,lng:null});
 const draftKeys=['phone','name','pickup','dropoff','stops','scheduledFor','passengers','notes','airport','tracking','gate','luggageCount'];
 function validDraft(d,now,quoteOnly=false){
- return exact(d,draftKeys)&&(quoteOnly&&d.phone===''||!!normalizeRiderPhone(d.phone))&&str(d.name,120,0)&&str(d.pickup,400)&&str(d.dropoff,400)&&Array.isArray(d.stops)&&d.stops.length<=3&&d.stops.every(s=>str(s,400))&&
+ return (exact(d,draftKeys)||exact(d,[...draftKeys,'venueSponsorshipRequired'])&&d.venueSponsorshipRequired===true)&&(quoteOnly&&d.phone===''||!!normalizeRiderPhone(d.phone))&&str(d.name,120,0)&&str(d.pickup,400)&&str(d.dropoff,400)&&Array.isArray(d.stops)&&d.stops.length<=3&&d.stops.every(s=>str(s,400))&&
  (d.scheduledFor===null||(typeof d.scheduledFor==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(d.scheduledFor)&&Date.parse(d.scheduledFor)>now))&&Number.isSafeInteger(d.passengers)&&d.passengers>=1&&d.passengers<=6&&str(d.notes,500,0)&&str(d.gate,250,0)&&Number.isSafeInteger(d.luggageCount)&&d.luggageCount>=0&&d.luggageCount<=6&&['auto','yes','no'].includes(d.airport)&&typeof d.tracking==='boolean';
 }
 const projection=q=>Object.fromEntries(['estimateCents','baseCents','mileageCents','stopFeeCents','emptyMiles','operatingFloorCents','travelFeeCents','miles','minutes','extendedTrip','origin'].map(k=>[k,q[k]]));
@@ -47,7 +47,7 @@ export function createManualStandardBookingService({coordinator,resolveRoute,res
   const booking={id:bookingId,source:'MANUAL',type:d.scheduledFor?'RESERVATION':'ASAP',status:'REQUESTED',createdAt:ts,updatedAt:ts,scheduledFor:d.scheduledFor,
    pickup:{...verified(points.pickup,d.pickup),gate:d.gate},dropoff:verified(points.dropoff,d.dropoff),stops:points.stops.map((p,i)=>verified(p,d.stops[i])),
    rider:{riderId:owner,name:d.name,phone:phone.slice(2),partySize:d.passengers},pricing:{estimate:q.estimateCents/100,travelFee:q.travelFeeCents/100},metrics:{miles:q.miles,minutes:q.minutes},
-   metadata:{notes:d.notes,estimateFare:q.estimateCents/100,estimateMiles:q.miles,estimateMinutes:q.minutes,estimateBase:q.baseCents/100,estimateStopFee:q.stopFeeCents/100,estimateTravelFee:q.travelFeeCents/100,estimateIsExtended:q.extendedTrip,planBy:'pickup',luggageCount:d.luggageCount,pricingOrigin:q.origin,airportOverride:d.airport,verifiedPositioningMinutes:q.positioningMinutes,extendedTrip:q.extendedTrip,availabilityConfirmationRequired:q.extendedTrip,identityReviewRequired:owner===null}};
+   metadata:{...(d.venueSponsorshipRequired===true?{venueSponsorshipRequired:true}:{}),notes:d.notes,estimateFare:q.estimateCents/100,estimateMiles:q.miles,estimateMinutes:q.minutes,estimateBase:q.baseCents/100,estimateStopFee:q.stopFeeCents/100,estimateTravelFee:q.travelFeeCents/100,estimateIsExtended:q.extendedTrip,planBy:'pickup',luggageCount:d.luggageCount,pricingOrigin:q.origin,airportOverride:d.airport,verifiedPositioningMinutes:q.positioningMinutes,extendedTrip:q.extendedTrip,availabilityConfirmationRequired:q.extendedTrip,identityReviewRequired:owner===null}};
   return coordinator.createManualStandard(actor,owner,draftHash,booking);
  };
 }

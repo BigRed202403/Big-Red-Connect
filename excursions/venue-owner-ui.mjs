@@ -9,6 +9,29 @@ export function mountVenueOwnerPanel(){
  const refresh=async()=>{
   const [view,data,accounts]=await Promise.all([request(path),request(dispatch),request('/secure-admin/standard-bookings/venue-accounts')]);if(accounts.status!=='ok')throw Error();list.replaceChildren();
   const rides=data.bookings.filter(x=>x.booking.status==='REQUESTED');
+  const active=accounts.globalActivationReady===true?accounts.accounts.filter(a=>a.status==='active'&&a.requestersConfirmed===true&&a.termsConfirmed===true):[];
+  if(active.length&&rides.length){
+   const manual=node('div'),venue=node('select'),rep=node('select'),ride=node('select');
+   manual.append(node('h3','Manual venue sponsorship'),node('p','Review the original Quo request before confirming. Create a pending venue-sponsored ride using Manual Ride first.'));
+   const placeholder=(select,label)=>{const o=node('option',label);o.value='';select.append(o)};placeholder(venue,'Select venue');placeholder(ride,'Select pending ride');
+   for(const a of active){const o=node('option',a.name);o.value=a.id;venue.append(o)}
+   const reps=()=>{rep.replaceChildren();placeholder(rep,'Select authorized requester');const a=active.find(a=>a.id===venue.value);for(const r of a?.representatives??[]){const o=node('option',r.name);o.value=r.phone;rep.append(o)}};
+   venue.onchange=reps;reps();
+   for(const r of rides){const o=node('option',r.booking.id+' — $'+Number(r.booking.pricing?.estimate??0).toFixed(2)+(r.booking.venuePending?' — venue payer assigned, not accepted':''));o.value=r.booking.id;ride.append(o)}
+   venue.setAttribute('aria-label','Venue');rep.setAttribute('aria-label','Authorized requester');ride.setAttribute('aria-label','Pending ride');
+   const submitManual=async(assignOnly)=>{
+    const a=active.find(a=>a.id===venue.value),r=rides.find(x=>x.booking.id===ride.value);
+    if(!a||!r||!a.representatives.some(x=>x.phone===rep.value))throw Error();
+    const cents=Math.round(r.booking.pricing.estimate*100);
+    if(assignOnly&&(!r.booking.metadata?.venueSponsorshipRequired||r.booking.venuePending))throw Error();
+    if(!confirm(assignOnly?'I verified the original Quo request, requester identity, sponsorship, trip details and exact fare. Assign venue payer without accepting the ride?':'I verified the original Quo request, requester identity, sponsorship, trip details, exact fare and availability. Confirm this ride?'))return;
+    const above=Number.isSafeInteger(a.fareApprovalThresholdCents)&&cents>a.fareApprovalThresholdCents;
+    if(above&&!confirm('An authorized representative separately approved this exact above-limit fare?'))return;
+    await request(dispatch+'?id='+encodeURIComponent(r.booking.id),{status:assignOnly?'REQUESTED':'ACCEPTED',expectedRevision:r.revision,commandId:crypto.randomUUID(),sponsor:{accountId:a.id,manualRequesterPhone:rep.value,requesterVerified:true,sponsorshipConfirmed:true,reviewedFareCents:cents,...(above?{aboveThresholdApproved:true}:{})}});
+    status.textContent=assignOnly?'Venue payer assigned; ride still pending acceptance. No charge or confirmation.':'Confirmed. Personally communicate confirmation in Quo.';await refresh();
+   };
+   manual.append(venue,rep,ride,button('Assign venue payer only',()=>submitManual(true)),button('Confirm manual sponsored ride',()=>submitManual(false)));list.append(manual);
+  }
   for(const i of view.inquiries){
    const row=node('div');row.append(node('p',i.venue_id+' · '+new Date(i.event_at).toLocaleString()+' · '+i.provider_message_id));
    if(i.state==='REVIEWED'){row.append(node('p','Reviewed'));list.append(row);continue;}

@@ -1,0 +1,25 @@
+--- a/dispatch-automation.js
++++ b/dispatch-automation.js
+@@ -1217,7 +1217,7 @@
+   return body.action==='create'&&dispatchKeys(body,['action','draft','requestId','estimateCents'])&&object(body.draft)&&dispatchCommandId(body.requestId)&&dispatchWhole(body.estimateCents);
+  }
+  if(method!=='PUT'||!dispatchCommandId(body.commandId)||!dispatchWhole(body.expectedRevision)||body.expectedRevision<1)return false;
+- if(body.action==='edit')return dispatchKeys(body,['action','draft','commandId','expectedRevision','estimateCents'])&&object(body.draft)&&(body.estimateCents===null||dispatchWhole(body.estimateCents));
++ if(body.action==='edit')return (dispatchKeys(body,['action','draft','commandId','expectedRevision','estimateCents'])&&object(body.draft)||dispatchKeys(body,['action','patch','commandId','expectedRevision','estimateCents'])&&object(body.patch)&&Object.keys(body.patch).length>0&&Object.keys(body.patch).every(k=>['name','phone','pickup','dropoff','stops','scheduledFor','passengers','luggageCount','notes','manualTimeText','tracking','fareCents','paymentMethod'].includes(k)))&&(body.estimateCents===null||dispatchWhole(body.estimateCents));
+  if(body.action!=='transition'||!RIDE_STATUSES.has(body.status))return false;
+  const hasSponsor=Object.hasOwn(body,'sponsor'),reconcile=Object.hasOwn(body,'reconcileServiceDate');
+  if(reconcile&&(!workflow||body.status!=='COMPLETED'||!hasSponsor||typeof body.reconcileServiceDate!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(body.reconcileServiceDate)||Object.hasOwn(body,'paymentMethod')||Object.hasOwn(body,'bufferOverride')))return false;
+@@ -1684,9 +1684,12 @@
+   const existing=await readBookingForWriteGuard(env,p.bookingId);
+   if(existing.revision!==data.expectedRevision)return {error:'Booking revision changed; reload before retrying'};
+   if(data.action==='edit'){
+-   const d=data.draft;
++   const d=data.draft??{pickup:existing.pickup?.address,dropoff:existing.dropoff?.address,stops:stopAddresses(existing.stops),scheduledFor:existing.scheduledFor,...data.patch};
+    const change=JSON.stringify([d.pickup,d.dropoff,stopAddresses(d.stops),d.scheduledFor])!==JSON.stringify([existing.pickup?.address,existing.dropoff?.address,stopAddresses(existing.stops),existing.scheduledFor]);
+    if(!change)return null;
++   if(['COMPLETED','CANCELLED','DECLINED'].includes(existing.status)){if(d.scheduledFor!==existing.scheduledFor)return {error:'Historical schedule correction requires separate review'};return null;}
++   if(['ENROUTE','ARRIVED','PICKED_UP'].includes(existing.status)){if(d.scheduledFor!==existing.scheduledFor)return {error:'Active schedule cannot be implicitly changed'};return immediateConflictInput(env,d,p.bookingId);}
++   if(d.scheduledFor===null)return immediateConflictInput(env,d,p.bookingId);
+    if(existing.metadata?.planBy==='dropoff')return {error:'Drop-off timed itinerary changes require secure Command Center review'};
+    if(typeof d.scheduledFor!=='string'||!Number.isFinite(Date.parse(d.scheduledFor)))return {error:'Unscheduled itinerary changes require secure Command Center review'};
+    return normalizeConflictBody({scheduledFor:d.scheduledFor,pickup:d.pickup,dropoff:d.dropoff,stops:stopAddresses(d.stops),bookingId:p.bookingId,bufferMinutes:15})||{error:'Ride details incomplete for Conflict Guard'};

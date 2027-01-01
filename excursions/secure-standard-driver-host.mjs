@@ -4,7 +4,7 @@ import {standardRideWindow} from './bookings-adapter.mjs';
 const path='/secure-admin/standard-bookings';
 const ID=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,200}$/.test(x);
 const WHOLE=x=>Number.isSafeInteger(x)&&x>=0;
-const statuses=new Set(['ACCEPTED','ENROUTE','ARRIVED','PICKED_UP','COMPLETED','CANCELLED','DECLINED']);
+const statuses=new Set(['REQUESTED','ACCEPTED','ENROUTE','ARRIVED','PICKED_UP','COMPLETED','CANCELLED','DECLINED']);
 const json=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff'}});
 export function createVerifiedStandardWindowResolver({bufferMinutes}={}){
  if(!WHOLE(bufferMinutes)||bufferMinutes>120)throw Error('Configured dispatch buffer required');
@@ -46,20 +46,22 @@ export function createStandardDriverBookingHost({origin,authenticate,coordinator
     const rows=await (includePushStatus?coordinator.listDriverStandard(trustedActor,true):coordinator.listDriverStandard(trustedActor));if(!Array.isArray(rows))throw Error();return json({bookings:rows});
    }catch{return json({error:'dispatch unavailable'},503)}
   }
-  let b;try{b=await bounded(req);if(!id||!b||!statuses.has(b.status)||!WHOLE(b.expectedRevision)||!ID(b.commandId)||b.commandId.length>150||Object.keys(b).some(k=>!['status','expectedRevision','commandId','paymentMethod','bufferOverride','sponsor'].includes(k))||!['status','expectedRevision','commandId'].every(k=>Object.hasOwn(b,k))||(Object.hasOwn(b,'paymentMethod')&&(b.status!=='ACCEPTED'||!['square','cash','cash_app','venmo'].includes(b.paymentMethod))))throw Error()}catch{return json({error:'invalid command'},400)}
+  let b;try{b=await bounded(req);if(!id||!b||!statuses.has(b.status)||!WHOLE(b.expectedRevision)||!ID(b.commandId)||b.commandId.length>150||Object.keys(b).some(k=>!['status','expectedRevision','commandId','paymentMethod','bufferOverride','sponsor','reconcileServiceDate'].includes(k))||!['status','expectedRevision','commandId'].every(k=>Object.hasOwn(b,k))||(Object.hasOwn(b,'paymentMethod')&&(b.status!=='ACCEPTED'||!['square','cash','cash_app','venmo'].includes(b.paymentMethod))))throw Error()}catch{return json({error:'invalid command'},400)}
   try{
    if(Object.hasOwn(b,'bufferOverride')&&(b.bufferOverride!==true||b.status!=='ACCEPTED'||trustedActor.role!=='owner'))return json({error:'invalid buffer override'},400);
+   if(Object.hasOwn(b,'reconcileServiceDate')&&(trustedActor.role!=='owner'||b.status!=='COMPLETED'||typeof b.reconcileServiceDate!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(b.reconcileServiceDate)||!b.sponsor||!Object.hasOwn(b.sponsor,'manualRequesterPhone')||Object.hasOwn(b,'paymentMethod')||Object.hasOwn(b,'bufferOverride')))return json({error:'invalid historical completion'},400);
    if(Object.hasOwn(b,'sponsor')){
     const s=b.sponsor;
-    if(trustedActor.role!=='owner'||b.status!=='ACCEPTED'||Object.hasOwn(b,'paymentMethod')||!s||typeof s!=='object'||Object.keys(s).sort().join(',')!==['accountId','requesterVerified','reviewedFareCents','sponsorshipConfirmed',...(Object.hasOwn(s,'inquiryId')?['inquiryId']:[]),...(Object.hasOwn(s,'aboveThresholdApproved')?['aboveThresholdApproved']:[])].sort().join(',')||(Object.hasOwn(s,'aboveThresholdApproved')&&s.aboveThresholdApproved!==true)||!ID(s.accountId)||s.requesterVerified!==true||s.sponsorshipConfirmed!==true||!WHOLE(s.reviewedFareCents)||s.reviewedFareCents===0)return json({error:'invalid sponsor approval'},400);
+    if(trustedActor.role!=='owner'||!(['REQUESTED','ACCEPTED'].includes(b.status)||(b.status==='COMPLETED'&&Object.hasOwn(b,'reconcileServiceDate')))||Object.hasOwn(b,'paymentMethod')||!s||typeof s!=='object'||Object.keys(s).sort().join(',')!==['accountId','requesterVerified','reviewedFareCents','sponsorshipConfirmed',...(Object.hasOwn(s,'manualRequesterPhone')?['manualRequesterPhone']:[]),...(Object.hasOwn(s,'inquiryId')?['inquiryId']:[]),...(Object.hasOwn(s,'aboveThresholdApproved')?['aboveThresholdApproved']:[])].sort().join(',')||(Object.hasOwn(s,'aboveThresholdApproved')&&s.aboveThresholdApproved!==true)||(Object.hasOwn(s,'manualRequesterPhone')&&(Object.hasOwn(s,'inquiryId')||typeof s.manualRequesterPhone!=='string'||!/^\+[1-9][0-9]{7,14}$/.test(s.manualRequesterPhone)))||!ID(s.accountId)||s.requesterVerified!==true||s.sponsorshipConfirmed!==true||!WHOLE(s.reviewedFareCents)||s.reviewedFareCents===0)return json({error:'invalid sponsor approval'},400);
    }
+   if(b.status==='REQUESTED'&&(!b.sponsor||!Object.hasOwn(b.sponsor,'manualRequesterPhone')))return json({error:'invalid sponsor assignment'},400);
    const record=await coordinator.readDriverStandard(trustedActor,id);
    if(!record||record.booking?.id!==id)return json({error:'not found'},404);
    if(b.bufferOverride===true&&record.booking.status!=='REQUESTED')return json({error:'buffer override requires pending acceptance'},409);
    // Revisions and terminal status are checked again atomically by the coordinator.
    let window;
-   if(b.status==='ACCEPTED'&&record.booking.status==='REQUESTED')window=await resolveWindow({booking:record.booking,actor:trustedActor,now:clock()});
-   const result=await coordinator.transitionDriverStandard(trustedActor,{id,expectedRevision:b.expectedRevision,commandId:b.commandId,status:b.status,...(window?{window}:{}),...(b.paymentMethod?{paymentMethod:b.paymentMethod}:{}),...(b.bufferOverride===true?{bufferOverride:true}:{}),...(b.sponsor?{sponsor:b.sponsor}:{})});
+   if(b.status==='ACCEPTED'&&(record.booking.status==='REQUESTED'||trustedActor.role==='owner'&&['COMPLETED','CANCELLED','DECLINED'].includes(record.booking.status)))window=await resolveWindow({booking:record.booking,actor:trustedActor,now:clock()});
+   const result=await coordinator.transitionDriverStandard(trustedActor,{id,expectedRevision:b.expectedRevision,commandId:b.commandId,status:b.status,...(window?{window}:{}),...(b.paymentMethod?{paymentMethod:b.paymentMethod}:{}),...(b.bufferOverride===true?{bufferOverride:true}:{}),...(b.sponsor?{sponsor:b.sponsor}:{}),...(Object.hasOwn(b,'reconcileServiceDate')?{reconcileServiceDate:b.reconcileServiceDate}:{})});
    if(result?.status==='not_found')return json({error:'not found'},404);
    if(result?.status==='buffer_override_required')return json({error:'Completed standard ride buffer in effect',code:'BUFFER_OVERRIDE_REQUIRED'},409);
    if(result?.status!=='updated')return json({error:'dispatch conflict'},409);

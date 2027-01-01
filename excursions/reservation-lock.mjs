@@ -15,7 +15,7 @@ export class ReservationLock {
     const result=this.storage.transactionSync(()=>this.apply(c,now));
     return Response.json(result,{status:result.ok?200:409});
   }
-  apply(c,now,{completedStandardBuffers=[],bufferOverride=false}={}) {
+  apply(c,now,{completedStandardBuffers=[],bufferOverride=false,ownerCorrection=false}={}) {
     const sql=this.sql, valid=n=>Number.isSafeInteger(n)&&n>=0;
     const fail=error=>({ok:false,error});
     sql.exec("DELETE FROM reservations WHERE (state='hold' AND expires_ms<=?) OR (state='buffer' AND end_ms<=?)",now,now);
@@ -26,12 +26,12 @@ export class ReservationLock {
     if(c.action==="hold" || c.action==="reserve") {
       const {startMs,endMs,expiresMs,bufferMs=0}=c;
       if(!valid(startMs)||!valid(endMs)||endMs<=Math.max(startMs,now)||!valid(bufferMs)||bufferMs>=endMs-startMs) return fail("invalid window");
-      if(current&&!(c.reopen===true&&c.action==="reserve"&&current.state==="buffer")) return fail("reservation already exists");
+      if(current&&!(ownerCorrection&&c.reopen===true&&c.action==="reserve"&&current.state==="buffer")) return fail("reservation already exists");
       if(c.action==="hold"&&(!valid(expiresMs)||expiresMs<=now||expiresMs>=endMs)) return fail("invalid expiry");
       const collisions=conflicts(startMs,endMs);
       if(collisions.some(r=>r.state!=="buffer"||!candidates.has(r.id)))return fail("dispatch conflict");
       if(collisions.length&&!bufferOverride)return fail("completed standard buffer approval required");
-      if(current&&c.reopen===true)sql.exec("DELETE FROM reservations WHERE id=? AND state='buffer'",c.id);
+      if(current&&ownerCorrection&&c.reopen===true)sql.exec("DELETE FROM reservations WHERE id=? AND state='buffer'",c.id);
       sql.exec("INSERT INTO reservations VALUES (?,?,?,?,?,?)",c.id,startMs,endMs,c.action==="hold"?"hold":"confirmed",c.action==="hold"?expiresMs:null,bufferMs);
       if(bufferOverride)for(const r of collisions)sql.exec("DELETE FROM reservations WHERE id=? AND state='buffer'",r.id);
       return {ok:true};
@@ -49,7 +49,7 @@ export class ReservationLock {
       if(sql.exec("SELECT id FROM reservations WHERE id<>? AND (state='active' OR (state='buffer' AND end_ms>?)) LIMIT 1",c.id,now).toArray().length) return fail("another ride active or buffer in effect");
       sql.exec("UPDATE reservations SET state='active' WHERE id=?",c.id);
     } else if(c.action==="correct_active_to_confirmed") {
-      if(current.state!=="active"||current.end_ms<=now||conflict(current.start_ms,current.end_ms))return fail("status correction blocked");
+      if(!ownerCorrection||current.state!=="active"||current.end_ms<=now||conflict(current.start_ms,current.end_ms))return fail("status correction blocked");
       sql.exec("UPDATE reservations SET state='confirmed' WHERE id=?",c.id);
     } else if(c.action==="extend") {
       if(!["confirmed","active"].includes(current.state)||!valid(c.endMs)||c.endMs<=Math.max(current.end_ms,now)||conflict(current.start_ms,c.endMs)) return fail("extension blocked");

@@ -11,8 +11,8 @@ function setup({rows=[row,closed],board={bookings:[]},ready=true}={}){
 test('private active list omits closed records and normalizes dropoff schedule',async()=>{
  const s=setup();const r=await s.request('/api/driver/bookings?scope=active');assert.equal(r.status,200);const data=await r.json();assert.equal(data.length,1);assert.equal(data[0].scheduledFor,'2030-01-01T11:40:00.000Z');assert.equal(data[0].revision,3);assert.equal(data[0].rider.riderId,undefined);assert.equal(data[0].metadata.privateSecret,undefined);assert.equal(data[0].pickup.placeId,undefined);
 });
-test('single active read preserves requested time and denies historical access',async()=>{
- const s=setup();const r=await s.request('/api/bookings/BR-test-1');assert.equal(r.status,200);assert.equal((await r.json()).booking.scheduledFor,row.booking.scheduledFor);assert.equal((await s.request('/api/bookings/BR-closed')).status,404);
+test('exact-ID private read preserves requested time and permits minimized history for owner corrections',async()=>{
+ const s=setup();const r=await s.request('/api/bookings/BR-test-1');assert.equal(r.status,200);assert.equal((await r.json()).booking.scheduledFor,row.booking.scheduledFor);const history=await s.request('/api/bookings/BR-closed');assert.equal(history.status,200);const data=await history.json();assert.equal(data.booking.status,'COMPLETED');assert.equal(data.booking.rider.riderId,undefined);assert.equal(data.booking.metadata.privateSecret,undefined);
 });
 test('private dispatch read denies writes and wrong scope before storage',async()=>{
  const s=setup();assert.equal((await s.request('/api/admin/bookings/manual','POST')).status,405);assert.equal((await s.request('/api/driver/bookings/BR-test-1','PUT')).status,405);assert.equal((await s.request('/api/driver/bookings?scope=all')).status,400);assert.equal((await s.request('/api/bookings/BR-test-1?extra=1')).status,404);assert.equal(s.calls(),0);

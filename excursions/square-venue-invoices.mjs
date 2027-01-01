@@ -1,8 +1,9 @@
 // Private provider adapter. Reuse existing secret bindings; no card-on-file charge,
-// public endpoint, automatic publishing, or customer messages. Provider mutation
+// public endpoint or automatic card charges. Authorized EMAIL publication is
+// limited by the durable weekly scheduler. Provider mutation
 // calls require a separate enable gate; caller must persist exact requests before
 // submission and reconcile unknown results rather than inventing new keys.
-import {venueBatch,venueIdempotencyKey,venueWeek} from './venue-billing.mjs';
+import {venueBatch,venueIdempotencyKey,venueWeek,venueEmailHash,validVenueEmailHash} from './venue-billing.mjs';
 export const venueRequiredSquareScopes=Object.freeze(['MERCHANT_PROFILE_READ','CUSTOMERS_READ','ORDERS_READ','ORDERS_WRITE','INVOICES_READ','INVOICES_WRITE','PAYMENTS_READ','DISPUTES_READ']);
 const bases={sandbox:'https://connect.squareupsandbox.com/v2',production:'https://connect.squareup.com/v2'};
 const valid=(s,max=200)=>typeof s==='string'&&s.length>0&&s.length<=max&&s.trim()===s;
@@ -33,12 +34,12 @@ function verifyOrder(order,expected,plan,{draftOnly=true}={}){
  for(const l of expected.line_items){const v=byId.get(l.uid);if(v?.name!==l.name||v.quantity!=='1'||!money(v.base_price_money,l.base_price_money.amount)||!money(v.total_money,l.base_price_money.amount))return error();}
  return order;
 }
-function verifyInvoice(invoice,order,plan,dueDate,{draftOnly=true}={}){
+async function verifyInvoice(invoice,order,plan,dueDate,{draftOnly=true,deliveryMethod='SHARE_MANUALLY',recipientEmailHash}={}){
  const pr=invoice?.payment_requests;
- if(!valid(invoice?.id)||!whole(invoice.version)||invoice.location_id!==order.location_id||invoice.order_id!==order.id||invoice.title!=='Transportation Services | '+plan.periodStart+'–'+plan.periodEnd||invoice.primary_recipient?.customer_id!==order.customer_id||!Array.isArray(pr)||pr.length!==1||pr[0].request_type!=='BALANCE'||pr[0].due_date!==dueDate||pr[0].automatic_payment_source!=='NONE'||pr[0].tipping_enabled!==false||pr[0].reminders?.length||pr[0].card_id||invoice.scheduled_at||invoice.delivery_method!=='SHARE_MANUALLY'||invoice.store_payment_method_enabled!==false||!approvedMethods(invoice.accepted_payment_methods)||!money(pr[0].computed_amount_money,plan.totalCents)||!whole(pr[0].total_completed_amount_money?.amount)||pr[0].total_completed_amount_money.currency!=='USD'||pr[0].total_completed_amount_money.amount>plan.totalCents||(draftOnly&&(invoice.status!=='DRAFT'||pr[0].total_completed_amount_money.amount!==0)))return error();
+ if(!valid(invoice?.id)||!whole(invoice.version)||invoice.location_id!==order.location_id||invoice.order_id!==order.id||invoice.title!=='Transportation Services | '+plan.periodStart+'–'+plan.periodEnd||invoice.primary_recipient?.customer_id!==order.customer_id||!Array.isArray(pr)||pr.length!==1||pr[0].request_type!=='BALANCE'||pr[0].due_date!==dueDate||pr[0].automatic_payment_source!=='NONE'||pr[0].tipping_enabled!==false||pr[0].reminders?.length||pr[0].card_id||invoice.scheduled_at||invoice.delivery_method!==deliveryMethod||!['SHARE_MANUALLY','EMAIL'].includes(deliveryMethod)||(deliveryMethod==='EMAIL'&&(!validVenueEmailHash(recipientEmailHash)||await venueEmailHash(invoice.primary_recipient?.email_address)!==recipientEmailHash))||invoice.store_payment_method_enabled!==false||!approvedMethods(invoice.accepted_payment_methods)||!money(pr[0].computed_amount_money,plan.totalCents)||!whole(pr[0].total_completed_amount_money?.amount)||pr[0].total_completed_amount_money.currency!=='USD'||pr[0].total_completed_amount_money.amount>plan.totalCents||(draftOnly&&(invoice.status!=='DRAFT'||pr[0].total_completed_amount_money.amount!==0)))return error();
  return invoice;
 }
-export function createSquareVenueInvoices({environment='sandbox',accessToken,locationId,apiVersion,liveEnabled=false,fetcher=fetch}={}){
+export function createSquareVenueInvoices({environment='sandbox',accessToken,locationId,apiVersion,liveEnabled=false,autoEmailAccount,fetcher=fetch}={}){
  if(!Object.hasOwn(bases,environment)||!valid(accessToken,500)||!valid(locationId)||!/^\d{4}-\d{2}-\d{2}$/.test(apiVersion||'')||typeof fetcher!=='function')return error();
  const write=()=>{if(environment==='production'&&liveEnabled!==true)return error();};
  async function call(path,method='GET',body){
@@ -52,11 +53,11 @@ export function createSquareVenueInvoices({environment='sandbox',accessToken,loc
  }
  const getOrder=async id=>(await call('/orders/'+segment(id))).order;
  const getInvoice=async id=>(await call('/invoices/'+segment(id))).invoice;
- async function verifyAccount(customerId,{reconciliation=false}={}){
+ async function verifyAccount(customerId,{reconciliation=false,recipientEmailHash}={}){
   const loc=(await call('/locations/'+segment(locationId))).location;
   if(loc?.id!==locationId||loc.currency!=='USD'||loc.status!=='ACTIVE'||!valid(loc.merchant_id))return error();
   const customer=(await call('/customers/'+segment(customerId))).customer;
-  if(customer?.id!==customerId)return error();
+  if(customer?.id!==customerId||(recipientEmailHash!==undefined&&(!validVenueEmailHash(recipientEmailHash)||await venueEmailHash(customer.email_address)!==recipientEmailHash)))return error();
   // SearchOrders is read-only, despite the POST method. No item/order is created.
   await call('/orders/search','POST',{location_ids:[locationId],limit:1});
   await call('/invoices?'+new URLSearchParams({location_id:locationId,limit:'1'}));
@@ -65,9 +66,9 @@ export function createSquareVenueInvoices({environment='sandbox',accessToken,loc
  }
  // Token introspection is read-only even though Square uses POST. Verify the
  // actual configured access token, not merely the application's dashboard.
- async function verifyPermissions(customerId){
+ async function verifyPermissions(customerId,options={}){
   if(environment!=='production')return error();
-  const account=await verifyAccount(customerId,{reconciliation:true});
+  const account=await verifyAccount(customerId,{reconciliation:true,recipientEmailHash:options.recipientEmailHash});
   try{
    const r=await fetcher('https://connect.squareup.com/oauth2/token/status',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(12000),headers:{Authorization:'Bearer '+accessToken,'Square-Version':apiVersion,'Content-Type':'application/json'}});
    if(!r.ok)throw Error();const status=await r.json();
@@ -107,45 +108,48 @@ export function createSquareVenueInvoices({environment='sandbox',accessToken,loc
  async function createDraft({plan,customerId,orderId,dueDate,authorization}={}){
   write();
   const p=checked(plan);
-  if(authorization?.verified!==true||authorization.accountId!==p.accountId||authorization.customerId!==customerId||authorization.frozen!==true||authorization.termsConfirmed!==true||authorization.deliveryMethod!=='SHARE_MANUALLY'||authorization.dueDate!==dueDate||!approvedMethods(authorization.acceptedPaymentMethods)||dueDate<venueWeek(p.periodStart).close||venueWeek(dueDate).start<venueWeek(p.periodStart).close)return error();
+  if(authorization?.verified!==true||authorization.accountId!==p.accountId||authorization.customerId!==customerId||authorization.frozen!==true||authorization.termsConfirmed!==true||!['SHARE_MANUALLY','EMAIL'].includes(authorization.deliveryMethod)||(authorization.deliveryMethod==='EMAIL'&&(autoEmailAccount!==p.accountId||!validVenueEmailHash(authorization.recipientEmailHash)))||authorization.dueDate!==dueDate||!approvedMethods(authorization.acceptedPaymentMethods)||dueDate<venueWeek(p.periodStart).close||venueWeek(dueDate).start<venueWeek(p.periodStart).close)return error();
   const expected=await expectedOrder(p,locationId,customerId),order=verifyOrder(await getOrder(orderId),expected,p);
+  if(authorization.deliveryMethod==='EMAIL')await verifyAccount(customerId,{recipientEmailHash:authorization.recipientEmailHash});
   const request={idempotency_key:await venueIdempotencyKey('invoice',p.accountId,p.periodStart),invoice:{
    location_id:locationId,order_id:order.id,primary_recipient:{customer_id:customerId},title:'Transportation Services | '+p.periodStart+'–'+p.periodEnd,
-   delivery_method:'SHARE_MANUALLY',accepted_payment_methods:paymentMethods,store_payment_method_enabled:false,
+   delivery_method:authorization.deliveryMethod,accepted_payment_methods:paymentMethods,store_payment_method_enabled:false,
    payment_requests:[{request_type:'BALANCE',due_date:dueDate,automatic_payment_source:'NONE',tipping_enabled:false}]
   }};
   const result=(await call('/invoices','POST',request)).invoice;
   if(!valid(result?.id))return error();
-  return verifyInvoice(await getInvoice(result.id),order,p,dueDate);
+  return verifyInvoice(await getInvoice(result.id),order,p,dueDate,{deliveryMethod:authorization.deliveryMethod,recipientEmailHash:authorization.recipientEmailHash});
  }
  async function publishReviewed({plan,customerId,orderId,invoiceId,dueDate,expectedVersion,approval}={}){
   write();
   const p=checked(plan);
-  if(!actor(approval?.actor)||approval.explicitPublish!==true||approval.termsConfirmed!==true||approval.deliveryMethod!=='SHARE_MANUALLY'||approval.invoiceId!==invoiceId||approval.invoiceVersion!==expectedVersion||approval.totalCents!==p.totalCents||approval.accountId!==p.accountId||approval.customerId!==customerId||approval.periodStart!==p.periodStart||approval.dueDate!==dueDate||!approvedMethods(approval.acceptedPaymentMethods)||!whole(expectedVersion))return error();
+  if(!actor(approval?.actor)||!(approval.explicitPublish===true||approval.automaticWeeklyEmail===true&&approval.deliveryMethod==='EMAIL'&&autoEmailAccount===p.accountId)||approval.termsConfirmed!==true||!['SHARE_MANUALLY','EMAIL'].includes(approval.deliveryMethod)||(approval.deliveryMethod==='EMAIL'&&!validVenueEmailHash(approval.recipientEmailHash))||approval.invoiceId!==invoiceId||approval.invoiceVersion!==expectedVersion||approval.totalCents!==p.totalCents||approval.accountId!==p.accountId||approval.customerId!==customerId||approval.periodStart!==p.periodStart||approval.dueDate!==dueDate||!approvedMethods(approval.acceptedPaymentMethods)||!whole(expectedVersion))return error();
   const order=verifyOrder(await getOrder(orderId),await expectedOrder(p,locationId,customerId),p,{draftOnly:false});
-  const current=verifyInvoice(await getInvoice(invoiceId),order,p,dueDate,{draftOnly:false});
+  const delivery={deliveryMethod:approval.deliveryMethod,recipientEmailHash:approval.recipientEmailHash};
+  const current=await verifyInvoice(await getInvoice(invoiceId),order,p,dueDate,{draftOnly:false,...delivery});
   // A lost publish response must never cause a second publish attempt.
   if(current.status!=='DRAFT'){
    if(current.version>expectedVersion&&['UNPAID','PARTIALLY_PAID','PAID','PAYMENT_PENDING'].includes(current.status))return {status:'already_published',invoiceId,version:current.version};
    return error();
   }
   if(order.state!=='OPEN'||current.version!==expectedVersion)return error();
-  verifyInvoice(current,order,p,dueDate);
+  await verifyInvoice(current,order,p,dueDate,delivery);
+  if(approval.deliveryMethod==='EMAIL')await verifyAccount(customerId,{recipientEmailHash:approval.recipientEmailHash});
   await call('/invoices/'+segment(invoiceId)+'/publish','POST',{version:expectedVersion,idempotency_key:await venueIdempotencyKey('publish',invoiceId,expectedVersion)});
-  const after=verifyInvoice(await getInvoice(invoiceId),order,p,dueDate,{draftOnly:false});
+  const after=await verifyInvoice(await getInvoice(invoiceId),order,p,dueDate,{draftOnly:false,...delivery});
   if(after.version<=expectedVersion||!['UNPAID','PARTIALLY_PAID','PAID','PAYMENT_PENDING'].includes(after.status))return error();
   return {status:'published',invoiceId,version:after.version};
  }
  // Independently read the invoice, order, and every provider payment supplied
  // by a trusted event/reconciliation layer. Partial/credit/dispute discrepancies
  // never become a paid booking merely because an event claims success.
- async function reconcile({plan,customerId,orderId,invoiceId,dueDate,paymentIds,merchantId,eventMerchantId,verifyDisputes=false}={}){
+ async function reconcile({plan,customerId,orderId,invoiceId,dueDate,paymentIds,merchantId,eventMerchantId,verifyDisputes=false,deliveryMethod='SHARE_MANUALLY',recipientEmailHash}={}){
   const p=checked(plan);
   if(!valid(merchantId)||merchantId!==eventMerchantId)return error();
   const check=await verifyAccount(customerId,{reconciliation:verifyDisputes});
   if(check.merchantId!==merchantId)return error();
   const order=verifyOrder(await getOrder(orderId),await expectedOrder(p,locationId,customerId),p,{draftOnly:false});
-  const invoice=verifyInvoice(await getInvoice(invoiceId),order,p,dueDate,{draftOnly:false});
+  const invoice=await verifyInvoice(await getInvoice(invoiceId),order,p,dueDate,{draftOnly:false,deliveryMethod,recipientEmailHash});
   if(paymentIds===undefined)paymentIds=(order.tenders??[]).map(t=>t.payment_id??t.id);
   if(!Array.isArray(paymentIds)||paymentIds.length>500||new Set(paymentIds).size!==paymentIds.length)return error();
   let disputed=false;
@@ -172,5 +176,5 @@ export function createSquareVenueInvoices({environment='sandbox',accessToken,loc
  return Object.freeze({verifyAccount,verifyPermissions,createOrder,appendOrder,createDraft,publishReviewed,reconcile});
 }
 export function createProductionVenueInvoiceTransport(env,fetcher){
- return createSquareVenueInvoices({environment:'production',accessToken:env.SQUARE_LIVE_ACCESS_TOKEN,locationId:env.SQUARE_LIVE_LOCATION_ID,apiVersion:env.SQUARE_LIVE_API_VERSION,liveEnabled:env.EXCURSION_VENUE_BILLING_LIVE_ENABLED==='true',fetcher});
+ return createSquareVenueInvoices({environment:'production',accessToken:env.SQUARE_LIVE_ACCESS_TOKEN,locationId:env.SQUARE_LIVE_LOCATION_ID,apiVersion:env.SQUARE_LIVE_API_VERSION,liveEnabled:env.EXCURSION_VENUE_BILLING_LIVE_ENABLED==='true',autoEmailAccount:env.EXCURSION_VENUE_AUTO_EMAIL_ACCOUNT,fetcher});
 }

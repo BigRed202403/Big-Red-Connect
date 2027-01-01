@@ -1,6 +1,7 @@
 import {createVenueAccountManager,venueManagerPath,venueManagerEnabled} from './venue-account-manager.mjs';
 import {createVenueAccountManagerHost} from './venue-account-manager-host.mjs';
 import {createVenueSquareWebhook,venueSquareWebhookPath} from './venue-square-webhook.mjs';
+import {autoVenueSendWindow} from './venue-billing.mjs';
 import {createVenueOwnerHost,venueOwnerPath,venueOwnerEnabled,venueProviderEnabled,venuePreflightEnabled,privateVenueAccount,runVenueOwnerCommand} from './venue-owner-host.mjs';
 import {VenueInvoiceOutbox} from './venue-invoice-outbox.mjs';
 import {createProductionVenueInvoiceTransport} from './square-venue-invoices.mjs';
@@ -115,7 +116,7 @@ export class ProductionBookingCoordinator extends DurableObject{
  }
  #check(){if(!standardReady(this.bindings))throw Error('Standard bookings unavailable')}
  // The clock is read within the production object, not from HTTP bodies.
- editDriverStandard(actor,command){if(!manualReady(this.bindings)||this.bindings.EXCURSION_STANDARD_FALLBACK_READY!=='true'||!ownerMatches(actor,this.bindings))throw Error('Secure edit unavailable');return this.impl.editDriverStandard(actor,command)}
+ async editDriverStandard(actor,command){if(!manualReady(this.bindings)||this.bindings.EXCURSION_STANDARD_FALLBACK_READY!=='true'||!ownerMatches(actor,this.bindings))throw Error('Secure edit unavailable');await this.impl.scheduleProjection();const result=this.impl.editDriverStandard(actor,command);if(result.status==='updated'){try{await this.impl.flushProjection()}catch{}}return result}
  recoverManualExcursion(actor,bookingId){if(!ownerManualExcursionReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Manual excursion unavailable');return this.impl.recoverManualExcursion(actor,bookingId)}
  findManualExcursion(actor,bookingId,requestHash){if(!ownerManualExcursionReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Manual excursion unavailable');return this.impl.findManualExcursion(actor,bookingId,requestHash)}
  async createManualExcursion(actor,riderId,requestHash,command,consent){if(!ownerManualExcursionReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Manual excursion unavailable');await this.impl.scheduleProjection();const result=this.impl.createManualExcursion(actor,riderId,requestHash,this.withoutPickupEstimate(command),consent);if(result.status==='requested'){await this.savePickupEstimate(command);try{await this.impl.flushProjection()}catch{}}return result}
@@ -135,7 +136,7 @@ export class ProductionBookingCoordinator extends DurableObject{
  // dispatch never waits for venue administration or provider verification.
  #withVenueLock(fn){const prior=this.venueLock??Promise.resolve();const next=prior.catch(()=>{}).then(fn);this.venueLock=next.catch(()=>{});return next}
  #manager(){
-  if(!this.venueManager)this.venueManager=createVenueAccountManager({storage:this.impl.storage,keySecret:parseSecret(this.bindings.EXCURSION_PHONE_KEY_HEX),env:this.bindings,verifyPermissions:customerId=>createProductionVenueInvoiceTransport(this.bindings).verifyPermissions(customerId)});
+  if(!this.venueManager)this.venueManager=createVenueAccountManager({storage:this.impl.storage,keySecret:parseSecret(this.bindings.EXCURSION_PHONE_KEY_HEX),env:this.bindings,verifyPermissions:(customerId,options)=>createProductionVenueInvoiceTransport(this.bindings).verifyPermissions(customerId,options)});
   return this.venueManager;
  }
  async venueAccountManager(actor,cmd){
@@ -170,7 +171,20 @@ export class ProductionBookingCoordinator extends DurableObject{
   this.#check();if(!ownerMatches(actor,this.bindings))return {status:'conflict'};
   if(command?.sponsor)return this.#withVenueLock(async()=>{
    const e=this.bindings,s=command.sponsor;
-   if(!venueProviderEnabled(e)||!/^AC[A-Za-z0-9_-]{1,126}$/.test(s.inquiryId??''))return {status:'conflict'};
+   if(!venueProviderEnabled(e))return {status:'conflict'};
+   if(Object.hasOwn(s,'manualRequesterPhone')){
+    if(Object.hasOwn(s,'inquiryId'))return {status:'conflict'};
+    const manager=await this.#manager();
+    const requester=await manager.manualRequester(actor,s.accountId,s.manualRequesterPhone);
+    const managed=await manager.sponsorship(s.accountId,s.reviewedFareCents,s.aboveThresholdApproved===true);
+    if(!requester||!managed||requester.activatedAt!==managed.activatedAt)return {status:'conflict'};
+    const {manualRequesterPhone,...approval}=s;
+    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([command.id,s.accountId,requester.revision,manualRequesterPhone])));
+    const inquiryId='MANUAL-'+Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
+    await this.impl.scheduleNotices();
+    return this.impl.transitionDriverStandard(actor,{...command,sponsor:{...approval,inquiryId}},Date.now(),managed);
+   }
+   if(!/^AC[A-Za-z0-9_-]{1,126}$/.test(s.inquiryId??''))return {status:'conflict'};
    const managed=await (await this.#manager()).sponsorship(s.accountId,s.reviewedFareCents,s.aboveThresholdApproved===true);
    if(managed===null||managed===undefined&&!privateVenueAccount(e,s.accountId)?.terms)return {status:'conflict'};
    const inquiry=await e.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).readVenueInquiry(actor,s.inquiryId);
@@ -225,11 +239,13 @@ export class ProductionBookingCoordinator extends DurableObject{
   await storage.put('venue-billing-last-tick',now);
   try{
    const billingEnv=await this.#venueBillingEnv();
-   const rows=this.#venueOutbox().list(actor).filter(x=>x&&['unbilled','sync_pending','order_open','draft_pending','outstanding','partial','paid','review'].includes(x.state)&&privateVenueAccount(billingEnv,x.accountId)?.terms);
+   const rows=this.#venueOutbox().list(actor).filter(x=>x&&(['unbilled','sync_pending','order_open','draft_pending','outstanding','partial','paid','review'].includes(x.state)||['draft','publish_pending'].includes(x.state)&&privateVenueAccount(billingEnv,x.accountId)?.autoEmailRecipientHash&&autoVenueSendWindow(x.periodStart,now))&&privateVenueAccount(billingEnv,x.accountId)?.terms);
    if(!rows.length)return;
    const index=(await storage.get('venue-billing-tick-index')??0)%rows.length,row=rows[index];
    await storage.put('venue-billing-tick-index',(index+1)%rows.length);
-   await this.runVenueCommand(actor,{accountId:row.accountId,periodStart:row.periodStart,action:row.invoiceId?'reconcile':'sync'});
+   const auto=privateVenueAccount(billingEnv,row.accountId)?.autoEmailRecipientHash&&autoVenueSendWindow(row.periodStart,now)&&['unbilled','sync_pending','order_open','draft_pending','draft','publish_pending'].includes(row.state);
+   const command={accountId:row.accountId,periodStart:row.periodStart,action:auto?'auto':row.invoiceId?'reconcile':'sync'};
+   if(auto)await this.#withVenueLock(()=>this.runVenueCommand(actor,command));else await this.runVenueCommand(actor,command);
   }catch{/* Remains journaled for owner review, never publishes or charges. */}
  }
 }

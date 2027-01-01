@@ -1,4 +1,4 @@
-import {VenueReceivableStore,configuredVenueAccount} from './venue-billing.mjs';
+import {VenueReceivableStore,configuredVenueAccount,centralServiceDate,noVenueTenderEvidence} from './venue-billing.mjs';
 import {createLiveRefundAdapter} from './production-refunds.mjs';
 import {sharedPaymentView,readAlternatePaymentApproval,alternatePaymentProjection} from './shared-payment-view.mjs';
 import {SharedSquareCheckout} from './shared-square-checkout.mjs';
@@ -1015,7 +1015,7 @@ export class BookingCoordinator extends ReservationLock {
   return this.storage.transactionSync(()=>this.commit({id:c.id,action:'operational_'+c.action,commandId:c.commandId,expectedRevision:c.expectedRevision,input:{operatorId:actor.id}},now));
  }
  execute(c,now){
-  if(!c||c.action==='renew'||String(c.action).startsWith('operational_')||!nonempty(c.id)||!nonempty(c.commandId)||!Number.isSafeInteger(c.expectedRevision)||c.expectedRevision<0)return {ok:false,error:'invalid command'};
+  if(!c||['renew','standard_reopen','standard_extend_active','standard_correct_confirmed','standard_correct_terms'].includes(c.action)||String(c.action).startsWith('operational_')||!nonempty(c.id)||!nonempty(c.commandId)||!Number.isSafeInteger(c.expectedRevision)||c.expectedRevision<0)return {ok:false,error:'invalid command'};
   return this.storage.transactionSync(()=>{
    if(this.standardRiders.isManaged(c.id))return {ok:false,error:'dedicated standard booking transition required'};
    if(c.action==='confirm'&&(c.input?.payment?.hostedCheckoutVerified===true||this.hostedCheckout.get(c.id)||this.paymentAttempts.get(c.id)||this.paymentIntents.get(c.id,'reservation')))return {ok:false,error:'dedicated financial operation required'};
@@ -1035,7 +1035,10 @@ export class BookingCoordinator extends ReservationLock {
   let next,lock;
   const input=c.input||{};
   try{
-   if(c.action==='standard_reserve'){
+   if(c.action==='standard_reconcile_venue'){
+    if(old||c.expectedRevision!==0||options.ownerVenueReconciliation!==true||!this.standardRiders.isManaged(c.id)||!whole(input.fareCents)||input.fareCents===0||input.serviceDate!==centralServiceDate(now)||!nonempty(input.verifiedBy)||Object.keys(input).sort().join(',')!=='fareCents,serviceDate,verifiedBy'||sql.exec('SELECT id FROM reservations WHERE id=?',c.id).toArray().length)return fail('invalid historical venue completion');
+    next={id:c.id,kind:'standard',status:'completed',payerKind:'venue',fareCents:input.fareCents,paidCents:0,paymentStatus:'venue_balance_due',finalFare:paymentQuote({rideKind:'standard',fareCents:input.fareCents}),historicalCompletion:{serviceDate:input.serviceDate,reconciledAt:now,verifiedBy:input.verifiedBy}};
+   }else if(c.action==='standard_reserve'){
     if(old)return fail('booking exists');
     const {startMs,endMs,bufferMs}=input;
     if(![startMs,endMs,bufferMs].every(whole))return fail('invalid standard window');
@@ -1050,31 +1053,39 @@ export class BookingCoordinator extends ReservationLock {
     }
     lock={action:'reserve',id:c.id,startMs,endMs,bufferMs};
    }else if(old?.kind==='standard'){
-    if(c.action==='standard_reopen'){
+    if(c.action==='standard_correct_terms'){
+     const fareCents=input.fareCents??old.fareCents,paymentMethod=input.paymentMethod??old.paymentMethod;
+     if(options.ownerCorrection!==true||!this.standardRiders.isManaged(c.id)||old.payerKind==='venue'||old.sharedPaymentVersion||(old.paidCents??0)>0||(old.reservationRequiredCents??0)>0||old.refundStatus||!noVenueTenderEvidence(sql,c.id)||this.paymentAttempts.get(c.id)||!whole(fareCents)||!['square','cash','cash_app','venmo'].includes(paymentMethod))return fail('financial reconciliation required');
+     next={...old,fareCents,paymentMethod};
+     if(old.status==='completed'){next.finalFare=paymentQuote({rideKind:'standard',fareCents});next.paymentStatus=fareCents===0?'paid':'awaiting_payment';}
+    }else if(c.action==='standard_reopen'){
      const {startMs,endMs,bufferMs}=input;
-     if(options.ownerCorrection!==true||!['completed','cancelled'].includes(old.status)||old.payerKind==='venue'||old.sharedPaymentVersion||(old.paidCents??0)>0||(old.reservationRequiredCents??0)>0||old.refundStatus||this.paymentIntents.get(c.id,'balance')||this.paymentIntents.get(c.id,'reservation')||this.hostedBalance.get(c.id)||this.hostedCheckout.get(c.id)||this.sql.exec('SELECT attempt_id FROM shared_square_checkouts WHERE booking_id=? LIMIT 1',c.id).toArray().length||![startMs,endMs,bufferMs].every(whole))return fail('reopening requires financial review');
+     if(options.ownerCorrection!==true||!this.standardRiders.isManaged(c.id)||!noVenueTenderEvidence(sql,c.id)||this.paymentAttempts.get(c.id)||!['completed','cancelled'].includes(old.status)||old.payerKind==='venue'||old.sharedPaymentVersion||(old.paidCents??0)>0||(old.reservationRequiredCents??0)>0||old.refundStatus||this.paymentIntents.get(c.id,'balance')||this.paymentIntents.get(c.id,'reservation')||this.hostedBalance.get(c.id)||this.hostedCheckout.get(c.id)||this.sql.exec('SELECT attempt_id FROM shared_square_checkouts WHERE booking_id=? LIMIT 1',c.id).toArray().length||![startMs,endMs,bufferMs].every(whole))return fail('reopening requires financial review');
      next={...old,status:'confirmed',window:{startMs,endMs},bufferMs,paymentStatus:'not_due'};
      delete next.finalFare;
      lock={action:'reserve',id:c.id,startMs,endMs,bufferMs,reopen:true};
     }else if(c.action==='standard_extend_active'){
      const {endMs}=input;
-     if(old.status!=='active'||old.payerKind==='venue'||!whole(endMs)||endMs<=now)return fail('invalid active standard amendment');
+     if(options.ownerCorrection!==true||!this.standardRiders.isManaged(c.id)||old.status!=='active'||old.payerKind==='venue'||!whole(endMs)||endMs<=now)return fail('invalid active standard amendment');
      // Retain the existing protected window when the revised itinerary fits.
      const protectedEndMs=Math.max(old.window.endMs,endMs);
      if(input.fareCents!==undefined&&input.fareCents!==old.fareCents){
-      if(!whole(input.fareCents)||!whole(old.fareCents)||old.reservationRequiredCents>0||old.sharedPaymentVersion||(old.paidCents??0)>0||this.paymentIntents.get(c.id,'balance')||this.paymentIntents.get(c.id,'reservation')||this.hostedBalance.get(c.id)||this.hostedCheckout.get(c.id)||this.sql.exec('SELECT attempt_id FROM shared_square_checkouts WHERE booking_id=? LIMIT 1',c.id).toArray().length)return fail('active fare change requires reconciliation');
+      if(!noVenueTenderEvidence(sql,c.id)||this.paymentAttempts.get(c.id)||!whole(input.fareCents)||!whole(old.fareCents)||old.reservationRequiredCents>0||old.sharedPaymentVersion||(old.paidCents??0)>0||this.paymentIntents.get(c.id,'balance')||this.paymentIntents.get(c.id,'reservation')||this.hostedBalance.get(c.id)||this.hostedCheckout.get(c.id)||this.sql.exec('SELECT attempt_id FROM shared_square_checkouts WHERE booking_id=? LIMIT 1',c.id).toArray().length)return fail('active fare change requires reconciliation');
      }
      next={...old,window:{...old.window,endMs:protectedEndMs},...(input.fareCents!==undefined?{fareCents:input.fareCents}:{})};
+     const slot=sql.exec('SELECT * FROM reservations WHERE id=?',c.id).toArray()[0];
+     if(slot?.state!=='active'||slot.end_ms!==old.window.endMs||slot.start_ms!==old.window.startMs)return fail('active reservation requires review');
      if(protectedEndMs>old.window.endMs)lock={action:'extend',id:c.id,endMs:protectedEndMs};
     }else if(c.action==='standard_reschedule'){
      const {startMs,endMs,bufferMs}=input;
      if(old.payerKind==='venue'||old.status!=='confirmed'||![startMs,endMs,bufferMs].every(whole))return fail('invalid standard reschedule');
      if(old.reservationRequiredCents>0||old.sharedPaymentVersion||this.sql.exec('SELECT attempt_id FROM shared_square_checkouts WHERE booking_id=? LIMIT 1',c.id).toArray().length)return fail('reservation change requires review');
-     if(input.fareCents!==undefined&&(!whole(input.fareCents)||!whole(old.fareCents)||this.paymentIntents.get(c.id,'balance')||this.paymentIntents.get(c.id,'reservation')||this.hostedBalance.get(c.id)||this.hostedCheckout.get(c.id)))return fail('fare change requires review');
+     if(input.fareCents!==undefined&&input.fareCents!==old.fareCents&&(!noVenueTenderEvidence(sql,c.id)||this.paymentAttempts.get(c.id)||(old.paidCents??0)>0||!whole(input.fareCents)||!whole(old.fareCents)||this.paymentIntents.get(c.id,'balance')||this.paymentIntents.get(c.id,'reservation')||this.hostedBalance.get(c.id)||this.hostedCheckout.get(c.id)))return fail('fare change requires review');
      next={...old,window:{startMs,endMs},bufferMs,...(input.fareCents!==undefined?{fareCents:input.fareCents}:{})};
      lock={action:'reschedule',id:c.id,startMs,endMs,bufferMs};
     }else{
     const allowed={standard_correct_confirmed:['active','confirmed','correct_active_to_confirmed'],standard_start:['confirmed','active','start'],standard_finish:['active','completed','finish'],standard_cancel:['confirmed','cancelled','cancel'],standard_abort:['active','cancelled','finish'],standard_close:['confirmed','completed','cancel']};
+    if(c.action==='standard_correct_confirmed'&&(options.ownerCorrection!==true||!this.standardRiders.isManaged(c.id)||old.payerKind==='venue'))return fail('owner correction required');
     const rule=allowed[c.action];
     if(!rule||old.status!==rule[0])return fail('invalid standard transition');
     if(['standard_start','standard_close'].includes(c.action)&&(old.reservationRequiredCents??0)>(old.reservationPaidCents??0))return fail('required reservation not paid');
@@ -1157,7 +1168,7 @@ export class BookingCoordinator extends ReservationLock {
    // post-trip buffer. Other reservations, active rides and excursions stay protected.
    const ownerApprovalAvailable=c.action==='standard_reserve'&&options.ownerCanOverrideCompletedStandardBuffer===true;
    const completedStandardBuffers=ownerApprovalAvailable?sql.exec("SELECT r.id FROM reservations r JOIN booking_state b ON b.id=r.id WHERE r.state='buffer' AND r.end_ms>? AND r.start_ms<? AND r.end_ms>? AND json_extract(b.record,'$.kind')='standard' AND json_extract(b.record,'$.status')='completed'",now,lock.endMs,lock.startMs).toArray().map(r=>r.id):[];
-   const outcome=super.apply(lock,now,{completedStandardBuffers,bufferOverride:ownerApprovalAvailable&&input.bufferOverride===true});if(!outcome.ok)return outcome;
+   const outcome=super.apply(lock,now,{completedStandardBuffers,bufferOverride:ownerApprovalAvailable&&input.bufferOverride===true,ownerCorrection:options.ownerCorrection===true});if(!outcome.ok)return outcome;
   }
   if(reference)sql.exec('INSERT INTO payment_references VALUES (?,?)',reference,c.id);
   const revision=c.expectedRevision+1, record=JSON.stringify(next);

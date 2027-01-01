@@ -12,18 +12,27 @@ const phone=v=>String(v??'').replace(/\D/g,'').replace(/^1(?=\d{10}$)/,'');
 function validate(d){
  return exact(d,['name','phone','pickup','dropoff','stops','scheduledFor','passengers','luggageCount','notes','manualTimeText','tracking'])&&str(d.name,120)&&str(d.phone,25)&&(!d.phone||/^\d{10}$/.test(phone(d.phone)))&&str(d.pickup,400,1)&&str(d.dropoff,400,1)&&Array.isArray(d.stops)&&d.stops.length<=3&&d.stops.every(s=>str(s,400,1))&&(d.scheduledFor===null||(str(d.scheduledFor,40,1)&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(d.scheduledFor)&&Number.isFinite(Date.parse(d.scheduledFor))))&&whole(d.passengers)&&d.passengers>=1&&d.passengers<=6&&whole(d.luggageCount)&&d.luggageCount<=6&&str(d.notes,500)&&str(d.manualTimeText,120)&&typeof d.tracking==='boolean';
 }
+const patchKeys=['name','phone','pickup','dropoff','stops','scheduledFor','passengers','luggageCount','notes','manualTimeText','tracking','fareCents','paymentMethod'];
+const validPatch=p=>p&&typeof p==='object'&&!Array.isArray(p)&&Object.keys(p).length>0&&Object.keys(p).every(k=>patchKeys.includes(k));
+const draftFor=b=>({name:b.rider?.name??'',phone:b.rider?.phone??'',pickup:b.pickup?.address,dropoff:b.dropoff?.address,stops:(b.stops??[]).map(s=>s.address),scheduledFor:b.scheduledFor??null,passengers:b.rider?.partySize??1,luggageCount:b.metadata?.luggageCount??0,notes:b.metadata?.notes??'',manualTimeText:b.metadata?.manualTimeText??'',tracking:b.metadata?.pricingOrigin==='MANUAL_LIVE'});
 export function createSecureStandardEditService({coordinator,resolveRoute,resolveWindow,clock=Date.now}={}){
  if(!coordinator||[resolveRoute,resolveWindow,clock].some(f=>typeof f!=='function'))throw Error('Trusted driver edit required');
  return async(actor,input)=>{
-  const d=input?.draft,now=clock();
-  if(actor?.role!=='owner'||!id(input?.id)||!id(input.commandId)||!whole(input.expectedRevision)||!validate(d))throw Error('Invalid edit');
+  const now=clock(),partial=Object.hasOwn(input??{},'patch');
+  if(actor?.role!=='owner'||!id(input?.id)||!id(input.commandId)||!whole(input.expectedRevision)||!(partial?validPatch(input.patch):validate(input?.draft)))throw Error('Invalid edit');
   const row=await coordinator.readDriverStandard(actor,input.id),before=row?.booking;
   if(!before||row.revision!==input.expectedRevision)return {status:'conflict'};
+  const terms=partial?Object.fromEntries(Object.entries(input.patch).filter(([k])=>['fareCents','paymentMethod'].includes(k))):{};
+  if(Object.keys(terms).length&&((Object.hasOwn(terms,'fareCents')&&!whole(terms.fareCents))||(Object.hasOwn(terms,'paymentMethod')&&!['square','cash','cash_app','venmo'].includes(terms.paymentMethod))||Object.keys(input.patch).some(k=>!['fareCents','paymentMethod'].includes(k))))throw Error('Invalid financial correction');
+  const d=partial?{...draftFor(before),...Object.fromEntries(Object.entries(input.patch).filter(([k])=>!['fareCents','paymentMethod'].includes(k)))}:input.draft;if(!validate(d))throw Error('Invalid edit');
   // A contact change must be handled by reviewed identity, never an edit of a booking.
-  if(phone(d.phone)!==phone(before.rider?.phone))return {status:'identity_review_required'};
+  const contactChanged=phone(d.phone)!==phone(before.rider?.phone);
+  if(contactChanged&&(before.source!=='MANUAL'||before.rider?.riderId!=null||before.metadata?.venueSponsorshipRequired===true||before.venueBilling||!/^\d{10}$/.test(phone(d.phone))))return {status:'identity_review_required'};
   const type=d.scheduledFor===null?'ASAP':'RESERVATION',previousStops=(before.stops||[]).map(s=>s.address);
   const routeChanged=JSON.stringify([before.pickup?.address,before.dropoff?.address,previousStops,before.scheduledFor??null,before.type])!==JSON.stringify([d.pickup,d.dropoff,d.stops,d.scheduledFor,type]);
-  const changes={rider:{...before.rider,name:d.name,partySize:d.passengers},metadata:{...before.metadata,notes:d.notes,luggageCount:d.luggageCount,manualTimeText:d.manualTimeText}};
+  const supplied=k=>!partial||Object.hasOwn(input.patch,k);
+  const changes={rider:{...before.rider,...(contactChanged?{phone:phone(d.phone)}:{}),...(supplied('name')?{name:d.name}:{}),...(supplied('passengers')?{partySize:d.passengers}:{})},metadata:{...before.metadata,...(supplied('notes')?{notes:d.notes}:{}),...(supplied('luggageCount')?{luggageCount:d.luggageCount}:{}),...(supplied('manualTimeText')?{manualTimeText:d.manualTimeText}:{})}};
+  if(Object.keys(terms).length)changes.terms=terms;
   let window;
   if(routeChanged){
    const pending=['REQUESTED','ACCEPTED'].includes(before.status);
@@ -66,7 +75,7 @@ export function createSecureStandardEditHost({origin,authenticate,service,isRead
    if(req.headers.get('Content-Type')?.split(';')[0].trim()!=='application/json'||!req.body)throw Error();
    const reader=req.body.getReader(),decoder=new TextDecoder('utf-8',{fatal:true});let n=0,s='';
    try{while(true){const {done,value}=await reader.read();if(done)break;n+=value.byteLength;if(n>4096){await reader.cancel();throw Error()}s+=decoder.decode(value,{stream:true})}s+=decoder.decode()}finally{reader.releaseLock()}
-   b=JSON.parse(s);if(!exact(b,['id','expectedRevision','commandId','draft','estimateCents'])||!id(b.id)||!id(b.commandId)||!whole(b.expectedRevision)||!validate(b.draft)||!(b.estimateCents===null||whole(b.estimateCents)))throw Error();
+   b=JSON.parse(s);if(!(exact(b,['id','expectedRevision','commandId','draft','estimateCents'])&&validate(b.draft)||exact(b,['id','expectedRevision','commandId','patch','estimateCents'])&&validPatch(b.patch))||!id(b.id)||!id(b.commandId)||!whole(b.expectedRevision)||!(b.estimateCents===null||whole(b.estimateCents)))throw Error();
   }catch{return json({error:'invalid edit'},400)}
   try{
    const r=await service({role:'owner',id:actor.id},b);

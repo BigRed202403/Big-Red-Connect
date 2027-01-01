@@ -1,5 +1,5 @@
 // Authenticated owner only. No untrusted customer IDs, financial amounts or sender addresses.
-import {centralServiceDate,venueWeek} from './venue-billing.mjs';
+import {centralServiceDate,venueWeek,autoVenueSendWindow,validVenueEmailHash} from './venue-billing.mjs';
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(x);
 export const venueOwnerPath='/secure-admin/standard-bookings/venue-billing';
 const methods={card:true,square_gift_card:false,bank_account:false,buy_now_pay_later:false,cash_app_pay:true};
@@ -8,10 +8,10 @@ export function privateVenueAccount(env,accountId){
  try{
   const records=JSON.parse(env.EXCURSION_VENUE_ACCOUNTS??'null');const a=Object.hasOwn(records??{},accountId)?records[accountId]:null;
   if(!a||a.active!==true||typeof a.customerId!=='string'||!a.customerId||a.customerId.length>200||a.customerId.trim()!==a.customerId)return null;
-  return {customerId:a.customerId,terms:a.termsConfirmed===true&&a.dueUponReceipt===true&&a.deliveryMethod==='SHARE_MANUALLY'&&a.acceptedPaymentMethods&&Object.keys(a.acceptedPaymentMethods).length===Object.keys(methods).length&&Object.keys(methods).every(k=>a.acceptedPaymentMethods[k]===methods[k])?{termsConfirmed:true,deliveryMethod:'SHARE_MANUALLY',acceptedPaymentMethods:methods}:null};
+  return {customerId:a.customerId,...(env.EXCURSION_VENUE_AUTO_EMAIL_ACCOUNT===accountId&&validVenueEmailHash(a.autoEmailRecipientHash)?{autoEmailRecipientHash:a.autoEmailRecipientHash}:{}),terms:a.termsConfirmed===true&&a.dueUponReceipt===true&&a.deliveryMethod==='SHARE_MANUALLY'&&a.acceptedPaymentMethods&&Object.keys(a.acceptedPaymentMethods).length===Object.keys(methods).length&&Object.keys(methods).every(k=>a.acceptedPaymentMethods[k]===methods[k])?{termsConfirmed:true,deliveryMethod:'SHARE_MANUALLY',acceptedPaymentMethods:methods}:null};
  }catch{return null}
 }
-export const venueOwnerEnabled=e=>e?.EXCURSION_ENVIRONMENT==='production'&&e.EXCURSION_ADMIN_ENABLED==='true'&&e.EXCURSION_VENUE_BILLING_ENABLED==='true'&&e.BRC_VENUE_INTAKE_ENABLED==='true';
+export const venueOwnerEnabled=e=>e?.EXCURSION_ENVIRONMENT==='production'&&e.EXCURSION_ADMIN_ENABLED==='true'&&e.EXCURSION_VENUE_BILLING_ENABLED==='true';
 // A read-only acceptance mode, mutually exclusive with all activation flags.
 export const venuePreflightEnabled=e=>e?.EXCURSION_ENVIRONMENT==='production'&&e.EXCURSION_ADMIN_ENABLED==='true'&&e.EXCURSION_VENUE_PREFLIGHT_ENABLED==='true'&&[e.EXCURSION_VENUE_BILLING_ENABLED,e.BRC_VENUE_INTAKE_ENABLED,e.EXCURSION_VENUE_BILLING_LIVE_ENABLED].every(v=>v===undefined||v==='false');
 function inactiveVenueCustomer(env,accountId){
@@ -69,10 +69,22 @@ export async function runVenueOwnerCommand({env,actor,command,outbox,provider,no
  if(command.action==='probe')return {status:check.status,writeScopesVerified:false};
  if(!venueProviderEnabled(env)||!account.terms)return {status:'activation_pending'};
  const args={actor,accountId:command.accountId,periodStart:command.periodStart,customerId};
- if(command.action==='sync'){
-  const close=centralServiceDate(now)>=venueWeek(command.periodStart).close;
-  const dueDate=outbox.read(actor,args.accountId,args.periodStart)?.dueDate??centralServiceDate(now);
-  return outbox.sync({...args,close,terms:{...account.terms,dueDate}});
+ if(command.action==='sync'||command.action==='auto'){
+  const today=centralServiceDate(now),week=venueWeek(command.periodStart),auto=account.autoEmailRecipientHash&&autoVenueSendWindow(command.periodStart,now);
+  const close=today>=week.close&&(!account.autoEmailRecipientHash||today!==week.close||auto);
+  const existing=outbox.read(actor,args.accountId,args.periodStart);
+  const dueDate=existing?.dueDate??today;
+  if(command.action==='auto'&&!auto)return {status:'activation_pending'};
+  const terms={...account.terms,dueDate,...(auto?{deliveryMethod:'EMAIL',recipientEmailHash:account.autoEmailRecipientHash}:{})};
+  if(command.action==='sync')return outbox.sync({...args,close,terms});
+  if(!existing||existing.state==='review'||existing.deliveryMethod==='SHARE_MANUALLY')return {status:'review_pending'};
+  if(!existing.invoiceId){
+   const result=await outbox.sync({...args,close:true,terms});
+   if(result.status!=='draft')return result;
+  }
+  const ready=outbox.read(actor,args.accountId,args.periodStart);
+  if(!ready||!['draft','publish_pending'].includes(ready.state)||ready.deliveryMethod!=='EMAIL'||ready.dueDate!==today||ready.totalCents<=0)return {status:'review_pending'};
+  return outbox.publish({...args,invoiceId:ready.invoiceId,expectedVersion:ready.invoiceVersion,totalCents:ready.totalCents,automaticWeeklyEmail:true,autoEmailRecipientHash:account.autoEmailRecipientHash});
  }
  if(command.action==='publish')return outbox.publish({...args,invoiceId:command.invoiceId,expectedVersion:command.expectedVersion,totalCents:command.totalCents,explicitPublish:command.explicitPublish});
  if(command.action==='reconcile')return outbox.reconcile({...args,merchantId:check.merchantId});

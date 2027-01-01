@@ -3,7 +3,7 @@
 // This module is intentionally not mounted until production routes/permissions,
 // scheduler, event verification and authorized operator UI are accepted.
 import {assertCollectiblePaymentReference} from './legacy-payment-reference-guard.mjs';
-import {venueBatch,venueWeek,centralServiceDate} from './venue-billing.mjs';
+import {venueBatch,venueWeek,centralServiceDate,autoVenueSendWindow,validVenueEmailHash} from './venue-billing.mjs';
 const rows=(sql,q,...a)=>sql.exec(q,...a).toArray();
 const allowedActor=a=>a?.role==='owner'&&typeof a.id==='string'&&a.id.trim().length>0;
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(v);
@@ -32,7 +32,7 @@ export class VenueInvoiceOutbox{
   if(!allowedActor(actor)||!id(a)||venueWeek(p).start!==p)return null;
   const r=this.#get(a,p),plan=this.#plan(a,p);
   if(!r&&!plan)return null;
-  return {accountId:a,periodStart:p,totalCents:plan?.totalCents??0,count:plan?.lines.length??0,state:r?.state??'unbilled',orderId:r?.orderId??null,invoiceId:r?.invoiceId??null,invoiceVersion:r?.invoiceVersion??null,dueDate:r?.terms?.dueDate??r?.pending?.terms?.dueDate??null,pendingSync:!!r?.pending,reviewRequired:r?.state==='review',paidCents:r?.paidCents??0,refundedCents:r?.refundedCents??0};
+  return {accountId:a,periodStart:p,totalCents:plan?.totalCents??0,count:plan?.lines.length??0,state:r?.state??'unbilled',orderId:r?.orderId??null,invoiceId:r?.invoiceId??null,invoiceVersion:r?.invoiceVersion??null,dueDate:r?.terms?.dueDate??r?.pending?.terms?.dueDate??null,deliveryMethod:r?.terms?.deliveryMethod??r?.pending?.terms?.deliveryMethod??null,pendingSync:!!r?.pending,reviewRequired:r?.state==='review',paidCents:r?.paidCents??0,refundedCents:r?.refundedCents??0};
  }
  async handleEvent({actor,event,accountFor,merchantFor}){
   if(!allowedActor(actor)||!event?.id||!event.invoiceId||!event.merchantId)return fail();
@@ -50,15 +50,22 @@ export class VenueInvoiceOutbox{
   if(!allowedActor(actor))return fail();
   return rows(this.sql,'SELECT DISTINCT account_id,period_start FROM venue_receivables ORDER BY period_start DESC LIMIT 200').map(x=>this.read(actor,x.account_id,x.period_start));
  }
- async publish({actor,accountId,periodStart,customerId,invoiceId,expectedVersion,totalCents,explicitPublish}={}){
-  if(!allowedActor(actor)||explicitPublish!==true)return fail();
+ // Do not automatically close a week with an unjournaled pickup or late/review line.
+ autoReady(accountId,periodStart){
+  if(rows(this.sql,"SELECT booking_id FROM venue_receivables WHERE account_id=? AND period_start=? AND state='review' LIMIT 1",accountId,periodStart).length)return false;
+  const pending=rows(this.sql,"SELECT a.service_start_ms FROM venue_payer_approvals a LEFT JOIN venue_receivables r ON r.booking_id=a.booking_id WHERE r.booking_id IS NULL AND a.service_start_ms IS NOT NULL AND json_extract(a.approval,'$.accountId')=? LIMIT 501",accountId);
+  return pending.length<501&&!pending.some(r=>venueWeek(centralServiceDate(r.service_start_ms)).start===periodStart);
+ }
+ async publish({actor,accountId,periodStart,customerId,invoiceId,expectedVersion,totalCents,explicitPublish,automaticWeeklyEmail=false,autoEmailRecipientHash}={}){
+  if(!allowedActor(actor)||(!automaticWeeklyEmail&&explicitPublish!==true)||(automaticWeeklyEmail&&(!validVenueEmailHash(autoEmailRecipientHash)||explicitPublish===true)))return fail();
   const key=accountId+'|'+periodStart;if(this.running.has(key))return {status:'busy'};this.running.add(key);
   try{
    const now=this.clock();
    const r=this.storage.transactionSync(()=>{
     const v=this.#get(accountId,periodStart);
     if(!v||v.customerId!==customerId||v.invoiceId!==invoiceId||v.invoiceVersion!==expectedVersion||v.syncedPlan.totalCents!==totalCents||!['draft','publish_pending'].includes(v.state)||v.terms?.termsConfirmed!==true)return fail();
-    const approval={actor,explicitPublish:true,...v.terms,invoiceId,invoiceVersion:expectedVersion,totalCents,accountId,customerId,periodStart};
+    if(automaticWeeklyEmail&&(!autoVenueSendWindow(periodStart,now)||v.terms.deliveryMethod!=='EMAIL'||v.terms.recipientEmailHash!==autoEmailRecipientHash||!this.autoReady(accountId,periodStart)||!same(this.#plan(accountId,periodStart),v.syncedPlan)))return fail();
+    const approval={actor,...(automaticWeeklyEmail?{automaticWeeklyEmail:true}:{explicitPublish:true}),...v.terms,invoiceId,invoiceVersion:expectedVersion,totalCents,accountId,customerId,periodStart};
     if(v.pending){if(v.pending.kind!=='publish'||!same(v.pending.approval,approval)||now-v.pending.preparedAt>retryMs)return fail();}
     else{if(v.terms.dueDate!==centralServiceDate(now))return fail();v.pending={kind:'publish',approval,preparedAt:now};v.state='publish_pending';this.#put(v);}
     return v;
@@ -77,7 +84,7 @@ export class VenueInvoiceOutbox{
   try{
    const r=this.#get(accountId,periodStart);
    if(!r||r.customerId!==customerId||!r.invoiceId||!r.terms||!['outstanding','partial','paid','review'].includes(r.state)||r.pending)return fail();
-   const result=await this.provider.reconcile({plan:r.syncedPlan,customerId,orderId:r.orderId,invoiceId:r.invoiceId,dueDate:r.terms.dueDate,merchantId,eventMerchantId:merchantId,verifyDisputes:true});
+   const result=await this.provider.reconcile({plan:r.syncedPlan,customerId,orderId:r.orderId,invoiceId:r.invoiceId,dueDate:r.terms.dueDate,merchantId,eventMerchantId:merchantId,verifyDisputes:true,deliveryMethod:r.terms.deliveryMethod,recipientEmailHash:r.terms.recipientEmailHash});
    return this.storage.transactionSync(()=>{
     const v=this.#get(accountId,periodStart);
     if(!same(v,r)||!['paid','partial','outstanding','review'].includes(result.status)||result.totalCents!==r.syncedPlan.totalCents||!Array.isArray(result.references))return fail();
@@ -115,9 +122,9 @@ export class VenueInvoiceOutbox{
  async sync({actor,accountId,customerId,periodStart,close=false,terms}={}){
   if(!allowedActor(actor)||!id(accountId)||typeof customerId!=='string'||!customerId.trim()||venueWeek(periodStart).start!==periodStart)return fail();
   if(terms!==undefined){
-   if(!terms||typeof terms!=='object'||Object.keys(terms).sort().join(',')!=='acceptedPaymentMethods,deliveryMethod,dueDate,termsConfirmed')return fail();
-   const {termsConfirmed,deliveryMethod,dueDate,acceptedPaymentMethods}=terms;
-   terms={termsConfirmed,deliveryMethod,dueDate,acceptedPaymentMethods};
+   if(!terms||typeof terms!=='object'||Object.keys(terms).sort().join(',')!==(terms.deliveryMethod==='EMAIL'?'acceptedPaymentMethods,deliveryMethod,dueDate,recipientEmailHash,termsConfirmed':'acceptedPaymentMethods,deliveryMethod,dueDate,termsConfirmed')||(terms.deliveryMethod==='EMAIL'&&!validVenueEmailHash(terms.recipientEmailHash)))return fail();
+   const {termsConfirmed,deliveryMethod,dueDate,acceptedPaymentMethods,recipientEmailHash}=terms;
+   terms={termsConfirmed,deliveryMethod,dueDate,acceptedPaymentMethods,...(deliveryMethod==='EMAIL'?{recipientEmailHash}:{})};
   }
   const key=accountId+'|'+periodStart,now=this.clock();
   if(!validTime(now)||close&&centralServiceDate(now)<venueWeek(periodStart).close)return fail();
@@ -150,7 +157,8 @@ export class VenueInvoiceOutbox{
     });
    }
    if(!close)return {status:r.state};
-   if(terms?.termsConfirmed!==true||terms.deliveryMethod!=='SHARE_MANUALLY'||typeof terms.dueDate!=='string'||!terms.acceptedPaymentMethods)return {status:'terms_pending'};
+   if(terms?.termsConfirmed!==true||!['SHARE_MANUALLY','EMAIL'].includes(terms.deliveryMethod)||typeof terms.dueDate!=='string'||!terms.acceptedPaymentMethods)return {status:'terms_pending'};
+   if(terms.deliveryMethod==='EMAIL'&&(!autoVenueSendWindow(periodStart,now)||!this.autoReady(accountId,periodStart)))return {status:'review_pending'};
    // If local lines arrived while the provider call was in flight, sync them
    // before freezing. Never mutate the linked order or create another invoice.
    if(!r.pending&&!same(r.syncedPlan,this.#plan(accountId,periodStart)))return {status:'sync_pending'};

@@ -23,6 +23,18 @@ export function venueWeek(date){
  const ms=dateMs(date),start=ms-((new Date(ms).getUTCDay()+6)%7)*day;
  return Object.freeze({start:dateAt(start),end:dateAt(start+6*day),close:dateAt(start+7*day)});
 }
+// The authorized recipient address remains in the encrypted registry. Persist only
+// its normalized digest in weekly invoice terms and compare provider snapshots.
+export async function venueEmailHash(value){
+ if(typeof value!=='string'||value.length>254||value.trim()!==value||!/^\S+@[^\s@]+\.[^\s@]+$/.test(value))return null;
+ const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value.toLowerCase()));
+ return Array.from(new Uint8Array(bytes),v=>v.toString(16).padStart(2,'0')).join('');
+}
+export const validVenueEmailHash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+export function autoVenueSendWindow(periodStart,now){
+ const week=venueWeek(periodStart);
+ return week.start===periodStart&&centralServiceDate(now)===week.close&&Number(new Intl.DateTimeFormat('en-US',{timeZone:'America/Chicago',hour:'numeric',hourCycle:'h23'}).format(new Date(now)))>=9;
+}
 // The caller supplies only private account configuration after owner-authorized
 // requester review, rather than sourcing payer identity from phone or text.
 export function approveVenuePayer({actor,booking,revision,account,requesterVerified,sponsorshipConfirmed,reviewedFareCents,now}={}){
@@ -61,7 +73,7 @@ export class VenueReceivableStore{
   return row?{approval:JSON.parse(row.approval),serviceStartMs:row.service_start_ms}:null;
  }
  recordApproval(approval,inquiryId){
-  if(inquiryId!==undefined){if(!/^AC[A-Za-z0-9_-]{1,126}$/.test(inquiryId))return fail();
+  if(inquiryId!==undefined){if(!/^(?:AC[A-Za-z0-9_-]{1,126}|MANUAL-[a-f0-9]{64})$/.test(inquiryId))return fail();
    this.sql.exec('INSERT INTO venue_inquiry_links VALUES (?,?)',inquiryId,approval.bookingId);
   }
   if(!id(approval?.bookingId)||this.approval(approval.bookingId))return fail();
@@ -73,7 +85,15 @@ export class VenueReceivableStore{
   this.sql.exec('UPDATE venue_payer_approvals SET service_start_ms=? WHERE booking_id=?',ms,bookingId);
  }
  journal(input){
-  const r=venueReceivable(input),record=JSON.stringify(r);
+  return this.#insertReceivable(venueReceivable(input));
+ }
+ journalReconciled({actor,approval,before,after,completionRevision,serviceDate,reconciledAt,financialEvidenceClear}){
+  const b=after?.canonical;
+  if(!owner(actor)||!approval||!id(approval.accountId)||approval.bookingId!==before?.id||before.id!==after?.id||before.status!=='REQUESTED'||before.source!=='MANUAL'||before.type!=='ASAP'||before.metadata?.venueSponsorshipRequired!==true||after.status!=='COMPLETED'||!positive(approval.fareCents)||!positive(approval.approvedRevision)||!positive(completionRevision)||completionRevision<=approval.approvedRevision||!timestamp(reconciledAt)||serviceDate!==centralServiceDate(reconciledAt)||serviceDate!==centralServiceDate(Date.parse(before.createdAt))||financialEvidenceClear!==true||b?.kind!=='standard'||b.id!==after.id||b.status!=='completed'||b.payerKind!=='venue'||b.paymentMethod!==undefined||b.paymentStatus!=='venue_balance_due'||b.paidCents!==0||b.finalFare?.totalCents!==approval.fareCents||b.fareCents!==approval.fareCents||b.finalFare?.surchargeCents!==0||b.historicalCompletion?.serviceDate!==serviceDate||b.historicalCompletion?.reconciledAt!==reconciledAt||b.historicalCompletion?.verifiedBy!==actor.id)return fail();
+  return this.#insertReceivable({bookingId:after.id,accountId:approval.accountId,serviceDate,periodStart:venueWeek(serviceDate).start,fareCents:approval.fareCents,completionRevision,reconciledAt,verifiedBy:actor.id,historicalCompletion:true});
+ }
+ #insertReceivable(r){
+  const record=JSON.stringify(r);
   const existing=rows(this.sql,'SELECT record,state FROM venue_receivables WHERE booking_id=?',r.bookingId)[0];
   if(existing){if(existing.record!==record)return fail();return {status:existing.state,replayed:true};}
   const frozen=rows(this.sql,'SELECT account_id FROM venue_billing_batches WHERE account_id=? AND period_start=?',r.accountId,r.periodStart)[0];

@@ -68,8 +68,10 @@ test('driver status progression and pickup cancellation protection',async t=>{
  assert.equal((await change('ARRIVED',3,pickup)).status,'updated');
  assert.equal((await change('PICKED_UP',4,pickup)).status,'updated');
  assert.equal((await lock.cancelOwnedStandard(owner,id,pickup)).status,'conflict');
- assert.equal((await change('ARRIVED',5,pickup)).status,'conflict');
- assert.equal((await change('COMPLETED',5,pickup+20*min)).status,'updated');
+ assert.equal((await lock.transitionDriverStandard({...driver,role:'driver'},{id,status:'ARRIVED',expectedRevision:5,commandId:'untrusted-reversal'},pickup)).status,'conflict');
+ assert.equal((await change('ARRIVED',5,pickup)).status,'updated');
+ assert.equal((await change('PICKED_UP',6,pickup)).status,'updated');
+ assert.equal((await change('COMPLETED',7,pickup+20*min)).status,'updated');
  assert.equal(lock.readDriverStandard(driver,id).booking.status,'COMPLETED');
 });
 test('owner manual booking is durable and private until verified canonical ownership',async t=>{
@@ -94,4 +96,43 @@ test('owner edit preserves verified identity and atomically reschedules only wit
  assert.deepEqual(lock.editDriverStandard(driver,edit,now+1),{status:'updated',revision:3});
  assert.equal(db.prepare('SELECT start_ms FROM reservations WHERE id=?').get(id).start_ms,nextWindow.startMs);
  assert.equal(lock.readOwnedStandard(owner,id).scheduledFor,changed.scheduledFor);
+});
+
+test('owner active route amendments retain lock and historical edits do not rewrite fare',async t=>{
+ const {request,lock,db}=fixture(t);const {id}=await request();
+ const transition=(status,expectedRevision,at,extra={})=>lock.transitionDriverStandard(driver,{id,status,expectedRevision,commandId:'status-'+expectedRevision,...extra},at);
+ assert.equal((await transition('ACCEPTED',1,now,{window})).status,'updated');
+ assert.equal((await transition('ENROUTE',2,pickup)).status,'updated');
+ const changes={dropoff:{...point,address:'Corrected destination'},metrics:{minutes:25,miles:6}};
+ const edit={id,expectedRevision:3,commandId:'route-change',changes,window:{...window,endMs:window.endMs+min}};
+ assert.equal(lock.editDriverStandard({...driver,role:'driver'},edit,pickup).status,'conflict');
+ assert.equal(lock.editDriverStandard(driver,edit,pickup).status,'updated');
+ assert.equal(db.prepare('SELECT end_ms FROM reservations WHERE id=?').get(id).end_ms,window.endMs+min);
+ assert.equal((await transition('ACCEPTED',4,pickup)).status,'updated');
+ assert.equal(db.prepare('SELECT state FROM reservations WHERE id=?').get(id).state,'confirmed');
+ assert.equal((await transition('COMPLETED',5,pickup)).status,'updated');
+ const prior=lock.readDriverStandard(driver,id).booking;
+ assert.equal(lock.editDriverStandard(driver,{id,expectedRevision:6,commandId:'history',changes:{dropoff:{...point,address:'Historical correction'},pricing:{estimate:999}}},pickup).status,'updated');
+ assert.deepEqual(lock.readDriverStandard(driver,id).booking.pricing,prior.pricing);
+ assert.equal(db.prepare('SELECT state FROM reservations WHERE id=?').get(id),undefined);
+});
+test('unaccepted cancelled ordinary request can be reopened only by owner with verified conflict-free window',async t=>{
+ const {request,lock,db}=fixture(t);const {id}=await request();
+ assert.equal((await lock.transitionDriverStandard(driver,{id,status:'CANCELLED',expectedRevision:1,commandId:'cancel'},now)).status,'updated');
+ const reopen={id,status:'ACCEPTED',expectedRevision:2,commandId:'reopen',window};
+ assert.equal((await lock.transitionDriverStandard({...driver,role:'driver'},reopen,now)).status,'conflict');
+ assert.equal((await lock.transitionDriverStandard(driver,reopen,now)).status,'updated');
+ assert.equal(db.prepare('SELECT state FROM reservations WHERE id=?').get(id).state,'confirmed');
+ assert.deepEqual(await lock.transitionDriverStandard(driver,reopen,now),{status:'updated',revision:3});
+});
+test('owner can correct unpaid fare and expected tender; existing payment evidence blocks changes',async t=>{
+ const {request,lock,db}=fixture(t);const {id}=await request();
+ assert.equal((await lock.transitionDriverStandard(driver,{id,status:'ACCEPTED',expectedRevision:1,commandId:'accept-terms',window,fareCents:2000,paymentMethod:'cash'},now)).status,'updated');
+ const edit={id,expectedRevision:2,commandId:'terms',changes:{terms:{fareCents:2500,paymentMethod:'venmo'}}};
+ assert.equal(lock.editDriverStandard(driver,edit,now).status,'updated');
+ const canonical=()=>JSON.parse(db.prepare('SELECT record FROM booking_state WHERE id=?').get(id).record);
+ assert.equal(canonical().fareCents,2500);assert.equal(canonical().paymentMethod,'venmo');assert.equal(lock.readDriverStandard(driver,id).booking.pricing.estimate,25);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM standard_owner_amendments').get().n,1);
+ db.prepare('INSERT INTO payment_references VALUES (?,?)').run('mock-existing-receipt',id);
+ assert.equal(lock.editDriverStandard(driver,{...edit,expectedRevision:3,commandId:'blocked',changes:{terms:{fareCents:1}}},now).status,'conflict');assert.equal(canonical().fareCents,2500);
 });

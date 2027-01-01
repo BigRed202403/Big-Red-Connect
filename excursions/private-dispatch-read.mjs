@@ -7,9 +7,9 @@ const id=v=>typeof v==='string'&&/^[A-Za-z0-9-]{1,100}$/.test(v);
 const str=(v,max=400)=>typeof v==='string'&&v.trim().length>0&&v.length<=max;
 const json=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff'}});
 const point=p=>str(p?.address)?{address:p.address}:null;
-function project(row,{forConflict=false}={}){
+function project(row,{forConflict=false,allowHistorical=false}={}){
  const b=row?.booking;
- if(!id(b?.id)||!active.has(b.status)||!Number.isSafeInteger(row.revision)||row.revision<1)throw Error('Invalid active record');
+ if(!id(b?.id)||!(active.has(b.status)||allowHistorical&&terminal.has(b.status))||!Number.isSafeInteger(row.revision)||row.revision<1)throw Error('Invalid active record');
  const pickup=point(b.pickup),dropoff=point(b.dropoff),stops=Array.isArray(b.stops)?b.stops.map(point):[];
  if(!pickup||!dropoff||stops.some(s=>!s))throw Error('Unverified itinerary');
  let scheduledFor=b.scheduledFor??null;
@@ -22,6 +22,7 @@ function project(row,{forConflict=false}={}){
   rider:{name:typeof b.rider?.name==='string'?b.rider.name:'',phone:typeof b.rider?.phone==='string'?b.rider.phone:'',partySize:b.rider?.partySize??null},
   metrics:{miles:b.metrics?.miles??null,minutes:minutes??null},pricing:{estimate:b.pricing?.estimate??null},
   ...(!forConflict&&b.venueBilling?{venueBilling:b.venueBilling}:{}),
+  ...(!forConflict&&b.venuePending?{venuePending:b.venuePending}:{}),
   metadata:{estimateMinutes:minutes??null,planBy:forConflict?'pickup':b.metadata?.planBy??null,notes:typeof b.metadata?.notes==='string'?b.metadata.notes:'',luggageCount:b.metadata?.luggageCount??null}};
 }
 export function createPrivateDispatchReadHost({list,read,excursions,isReady}={}){
@@ -62,8 +63,8 @@ export function createPrivateDispatchReadHost({list,read,excursions,isReady}={})
    const prefix='/api/bookings/',bookingId=u.pathname.startsWith(prefix)?u.pathname.slice(prefix.length):'';
    if(!id(bookingId)||u.search)return json({error:'not found'},404);
    const row=await read(bookingId);
-   if(!row||row.booking?.id!==bookingId||terminal.has(row.booking.status))return json({error:'not found'},404);
-   return json({booking:project(row),revision:row.revision});
+   if(!row||row.booking?.id!==bookingId)return json({error:'not found'},404);
+   return json({booking:project(row,{allowHistorical:true}),revision:row.revision});
   }catch{return json({error:'Dispatch review required; use secure Command Center'},503)}
  };
 }

@@ -1,6 +1,7 @@
 // Private, revisioned venue registry. Reuses coordinator storage and a domain-separated
 // encryption key. No recipient contact, provider identifier or keyword in public output.
 import {normalizeRiderPhone} from './verified-phone-login.mjs';
+import {venueEmailHash} from './venue-billing.mjs';
 import {venueProviderEnabled,venueOwnerEnabled,venuePreflightEnabled} from './venue-owner-host.mjs';
 const keyName='venue-manager:v1:state',auditPrefix='venue-manager:v1:audit:';
 const enc=new TextEncoder(),dec=new TextDecoder('utf-8',{fatal:true});
@@ -114,7 +115,7 @@ export async function createVenueAccountManager({storage,keySecret,env,verifyPer
     const s=await read(),a=Object.hasOwn(s.accounts,cmd.accountId)?s.accounts[cmd.accountId]:null;
     if(!a||a.revision!==cmd.expectedRevision||!customer(a.customerId))return {status:'conflict'};
     if(cmd.action==='activate'&&(!venueProviderEnabled(env)||!env.EXCURSION_VENUE_WEBHOOK_SIGNATURE_KEY||!approved(a)||cmd.explicitActivation!==true))return {status:'activation_pending'};
-    let check;try{check={...await verifyPermissions(a.customerId),customerId:a.customerId}}catch{return {status:'verification_failed'}}
+    let check;try{const recipientEmailHash=env.EXCURSION_VENUE_AUTO_EMAIL_ACCOUNT===a.id?await venueEmailHash(a.billingEmail):undefined;if(recipientEmailHash===null)return {status:'verification_failed'};check={...await verifyPermissions(a.customerId,{recipientEmailHash}),customerId:a.customerId}}catch{return {status:'verification_failed'}}
     return await change(actor,cmd,check);
    }catch{return {status:'review_required'}}
   },
@@ -126,7 +127,14 @@ export async function createVenueAccountManager({storage,keySecret,env,verifyPer
    if(!matches(a.keyword)||!venueProviderEnabled(env)||a.status!=='active'||!a.representatives.some(r=>r.phone===event.phone)||event.text.length>4096||!/^AC[A-Za-z0-9_-]{1,126}$/.test(event.id??'')||!Number.isSafeInteger(event.eventAt)||event.eventAt<=0)return {kind:'blocked'};
    return {kind:'inquiry',venueId:a.id,providerMessageId:event.id,eventAt:event.eventAt};
   },
-  async billingEnv(){const s=await read(),l=legacy(env),a={...l.accounts};for(const v of Object.values(s.accounts))if(v.everActive)a[v.id]={active:true,customerId:v.customerId,termsConfirmed:true,dueUponReceipt:true,deliveryMethod:'SHARE_MANUALLY',acceptedPaymentMethods:methods};return Object.assign(Object.create(env),{EXCURSION_VENUE_ACCOUNTS:JSON.stringify(a)})},
+  async billingEnv(){const s=await read(),l=legacy(env),a={...l.accounts};for(const v of Object.values(s.accounts))if(v.everActive){const autoEmailRecipientHash=v.status==='active'&&v.termsConfirmed&&env.EXCURSION_VENUE_AUTO_EMAIL_ACCOUNT===v.id?await venueEmailHash(v.billingEmail):null;a[v.id]={active:true,customerId:v.customerId,termsConfirmed:true,dueUponReceipt:true,deliveryMethod:'SHARE_MANUALLY',acceptedPaymentMethods:methods,...(autoEmailRecipientHash?{autoEmailRecipientHash}:{})};}return Object.assign(Object.create(env),{EXCURSION_VENUE_ACCOUNTS:JSON.stringify(a)})},
+  // Owner-reviewed manual Quo request: validate against the current encrypted registry.
+  async manualRequester(actor,accountId,phone){
+   if(!owner(actor)||!venueProviderEnabled(env)||!id(accountId)||typeof phone!=='string'||normalizeRiderPhone(phone)!==phone)return null;
+   const s=await read(),a=Object.hasOwn(s.accounts,accountId)?s.accounts[accountId]:null;
+   if(!a||a.status!=='active'||a.requestersConfirmed!==true||a.termsConfirmed!==true||!a.representatives.some(r=>r.phone===phone))return null;
+   return {id:a.id,active:true,activatedAt:a.activatedAt,revision:a.revision};
+  },
   async sponsorship(accountId,fareCents,aboveThresholdApproved=false){const s=await read();if(!Object.hasOwn(s.accounts,accountId))return undefined;const a=s.accounts[accountId];return venueProviderEnabled(env)&&a.status==='active'&&(a.fareApprovalThresholdCents===null||fareCents<=a.fareApprovalThresholdCents||aboveThresholdApproved===true)?{id:a.id,active:true,activatedAt:a.activatedAt}:null}
  });
 }

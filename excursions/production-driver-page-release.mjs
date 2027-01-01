@@ -1,10 +1,28 @@
 import {venueManagerEnabled,venueManagerPath} from './venue-account-manager.mjs';
+import {enhanceOwnerLed} from './owner-led-release.mjs';
 import {venueOwnerEnabled} from './venue-owner-host.mjs';
 import {venueOwnerPanelScript} from './venue-owner-ui.mjs';
 import {enhanceSonaCommandCenter} from './command-center-availability.mjs';
 import {sharedLedgerOwnerAuthorized} from './shared-payment-production-gate.mjs';
 import {manualExcursionActorAuthorized} from './manual-excursion-gate.mjs';
 import {reviewedExcursionVenues} from './production-excursion-pricing.mjs';
+// Inject into the existing protected Command Center script, not a public write page.
+const ownerEditScript=`async function ownerPatchRide(button){
+ const id=button.dataset.rideEdit,booking=state.bookings.find(b=>b.id===id);if(!booking||button.disabled)return;
+ const field=prompt('Field to correct: pickup, dropoff, stops, name, phone, passengers, luggageCount, notes, scheduledFor, fareCents, paymentMethod');
+ if(!['pickup','dropoff','stops','name','phone','passengers','luggageCount','notes','scheduledFor','fareCents','paymentMethod'].includes(field))return;
+ const current=field==='pickup'||field==='dropoff'?booking[field]?.address:field==='name'||field==='phone'?booking.rider?.[field]:field==='passengers'?booking.rider?.partySize:field==='stops'?(booking.stops||[]).map(s=>s.address).join('; '):field==='luggageCount'||field==='notes'?booking.metadata?.[field]:booking[field];
+ const value=prompt(field==='scheduledFor'?'Scheduled time (ISO with timezone, or blank for ASAP):':field==='stops'?'Stops separated by semicolons:':'Correct '+field+':',String(current??''));if(value===null)return;
+ let changed=value.trim();if(field==='stops')changed=changed?changed.split(';').map(s=>s.trim()):[];if(['passengers','luggageCount','fareCents'].includes(field))changed=Number(changed);if(field==='fareCents'&&!confirm('Set corrected fare to '+changed+' cents? No payment will be recorded or charged.'))return;if(field==='paymentMethod'&&!confirm('Correct expected payment method to '+changed+'? No payment will be recorded or charged.'))return;if(field==='scheduledFor'){if(changed&&!Number.isFinite(Date.parse(changed))){toast('Invalid scheduled time');return}changed=changed?new Date(changed).toISOString():null}
+ button.disabled=true;try{
+ const p='/secure-admin/standard-bookings',opts={credentials:'same-origin',cache:'no-store',redirect:'error'};
+ const read=await fetch(p+'?id='+encodeURIComponent(id),opts);if(!read.ok)throw Error();const row=await read.json();if(row.booking?.id!==id||row.booking.updatedAt!==booking.updatedAt||!Number.isSafeInteger(row.revision)){toast('Ride changed. Refresh and try again.');return}
+ const body={id,expectedRevision:row.revision,commandId:crypto.randomUUID(),patch:{[field]:changed},estimateCents:null};
+ const send=()=>fetch(p+'/edit',{...opts,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+ let r=await send(),b=await r.json();if(r.status===409&&b.status==='quote_changed'&&Number.isSafeInteger(b.estimateCents)){if(!confirm('Revised estimate $'+(b.estimateCents/100).toFixed(2)+'. Confirm this correction?'))return;body.estimateCents=b.estimateCents;r=await send();b=await r.json()}
+ if(!r.ok||b.status!=='updated'){toast('Correction not applied; refresh or review dispatch safeguards.');return}toast('Ride correction saved');await loadBookings();
+ }catch{toast('Correction not verified. Refresh before retrying.')}finally{button.disabled=false}
+}`;
 // Protected Command Center release. Never attach this route until the manual
 // and fallback driver flows have passed their own production acceptance.
 export function productionDriverPageReady(e){
@@ -27,11 +45,15 @@ export function createDriverPageRelease({origin,loadPage,authenticate}={}){
    // Dispatch integration is presentation-only; standard and excursion commands remain isolated.
    if(u.pathname==='/secure-admin/command-center'){
     next=next.replace(marker,marker+'<script>window.__brcUnifiedDispatchRelease = true;</script>');
+    next=next.replace('<div class="dispatch-head">','<div class="dispatch-head"><button class="btn small" type="button" data-open="manual">➕ Manual Ride</button>');
     next=next.replace('<article class="ride-card ${b.status', '<article data-brc-start="${Date.parse(b.scheduledFor||b.createdAt)||0}" data-brc-standard-status="${esc(b.status)}" data-brc-payment-review="${b.historyPaymentReview===false?"false":"true"}" class="ride-card ${b.status');
     next=next.replace("let rides=state.scope==='all'?state.bookings:state.bookings.filter(b=>['REQUESTED','ACCEPTED','ENROUTE','ARRIVED','PICKED_UP'].includes(b.status));","let rides=state.bookings;");
     next=next.replace(".list(state.scope);if(data===null)",".list('all');if(data===null)");
-    next=next.replace('<div class="ride-top"><span class="ride-name">','<p class="brc-ride-kind">REGULAR RIDE</p><div class="ride-top"><span class="ride-name">');
+    next=next.replace('<div class="ride-top"><span class="ride-name">','<p class="brc-ride-kind">${b.metadata?.venueSponsorshipRequired===true?"VENUE-SPONSORED RIDE":"REGULAR RIDE"}</p><div class="ride-top"><span class="ride-name">');
     next=next.replace("$('dispatchRefreshBtn').onclick=loadBookings;", "$('dispatchRefreshBtn').onclick=async()=>{await loadBookings();await window.__brcRefreshExcursions?.()};");
+    next=next.replace('</select>${secureDriverRelease&&b.status', '</select>${secureDriverRelease?`<button type="button" class="btn small" data-ride-edit="${esc(b.id)}">Edit details</button>`:""}${secureDriverRelease&&b.status');
+    next=next.replace("$('dispatchList').onclick=async e=>{const b=e.target.closest('[data-ride-payment]');", "$('dispatchList').onclick=async e=>{const edit=e.target.closest('[data-ride-edit]');if(edit&&secureDriverRelease){await ownerPatchRide(edit);return}const b=e.target.closest('[data-ride-payment]');");
+    next=next.replace('function renderDispatch(){',()=>ownerEditScript+'\nfunction renderDispatch(){');
     next=next.replace("<div class=\"ride-meta\">📍","<div class=\"ride-meta\">${b.pushStatus?`<span class=\"brc-push-status brc-push-${b.pushStatus==='available'?'available':b.pushStatus==='unavailable'?'unavailable':'unknown'}\">${b.pushStatus==='available'?'Push enabled':b.pushStatus==='unavailable'?'Text rider manually':'Push status unknown'}</span><br>`:\"\"}📍");
     next=next.replace("renderDispatch();renderRideGlance()", "renderDispatch();renderRideGlance();window.__brcPlaceExcursions?.()");
     next=next.replace("renderDispatch();\n", "renderDispatch();window.__brcPlaceExcursions?.();\n");
@@ -55,13 +77,21 @@ export function createDriverPageRelease({origin,loadPage,authenticate}={}){
     try{
      const venues=JSON.stringify(reviewedExcursionVenues(env.EXCURSION_REVIEWED_VENUES)).replace(/</g,'\\u003c');
      const refresh=u.pathname==='/secure-admin/driver'?'window.refreshDispatchNow?.({force:true})':'window.loadBookings?.()';
-     const feature='<script type="module">import {mountPermanentManualExcursion} from "/excursions/permanent-manual-excursion.mjs";mountPermanentManualExcursion({venues:'+venues+',onCreated:()=>{'+refresh+'}});</script>';
+     // Mark the secure draft, never the legacy write path. Only expose the option if the expected draft exists.
+     let sponsorship=false;
+     if(venueOwnerEnabled(env)){
+      const original=next;
+      next=next.replace(/(function secureManual(?:Fallback)?Draft\(\)\{[\s\S]*?return \{[^\n]+)(\};)/,(_m,draft,end)=>draft+',...(document.getElementById("brcManualRideType")?.value==="venue-sponsored"?{venueSponsorshipRequired:true}:{})'+end);
+      sponsorship=next!==original;
+     }
+     const feature='<script type="module">import {mountPermanentManualExcursion} from "/excursions/permanent-manual-excursion.mjs";const mounted=mountPermanentManualExcursion({venues:'+venues+',onCreated:()=>{'+refresh+'}});'+(sponsorship?"const selector=mounted?.selector;if(selector){selector.id=\"brcManualRideType\";for(const option of Array.from(selector.options))if(option.value===\"sponsored\")option.remove();const option=document.createElement(\"option\");option.value=\"venue-sponsored\";option.textContent=\"Venue-sponsored ride\";selector.append(option);const note=document.createElement(\"p\");note.className=\"span2\";note.textContent=\"Create a pending ride, then in Command Center → Venue billing choose the venue and authorized requester and confirm the fare. Do not accept as passenger-paid.\";note.hidden=true;selector.parentElement.after(note);selector.addEventListener(\"change\",()=>{const selected=selector.value===\"venue-sponsored\";note.hidden=!selected;if(selected){const create=document.getElementById(\"createRideBtn\")||document.getElementById(\"btnCreateManualRide\");if(create)create.textContent=\"Create pending sponsored ride\";}});}":'')+'</script>';
      next=next.replace(/<\/body>/i,feature+'</body>');
     }catch{/* Existing standard console remains available if the manual catalog is not ready. */}
    }
    if(u.pathname==='/secure-admin/command-center'){
     try{const flags=await env.PRIVATE_ROUTING.sonaUiFlags();if(flags?.enabled===true)next=enhanceSonaCommandCenter(next,{reservations:flags.reservations===true})}catch{/* Preserve existing owner page if optional Sona enhancement unavailable. */}
    }
+   if(u.pathname==='/secure-admin/command-center')next=enhanceOwnerLed(next);
    if(u.pathname==='/secure-admin/command-center'&&venueManagerEnabled(env))next=next.replace(/<\/body>/i,()=>'<section style="margin:12px;padding:12px;border:1px solid #555;border-radius:8px"><a href="'+venueManagerPath+'" style="color:inherit;font-weight:600">Venue accounts</a></section></body>');
    if(u.pathname==='/secure-admin/command-center'&&venueOwnerEnabled(env))next=next.replace(/<\/body>/i,()=>venueOwnerPanelScript()+'</body>');
    const h=new Headers(res.headers);for(const k of ['Content-Length','Content-Encoding','Age','ETag','Last-Modified'])h.delete(k);h.set('Cache-Control','no-store, private');h.set('X-Content-Type-Options','nosniff');
