@@ -105,12 +105,18 @@ export class StandardRiderBookingStore{
     if(after.type!==before.type||after.scheduledFor!==before.scheduledFor)return {status:'conflict'};
     after.pricing=before.pricing;
     after.metadata={...before.metadata,notes:after.metadata?.notes,luggageCount:after.metadata?.luggageCount,manualTimeText:after.metadata?.manualTimeText};
-   }else if(routeChanged&&!['REQUESTED','ACCEPTED'].includes(before.status))return {status:'conflict'};
-   if(routeChanged&&before.status==='ACCEPTED'){
+   }else if(routeChanged&&!['REQUESTED','ACCEPTED','ENROUTE','ARRIVED','PICKED_UP'].includes(before.status))return {status:'conflict'};
+   const activeAmendment=['ENROUTE','ARRIVED','PICKED_UP'].includes(before.status);
+   if(routeChanged&&activeAmendment){
+    if(!window||after.type!==before.type||after.scheduledFor!==before.scheduledFor)return {status:'conflict'};
+    // Until active fare reconciliation is implemented, preserve agreed financial terms.
+    if(JSON.stringify(after.pricing)!==JSON.stringify(before.pricing))return {status:'conflict'};
+   }
+   if(routeChanged&&(before.status==='ACCEPTED'||activeAmendment)){
     const revision=this.sql.exec('SELECT revision FROM booking_state WHERE id=?',bookingId).toArray()[0]?.revision||0;
     let command;try{command=standardDispatchTransition({before,after,window,revision,commandId:'standard-edit:'+commandId,now})}catch{return {status:'conflict'};}
-    if(command?.action!=='standard_reschedule')return {status:'conflict'};
-    if(this.requireFinancialTerms){const current=JSON.parse(this.sql.exec('SELECT record FROM booking_state WHERE id=?',bookingId).toArray()[0]?.record||'null');if(!current||!whole(current.fareCents))return {status:'conflict'};try{command.input.fareCents=standardFareTerms(after,current.paymentMethod).fareCents}catch{return {status:'conflict'}}}
+    if(command?.action!==(activeAmendment?'standard_extend_active':'standard_reschedule'))return {status:'conflict'};
+    if(this.requireFinancialTerms&&!activeAmendment){const current=JSON.parse(this.sql.exec('SELECT record FROM booking_state WHERE id=?',bookingId).toArray()[0]?.record||'null');if(!current||!whole(current.fareCents))return {status:'conflict'};try{command.input.fareCents=standardFareTerms(after,current.paymentMethod).fareCents}catch{return {status:'conflict'}}}
     if(this.commitDispatch(command,now)?.ok!==true)return {status:'conflict'};
    }
    const revision=row.revision+1,result={status:'updated',revision};
