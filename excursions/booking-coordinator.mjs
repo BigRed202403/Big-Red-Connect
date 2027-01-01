@@ -1,4 +1,4 @@
-import {VenueReceivableStore,configuredVenueAccount,centralServiceDate,noVenueTenderEvidence} from './venue-billing.mjs';
+import {VenueReceivableStore,configuredVenueAccount,centralServiceDate,noVenueTenderEvidence,venuePaymentReview} from './venue-billing.mjs';
 import {createLiveRefundAdapter} from './production-refunds.mjs';
 import {sharedPaymentView,readAlternatePaymentApproval,alternatePaymentProjection} from './shared-payment-view.mjs';
 import {SharedSquareCheckout} from './shared-square-checkout.mjs';
@@ -857,7 +857,7 @@ export class BookingCoordinator extends ReservationLock {
    const row=this.sql.exec('SELECT record FROM booking_state WHERE id=?',id).toArray()[0];
    if(!row)return false; // unaccepted or legacy history has no canonical collection obligation
    const b=JSON.parse(row.record);
-   if(b.payerKind==='venue')return b.status==='completed'&&this.sql.exec('SELECT state FROM venue_invoice_allocations WHERE booking_id=?',id).toArray()[0]?.state!=='paid';
+   if(b.payerKind==='venue')return venuePaymentReview(this.sql,id)?.reviewRequired!==false;
    const h=readCoordinatorPaymentHistory(this.sql,id,now);
    if(readAlternatePaymentApproval(this.sql,id)||this.sql.exec("SELECT refund_key FROM shared_refund_attempts WHERE booking_id=? AND state!='APPLIED'",id).toArray().length)return true;
    if(!h?.tracked)return !!(this.paymentAttempts.get(id)||this.paymentIntents.get(id,'reservation')||this.paymentIntents.get(id,'balance')||this.hostedCheckout.get(id)||this.hostedBalance.get(id)||this.sql.exec('SELECT attempt_id FROM shared_square_checkouts WHERE booking_id=? LIMIT 1',id).toArray().length); // legacy dispatch-only, no unresolved provider claim
