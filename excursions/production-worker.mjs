@@ -117,7 +117,9 @@ export class ProductionBookingCoordinator extends DurableObject{
  }
  #check(){if(!standardReady(this.bindings))throw Error('Standard bookings unavailable')}
  // The clock is read within the production object, not from HTTP bodies.
- async editDriverStandard(actor,command){if(!manualReady(this.bindings)||this.bindings.EXCURSION_STANDARD_FALLBACK_READY!=='true'||!ownerMatches(actor,this.bindings))throw Error('Secure edit unavailable');await this.impl.scheduleProjection();const result=this.impl.editDriverStandard(actor,command);if(result.status==='updated'){try{await this.impl.flushProjection()}catch{}}return result}
+ async editDriverStandard(actor,command){if(!manualReady(this.bindings)||this.bindings.EXCURSION_STANDARD_FALLBACK_READY!=='true'||!ownerMatches(actor,this.bindings))throw Error('Secure edit unavailable');let verifiedContactOwner=null;const before=this.impl.readDriverStandard(actor,command.id)?.booking,phone=command.changes?.rider?.phone;
+  if(before?.rider?.riderId&&phone!==undefined&&phone!==before.rider.phone){const verified=await this.bindings.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).resolveManualRider(actor,phone);if(verified?.riderId!==before.rider.riderId)return {status:'identity_review_required'};verifiedContactOwner=verified.riderId;}
+  await this.impl.scheduleProjection();const result=this.impl.editDriverStandard(actor,command,Date.now(),verifiedContactOwner);if(result.status==='updated'){try{await this.impl.flushProjection()}catch{}}return result}
  recoverManualExcursion(actor,bookingId){if(!ownerManualExcursionReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Manual excursion unavailable');return this.impl.recoverManualExcursion(actor,bookingId)}
  findManualExcursion(actor,bookingId,requestHash){if(!ownerManualExcursionReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Manual excursion unavailable');return this.impl.findManualExcursion(actor,bookingId,requestHash)}
  async createManualExcursion(actor,riderId,requestHash,command,consent){if(!ownerManualExcursionReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Manual excursion unavailable');await this.impl.scheduleProjection();const result=this.impl.createManualExcursion(actor,riderId,requestHash,this.withoutPickupEstimate(command),consent);if(result.status==='requested'){await this.savePickupEstimate(command);try{await this.impl.flushProjection()}catch{}}return result}
@@ -131,7 +133,8 @@ export class ProductionBookingCoordinator extends DurableObject{
  readOwnedStandard(...args){this.#check();return this.impl.readOwnedStandard(...args)}
  listOwnedStandard(...args){this.#check();return this.impl.listOwnedStandard(...args)}
  async cancelOwnedStandard(owner,id){this.#check();await this.impl.scheduleNotices();return this.impl.cancelOwnedStandard(owner,id)}
- readPrivateExcursion(actor,id){if(!ownerReviewReady(this.bindings)||!ownerMatches(actor,this.bindings))return null;const row=this.impl.readOwnerExcursionAmendment(actor,id);return row?excursionView(row.booking,row.revision,Date.now()):null}
+ readPrivateDispatchSlots(actor){this.#check();if(!ownerMatches(actor,this.bindings))return null;return this.impl.readPrivateDispatchSlots(actor)}
+ readPrivateExcursion(actor,id){if(!ownerReviewReady(this.bindings)||!ownerMatches(actor,this.bindings))return null;const row=this.impl.readOwnerExcursionAmendment(actor,id);return row?{...excursionView(row.booking,row.revision,Date.now()),...this.impl.readOwnerExcursionContact(actor,id)}:null}
  readDriverStandard(actor,id){this.#check();if(!ownerMatches(actor,this.bindings))return null;return this.impl.readDriverStandard(actor,id)}
  async listDriverStandard(actor,includePushStatus=false){this.#check();if(!ownerMatches(actor,this.bindings))return null;const rows=this.impl.listDriverStandard(actor);if(!includePushStatus)return rows;const active=rows.filter(r=>!['COMPLETED','CANCELLED','DECLINED'].includes(r.booking.status));const statuses=await this.pushStatus(active.map(r=>r.booking.rider?.riderId??null));return rows.map(r=>active.includes(r)?{...r,booking:{...r.booking,pushStatus:statuses.get(r.booking.rider?.riderId??null)??'unknown'}}:{...r,booking:{...r.booking,historyPaymentReview:this.impl.standardHistoryNeedsReview(r.booking.id)}})}
  // One coordinator owns registry mutations and sponsored acceptance. Ordinary
@@ -215,7 +218,8 @@ export class ProductionBookingCoordinator extends DurableObject{
     pricing={...result,minimumMinutes:result.highDemand?120:60};
    }
    await this.impl.scheduleNotices();await this.impl.scheduleProjection();
-   const result=this.impl.executeOwnerExcursionAmend(command,actor,pricing);
+   let verifiedContactOwner=null;if(patch?.contactPhone!==undefined){const v=await this.bindings.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).resolveManualRider(actor,patch.contactPhone);if(!v?.riderId)return {ok:false,error:'reviewed contact required'};verifiedContactOwner=v.riderId;}
+   const result=this.impl.executeOwnerExcursionAmend(command,actor,pricing,Date.now(),verifiedContactOwner);
    if(result.ok)await this.impl.flushProjection();
    return result;
   }
@@ -357,7 +361,7 @@ export class PrivateDispatchReads extends WorkerEntrypoint {
   const env=normalizeProductionEnv(this.env);
   if(!standardReady(env)||env.EXCURSION_PRIVATE_DISPATCH_READ_ENABLED!=='true'||!ownerEmail(env))return hidden();
   const coordinator=standardBookingCoordinatorBinding(env),actor={id:ownerEmail(env),role:'owner'};
-  return createPrivateDispatchReadHost({list:()=>coordinator.listDriverStandard(actor),read:id=>coordinator.readDriverStandard(actor,id),readExcursion:id=>coordinator.readPrivateExcursion(actor,id),excursions:()=>coordinator.readOperationalBoard(actor),isReady:()=>true})(req,env);
+  return createPrivateDispatchReadHost({list:()=>coordinator.listDriverStandard(actor),read:id=>coordinator.readDriverStandard(actor,id),readExcursion:id=>coordinator.readPrivateExcursion(actor,id),slots:()=>coordinator.readPrivateDispatchSlots(actor),excursions:()=>coordinator.readOperationalBoard(actor),isReady:()=>true})(req,env);
  }
 }
 
@@ -375,7 +379,8 @@ export class PrivateDispatchWrites extends WorkerEntrypoint {
    function routeResolver(){return createGoogleStandardRouteResolver({routeTransport:createPrivateRouteTransport(env.PRIVATE_ROUTING),hq:{lat:35.31810,lng:-97.49453},eventPlaceIds:parseIds(env.EXCURSION_EVENT_PLACE_IDS),airportPlaceIds:parseIds(env.EXCURSION_AIRPORT_PLACE_IDS||'[]'),reserveBudget:({owner,calls})=>coordinator.reserveStandardRouteBudget(owner,calls),resolvePositionOrigin:createTrustedManualPosition({locationService:env.DRIVER_LOCATION})})}
    return createPrivateDispatchWriteHost({origin,isReady:privateWritesReady,
     manual:(r,e)=>createManualStandardBookingHost({origin,authenticate,isReady:privateWritesReady,service:createManualStandardBookingService({coordinator,resolveRoute:routeResolver(),resolveReviewedRider:(a,phone)=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).resolveManualRider(a,phone)})})(r,e),
-    edit:(r,e)=>createSecureStandardEditHost({origin,authenticate,isReady:privateWritesReady,service:createSecureStandardEditService({coordinator,resolveRoute:routeResolver(),resolveWindow})})(r,e),
+    edit:(r,e)=>createSecureStandardEditHost({origin,authenticate,isReady:privateWritesReady,service:createSecureStandardEditService({coordinator,resolveRoute:routeResolver(),resolveWindow,reviewedContactAvailable:true})})(r,e),
+    paymentReview:createProductionSharedPaymentHost({origin,authenticate,dispatch:(a,b)=>coordinator.runSharedPayment(a,b)}),
     amendExcursion:createOwnerExcursionReviewHost({origin,authenticate,isReady:ownerReviewReady,dispatch:(a,c)=>coordinator.executeOwnerExcursionReview(a,c)}),
     transition:createStandardDriverBookingHost({origin,authenticate,coordinator:env.RESERVATION_LOCK.getByName(DRIVER_LOCK_KEY),isReady:privateWritesReady,resolveWindow})
    })(req,env);
@@ -449,7 +454,7 @@ export default {
     const resolveRoute=createGoogleStandardRouteResolver({routeTransport:createPrivateRouteTransport(env.PRIVATE_ROUTING),hq:{lat:35.31810,lng:-97.49453},eventPlaceIds:parseIds(env.EXCURSION_EVENT_PLACE_IDS),airportPlaceIds:parseIds(env.EXCURSION_AIRPORT_PLACE_IDS||'[]'),reserveBudget:({owner,calls})=>coordinator.reserveStandardRouteBudget(owner,calls),resolvePositionOrigin});
     if(u.pathname==='/secure-admin/standard-bookings/edit'){
      if(env.EXCURSION_STANDARD_FALLBACK_READY!=='true')return hidden();
-     const service=createSecureStandardEditService({coordinator,resolveRoute,resolveWindow:createVerifiedStandardWindowResolver({bufferMinutes:intConfig(env.EXCURSION_STANDARD_BUFFER_MINUTES)})});
+     const service=createSecureStandardEditService({coordinator,resolveRoute,reviewedContactAvailable:true,resolveWindow:createVerifiedStandardWindowResolver({bufferMinutes:intConfig(env.EXCURSION_STANDARD_BUFFER_MINUTES)})});
      return createSecureStandardEditHost({origin,authenticate,service,isReady:e=>manualReady(e)&&e.EXCURSION_STANDARD_FALLBACK_READY==='true'})(req,env);
     }
     const service=createManualStandardBookingService({coordinator,resolveRoute,resolveReviewedRider:(actor,phone)=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).resolveManualRider(actor,phone)});

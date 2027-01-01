@@ -23,9 +23,9 @@ function project(row,{forConflict=false,allowHistorical=false}={}){
   metrics:{miles:b.metrics?.miles??null,minutes:minutes??null},pricing:{estimate:b.pricing?.estimate??null},
   ...(!forConflict&&b.venueBilling?{venueBilling:b.venueBilling}:{}),
   ...(!forConflict&&b.venuePending?{venuePending:b.venuePending}:{}),
-  metadata:{estimateMinutes:minutes??null,planBy:forConflict?'pickup':b.metadata?.planBy??null,notes:typeof b.metadata?.notes==='string'?b.metadata.notes:'',luggageCount:b.metadata?.luggageCount??null}};
+  metadata:{estimateMinutes:minutes??null,planBy:forConflict?'pickup':b.metadata?.planBy??null,notes:typeof b.metadata?.notes==='string'?b.metadata.notes:'',luggageCount:b.metadata?.luggageCount??null,...(!forConflict&&typeof b.metadata?.passengerPhone==='string'?{passengerPhone:b.metadata.passengerPhone}:{})}};
 }
-export function createPrivateDispatchReadHost({list,read,readExcursion,excursions,isReady}={}){
+export function createPrivateDispatchReadHost({list,read,readExcursion,slots,excursions,isReady}={}){
  if([list,read,excursions,isReady].some(f=>typeof f!=='function'))throw Error('Trusted dispatch read services required');
  return async(req,env)=>{
   const u=new URL(req.url);
@@ -34,6 +34,25 @@ export function createPrivateDispatchReadHost({list,read,readExcursion,excursion
   try{
    if(u.pathname==='/api/driver/bookings'){
     const exclude=u.searchParams.get('excludeRequestedBookingId'),view=u.searchParams.get('view');
+    if(u.searchParams.get('scope')==='protected'){
+     if(typeof slots!=='function'||u.searchParams.size!==1)return json({error:'invalid scope'},400);
+     const [protectedSlots,rows]=await Promise.all([slots(),list()]);
+     if(!Array.isArray(protectedSlots)||!Array.isArray(rows)||rows.length>=200||protectedSlots.length>200)throw Error('Incomplete inventory');
+     // Requested rides remain advisory; every committed ride must have a
+     // corresponding canonical interval, including in-flight ASAP rides.
+     const byId=new Map(protectedSlots.map(s=>[s.id,s]));
+     if(byId.size!==protectedSlots.length)throw Error('Duplicate lock');
+     const pending=[],committed=[];
+     for(const row of rows){const b=row.booking;if(terminal.has(b?.status))continue;
+      if(b?.status==='REQUESTED'){try{pending.push(project(row,{forConflict:true}))}catch{pending.push({...project(row),conflictReviewRequired:true})}}
+      else{
+       const slot=byId.get(b?.id);if(!slot||slot.kind!=='standard'||slot.state!==(b.status==='ACCEPTED'?'confirmed':'active'))throw Error('Missing dispatch protection');
+       if(b.status==='ACCEPTED'){try{committed.push(project(row,{forConflict:true}))}catch{committed.push({...project(row),conflictReviewRequired:true})}}
+      }
+     }
+     return json({protectedSlots,pending,committed});
+    }
+
     if(u.searchParams.get('scope')!=='active'||u.searchParams.getAll('scope').length!==1||
       (exclude!==null&&(!id(exclude)||u.searchParams.getAll('excludeRequestedBookingId').length!==1||view!==null))||
       (view!==null&&(view!=='owner'||u.searchParams.getAll('view').length!==1))||
@@ -42,14 +61,15 @@ export function createPrivateDispatchReadHost({list,read,readExcursion,excursion
     if(!Array.isArray(rows)||!Array.isArray(board?.bookings))throw Error('Dispatch unavailable');
     // The old conflict planner cannot represent excursion windows, an in-flight
     // trip, an unscheduled ride or a truncated list. Never tell it the coast is clear.
-    if(board.bookings.length)return json({error:'Excursion present; review secure dispatch board'},409);
+    if(board.bookings.length&&view!=='owner')return json({error:'Excursion present; review secure dispatch board'},409);
     const current=rows.filter(r=>!terminal.has(r?.booking?.status));
     if(current.length>=200)return json({error:'Active inventory requires manual review'},409);
     // Display-only active reads can show minimal ASAP/in-flight projections
     // without presenting them as verified windows to the conflict planner.
-    if(view==='owner')return json(current.map(r=>{
-     try{return project(r,{forConflict:true})}catch{return {...project(r),conflictReviewRequired:true}}
-    }));
+    if(view==='owner'){
+     if(board.bookings.length>=50)return json({error:'Excursion inventory requires manual review'},409);
+     return json([...current.map(r=>{try{return project(r,{forConflict:true})}catch{return {...project(r),conflictReviewRequired:true}}}),...board.bookings.map(v=>({...v,type:'EXCURSION',conflictReviewRequired:true}))]);
+    }
     // Only the current, requested owner-assisted ASAP ride may be excluded
     // when its acceptance is being checked. Every OTHER ride remains strict.
     if(exclude!==null){

@@ -9,14 +9,23 @@ import {reviewedExcursionVenues} from './production-excursion-pricing.mjs';
 // Inject into the existing protected Command Center script, not a public write page.
 const ownerEditScript=`async function ownerPatchRide(button){
  const id=button.dataset.rideEdit,booking=state.bookings.find(b=>b.id===id);if(!booking||button.disabled)return;
- const field=prompt('Field to correct: pickup, dropoff, stops, name, phone, passengers, luggageCount, notes, scheduledFor, fareCents, paymentMethod');
- if(!['pickup','dropoff','stops','name','phone','passengers','luggageCount','notes','scheduledFor','fareCents','paymentMethod'].includes(field))return;
- const current=field==='pickup'||field==='dropoff'?booking[field]?.address:field==='name'||field==='phone'?booking.rider?.[field]:field==='passengers'?booking.rider?.partySize:field==='stops'?(booking.stops||[]).map(s=>s.address).join('; '):field==='luggageCount'||field==='notes'?booking.metadata?.[field]:booking[field];
+ const field=prompt('Field to correct: pickup, dropoff, stops, name, phone, passengers, luggageCount, notes, scheduledFor, fareCents, paymentMethod, passengerPhone (sponsored only)');
+ if(!['pickup','dropoff','stops','name','phone','passengers','luggageCount','notes','scheduledFor','fareCents','paymentMethod','passengerPhone'].includes(field))return;
+ const current=field==='pickup'||field==='dropoff'?booking[field]?.address:field==='name'||field==='phone'?booking.rider?.[field]:field==='passengers'?booking.rider?.partySize:field==='stops'?(booking.stops||[]).map(s=>s.address).join('; '):field==='luggageCount'||field==='notes'||field==='passengerPhone'?booking.metadata?.[field]:field==='fareCents'?Math.round(Number(booking.pricing?.estimate??0)*100):field==='paymentMethod'?booking.metadata?.paymentPreference:booking[field];
  const value=prompt(field==='scheduledFor'?'Scheduled time (ISO with timezone, or blank for ASAP):':field==='stops'?'Stops separated by semicolons:':'Correct '+field+':',String(current??''));if(value===null)return;
  let changed=value.trim();if(field==='stops')changed=changed?changed.split(';').map(s=>s.trim()):[];if(['passengers','luggageCount','fareCents'].includes(field))changed=Number(changed);if(field==='fareCents'&&!confirm('Set corrected fare to '+changed+' cents? No payment will be recorded or charged.'))return;if(field==='paymentMethod'&&!confirm('Correct expected payment method to '+changed+'? No payment will be recorded or charged.'))return;if(field==='scheduledFor'){if(changed&&!Number.isFinite(Date.parse(changed))){toast('Invalid scheduled time');return}changed=changed?new Date(changed).toISOString():null}
  button.disabled=true;try{
  const p='/secure-admin/standard-bookings',opts={credentials:'same-origin',cache:'no-store',redirect:'error'};
  const read=await fetch(p+'?id='+encodeURIComponent(id),opts);if(!read.ok)throw Error();const row=await read.json();if(row.booking?.id!==id||row.booking.updatedAt!==booking.updatedAt||!Number.isSafeInteger(row.revision)){toast('Ride changed. Refresh and try again.');return}
+ if(field==='fareCents'&&row.booking.venueBilling){
+  const venue=row.booking.venueBilling;const phone=prompt('Verified authorized venue requester phone for this corrected fare (include area code):');if(phone===null)return;
+  let digits=phone.replace(/[^0-9]/g,'');if(digits.length===10)digits='1'+digits;
+  if(digits.length!==11||digits[0]!=='1'||!Number.isSafeInteger(changed)||changed<=0){toast('Invalid requester or fare');return;}
+  if(!confirm('I verified that this authorized requester approved the revised fare. Correct only the unbilled venue amount; do not change any issued invoice or recorded payment?'))return;
+  const above=confirm('If this fare exceeds the configured venue threshold, has the requester explicitly approved the exception?');
+  const r=await fetch(p+'?id='+encodeURIComponent(id),{...opts,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({status:row.booking.status,expectedRevision:row.revision,commandId:crypto.randomUUID(),correctFare:true,sponsor:{accountId:venue.accountId,manualRequesterPhone:'+'+digits,requesterVerified:true,sponsorshipConfirmed:true,reviewedFareCents:changed,...(above?{aboveThresholdApproved:true}:{})}})});
+  if(!r.ok){toast('Venue fare not changed. Verify requester, approval, or invoice reconciliation.');return;}toast('Venue fare correction saved');await loadBookings();return;
+ }
  const body={id,expectedRevision:row.revision,commandId:crypto.randomUUID(),patch:{[field]:changed},estimateCents:null};
  const send=()=>fetch(p+'/edit',{...opts,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
  let r=await send(),b=await r.json();if(r.status===409&&b.status==='quote_changed'&&Number.isSafeInteger(b.estimateCents)){if(!confirm('Revised estimate $'+(b.estimateCents/100).toFixed(2)+'. Confirm this correction?'))return;body.estimateCents=b.estimateCents;r=await send();b=await r.json()}

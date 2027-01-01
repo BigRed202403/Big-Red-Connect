@@ -53,3 +53,11 @@ test('private excursion amendment is routed through trusted owner review with re
  assert.equal((await host(req({...body,id:'other'}),{})).status,400);
  assert.equal((await host(req({...body,reviewed:false}),{})).status,400);
 });
+
+test('assistant payment reconciliation is delegated to the existing authenticated ledger without caller booking or new charge/refund initiation',async()=>{
+ const host=createPrivateDispatchWriteHost({origin,isReady:()=>true,manual:()=>assert.fail(),transition:()=>assert.fail(),edit:()=>assert.fail(),paymentReview:async r=>{assert.equal(r.url,origin+'/secure-admin/driver/shared-payment');return Response.json(await r.json())}});
+ const req=payment=>new Request(base+'/api/driver/bookings/ride-a',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'paymentReview',payment})});
+ assert.deepEqual(await(await host(req({action:'read'}),{})).json(),{action:'read',bookingId:'ride-a'});
+ for(const action of ['square_begin','square_refund_submit','forged'])assert.equal((await host(req({action}),{})).status,400);
+ assert.equal((await host(req({action:'read',bookingId:'other'}),{})).status,400);
+});

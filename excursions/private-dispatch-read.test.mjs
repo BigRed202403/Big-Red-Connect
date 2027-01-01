@@ -51,3 +51,12 @@ test('exact private excursion read falls back only from an absent standard ID',a
  assert.equal((await host(new Request(base+'/api/bookings/other'),{})).status,404);
  assert.equal((await host(new Request(base+'/api/driver/bookings?scope=active'),{})).status,409);
 });
+
+test('protected conflict inventory includes committed standard rides, exact excursion slots, and denies missing slots',async()=>{
+ const accepted={...row,booking:{...row.booking,status:'ACCEPTED'}},slot={id:accepted.booking.id,kind:'standard',state:'confirmed',startMs:100,endMs:200};
+ const excursion={id:'excursion-a',kind:'excursion',state:'hold',startMs:300,endMs:500,pickup:'X',dropoff:'Y',pickupMs:320,durationMinutes:120};
+ const make=slots=>createPrivateDispatchReadHost({isReady:()=>true,list:async()=>[accepted],read:async()=>null,slots:async()=>slots,excursions:async()=>({bookings:[]})});
+ const req=new Request(base+'/api/driver/bookings?scope=protected');
+ const result=await(await make([slot,excursion])(req,{})).json();assert.deepEqual(result.protectedSlots,[slot,excursion]);assert.equal(result.committed[0].id,slot.id);assert.deepEqual(result.pending,[]);
+ assert.equal((await make([excursion])(req,{})).status,503);
+});

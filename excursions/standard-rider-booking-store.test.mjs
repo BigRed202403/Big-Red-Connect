@@ -136,3 +136,13 @@ test('owner can correct unpaid fare and expected tender; existing payment eviden
  db.prepare('INSERT INTO payment_references VALUES (?,?)').run('mock-existing-receipt',id);
  assert.equal(lock.editDriverStandard(driver,{...edit,expectedRevision:3,commandId:'blocked',changes:{terms:{fareCents:1}}},now).status,'conflict');assert.equal(canonical().fareCents,2500);
 });
+
+test('booking phone correction can only use independently reviewed same canonical rider',async t=>{
+ const {request,lock,adapter}=fixture(t),{id}=await request();
+ const old=lock.readDriverStandard(driver,id).booking;
+ const command={id,expectedRevision:1,commandId:'phone-correct',changes:{rider:{...old.rider,phone:'4055550111'}}};
+ assert.equal(lock.editDriverStandard(driver,command,now).status,'conflict');
+ assert.equal(lock.editDriverStandard(driver,command,now,other).status,'conflict');
+ assert.equal(lock.editDriverStandard(driver,command,now,owner).status,'updated');
+ assert.equal((await adapter.readOwned(owner,id)).rider.phone,'4055550111');assert.equal(await adapter.readOwned(other,id),null);
+});

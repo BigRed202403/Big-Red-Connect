@@ -663,3 +663,15 @@ test('unpaid cancelled excursion can return to request; previous cancellation an
  assert.equal(JSON.parse(db.prepare('SELECT previous_record FROM excursion_owner_amendments').get().previous_record).status,'cancelled');
  assert.equal(db.prepare('SELECT count(*) n FROM reservations').get().n,0);
 });
+
+test('excursion customer contact is owner-only, verified against linked rider, and absent from booking projection',t=>{
+ const {lock,db}=fixture(t),owner={role:'owner',id:'owner'},rider={role:'rider',id:'rider-test'},id='contact-a';
+ assert.equal(lock.executeGeneralRiderRequest({id,action:'request',commandId:'request-contact',expectedRevision:0,input:{...request,acknowledged:true}},rider,now).ok,true);
+ const c={id,action:'amend',commandId:'contact-a',expectedRevision:1,reviewed:true,patch:{customerName:'Verified customer',contactPhone:'+14055550100'},estimateCents:null};
+ assert.equal(lock.executeOwnerExcursionAmend(c,owner,null,now,'rider-other').ok,false);
+ assert.equal(lock.executeOwnerExcursionAmend(c,owner,null,now,rider.id).ok,true);
+ assert.deepEqual(lock.readOwnerExcursionContact(owner,id),c.patch);
+ assert.equal(lock.readOwnerExcursionContact(rider,id),null);
+ assert.equal(JSON.stringify(lock.readOwnedExcursions(rider,now)).includes('4055550100'),false);
+ assert.equal(db.prepare('SELECT record FROM booking_projection WHERE id=?').get(id).record.includes('4055550100'),false);
+});

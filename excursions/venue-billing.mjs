@@ -62,6 +62,7 @@ export class VenueReceivableStore{
  initialize(){
   this.sql.exec('CREATE TABLE IF NOT EXISTS venue_receivables (booking_id TEXT PRIMARY KEY, account_id TEXT NOT NULL, period_start TEXT NOT NULL, record TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN (\'unbilled\',\'frozen\',\'review\')))');
   this.sql.exec('CREATE TABLE IF NOT EXISTS venue_inquiry_links (inquiry_id TEXT PRIMARY KEY, booking_id TEXT UNIQUE NOT NULL)');
+  this.sql.exec('CREATE TABLE IF NOT EXISTS venue_fare_amendment_inquiries (inquiry_id TEXT PRIMARY KEY, booking_id TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS venue_invoice_payment_refs (reference TEXT PRIMARY KEY, invoice_id TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS venue_invoice_allocations (booking_id TEXT PRIMARY KEY, invoice_id TEXT NOT NULL, state TEXT NOT NULL, allocated_cents INTEGER NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS venue_payer_approvals (booking_id TEXT PRIMARY KEY, approval TEXT NOT NULL, service_start_ms INTEGER)');
@@ -74,6 +75,7 @@ export class VenueReceivableStore{
  }
  recordApproval(approval,inquiryId){
   if(inquiryId!==undefined){if(!/^(?:AC[A-Za-z0-9_-]{1,126}|MANUAL-[a-f0-9]{64})$/.test(inquiryId))return fail();
+   if(rows(this.sql,'SELECT booking_id FROM venue_fare_amendment_inquiries WHERE inquiry_id=?',inquiryId).length)return fail();
    this.sql.exec('INSERT INTO venue_inquiry_links VALUES (?,?)',inquiryId,approval.bookingId);
   }
   if(!id(approval?.bookingId)||this.approval(approval.bookingId))return fail();

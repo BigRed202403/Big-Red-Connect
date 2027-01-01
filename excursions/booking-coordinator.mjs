@@ -68,6 +68,8 @@ export class BookingCoordinator extends ReservationLock {
   this.sql.exec('CREATE TABLE IF NOT EXISTS owner_excursion_closed_attempts (booking_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS owner_excursion_requests (booking_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, rider_id TEXT NOT NULL, request_hash TEXT NOT NULL, consent TEXT NOT NULL, created_ms INTEGER NOT NULL, result TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS excursion_owner_amendments (booking_id TEXT NOT NULL, prior_revision INTEGER NOT NULL, actor_id TEXT NOT NULL, amended_ms INTEGER NOT NULL, previous_record TEXT NOT NULL, PRIMARY KEY(booking_id,prior_revision))');
+  this.sql.exec('CREATE TABLE IF NOT EXISTS excursion_owner_contact (booking_id TEXT PRIMARY KEY, name TEXT, phone TEXT)');
+  this.sql.exec('CREATE TABLE IF NOT EXISTS excursion_contact_amendments (booking_id TEXT NOT NULL, prior_revision INTEGER NOT NULL, actor_id TEXT NOT NULL, amended_ms INTEGER NOT NULL, previous_contact TEXT, PRIMARY KEY(booking_id,prior_revision))');
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_commands (command_id TEXT PRIMARY KEY, payload TEXT NOT NULL, result TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS booking_projection (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, record TEXT NOT NULL)');
   this.sql.exec('CREATE TABLE IF NOT EXISTS payment_references (reference TEXT PRIMARY KEY, booking_id TEXT NOT NULL)');
@@ -841,7 +843,7 @@ export class BookingCoordinator extends ReservationLock {
   if(this.env.BOOKING_PROJECTION_KV){try{await this.flushProjection()}catch{}}
   return result;
  }
- editDriverStandard(actor,command,now=Date.now()){return this.standardRiders.editDriver(actor,command,now)}
+ editDriverStandard(actor,command,now=Date.now(),verifiedContactOwner=null){return this.standardRiders.editDriver(actor,command,now,verifiedContactOwner)}
  findManualStandard(actor,bookingId,draftHash){return this.standardRiders.findManual(actor,bookingId,draftHash)}
  createManualStandard(actor,owner,draftHash,booking){return this.standardRiders.createManual(actor,owner,draftHash,booking)}
  findStandardRequest(owner,key,hash){return this.standardRiders.findRequest(owner,key,hash)}
@@ -972,7 +974,8 @@ export class BookingCoordinator extends ReservationLock {
   const row=this.sql.exec('SELECT revision,record FROM booking_state WHERE id=?',id).toArray()[0];
   if(!row)return null;const booking=JSON.parse(row.record);return booking.kind==='standard'?null:{revision:row.revision,booking};
  }
- executeOwnerExcursionAmend(c,actor,pricing,now=Date.now()){
+ readOwnerExcursionContact(actor,id){if(actor?.role!=='owner'||!nonempty(actor.id)||!nonempty(id))return null;const row=this.sql.exec('SELECT name,phone FROM excursion_owner_contact WHERE booking_id=?',id).toArray()[0];return row?{customerName:row.name??'',contactPhone:row.phone??''}:null}
+ executeOwnerExcursionAmend(c,actor,pricing,now=Date.now(),verifiedContactOwner=null){
   if(actor?.role!=='owner'||!nonempty(actor.id)||!nonempty(c?.id)||!nonempty(c.commandId)||!whole(c.expectedRevision)||c.action!=='amend'||c.reviewed!==true||!validExcursionPatch(c.patch)||!(c.estimateCents===null||whole(c.estimateCents)))return {ok:false,error:'invalid amendment'};
   const command={id:c.id,action:'owner_excursion_amend',commandId:c.commandId,expectedRevision:c.expectedRevision,input:{patch:c.patch,estimateCents:c.estimateCents,actorId:actor.id}};
   return this.storage.transactionSync(()=>{
@@ -981,6 +984,9 @@ export class BookingCoordinator extends ReservationLock {
    const row=this.readOwnerExcursionAmendment(actor,c.id);if(!row||row.revision!==c.expectedRevision)return {ok:false,error:'stale revision'};
    const old=row.booking,patch=c.patch,terminal=['completed','cancelled','expired','awaiting_balance'].includes(old.status),active=old.status==='active';
    const next={...old,itinerary:{...old.itinerary}};
+   const contactChanged=Object.hasOwn(patch,'customerName')||Object.hasOwn(patch,'contactPhone');
+   if(Object.hasOwn(patch,'contactPhone')){const link=sql.exec('SELECT rider_id FROM booking_rider_owners WHERE booking_id=?',c.id).toArray()[0];if(!verifiedContactOwner||link?.rider_id!==verifiedContactOwner)return {ok:false,error:'reviewed booking identity required'};}
+
    for(const k of ['pickup','dropoff','description'])if(Object.hasOwn(patch,k))next.itinerary[k]=patch[k];
    for(const k of ['pickupMs','durationMinutes','passengers'])if(Object.hasOwn(patch,k))next[k]=patch[k];
    const schedule=next.pickupMs!==old.pickupMs||next.durationMinutes!==old.durationMinutes||next.itinerary.pickup!==old.itinerary.pickup;
@@ -1023,6 +1029,8 @@ export class BookingCoordinator extends ReservationLock {
    if(lock){const result=super.apply(lock,now,{ownerCorrection:true});if(!result.ok)return result;}
    const revision=row.revision+1,result={ok:true,revision};
    sql.exec('INSERT INTO excursion_owner_amendments VALUES (?,?,?,?,?)',c.id,row.revision,actor.id,now,JSON.stringify(old));
+   if(contactChanged){const previous=this.readOwnerExcursionContact(actor,c.id);sql.exec('INSERT INTO excursion_contact_amendments VALUES (?,?,?,?,?)',c.id,row.revision,actor.id,now,previous?JSON.stringify(previous):null);sql.exec('INSERT INTO excursion_owner_contact VALUES (?,?,?) ON CONFLICT(booking_id) DO UPDATE SET name=excluded.name,phone=excluded.phone',c.id,patch.customerName??previous?.customerName??null,patch.contactPhone??previous?.contactPhone??null);}
+
    sql.exec('UPDATE booking_state SET revision=?,record=? WHERE id=?',revision,JSON.stringify(next),c.id);
    sql.exec('INSERT INTO booking_projection VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record',c.id,revision,JSON.stringify(next));
    sql.exec('INSERT INTO booking_commands VALUES (?,?,?)',c.commandId,JSON.stringify(command),JSON.stringify(result));
@@ -1061,13 +1069,26 @@ export class BookingCoordinator extends ReservationLock {
  excursionPresentation(b,revision,now){
   return {...excursionView(b,revision,now),paymentReviewRequired:!this.excursionPaymentClear(b,now)};
  }
+ // Private advisory inventory derives from the same authoritative lock as mutations.
+ readPrivateDispatchSlots(actor,now=Date.now()){
+  if(actor?.role!=='owner'||!nonempty(actor.id)||!whole(now))return null;
+  const rows=this.sql.exec("SELECT r.id,r.start_ms,r.end_ms,r.state,r.buffer_ms,b.record FROM reservations r LEFT JOIN booking_state b ON b.id=r.id WHERE (r.state<>'hold' OR r.expires_ms>?) AND (r.state<>'buffer' OR r.end_ms>?) ORDER BY r.start_ms,r.id LIMIT 201",now,now).toArray();
+  if(rows.length>200)return null;
+  return rows.map(r=>{
+   const b=r.record?JSON.parse(r.record):null;
+   if(!b||b.id!==r.id||!whole(r.start_ms)||!whole(r.end_ms)||r.end_ms<=r.start_ms||!['hold','confirmed','active','buffer'].includes(r.state))throw Error('Invalid dispatch protection');
+   const excursion=b.kind!=='standard';
+   if(excursion&&r.state!=='buffer'&&(!nonempty(b.itinerary?.pickup)||!nonempty(b.itinerary?.dropoff)||!whole(b.pickupMs)||!whole(b.durationMinutes)||b.durationMinutes===0))throw Error('Invalid excursion interval');
+   return {id:r.id,startMs:r.start_ms,endMs:r.end_ms,state:r.state,kind:excursion?'excursion':'standard',...(excursion&&r.state!=='buffer'?{pickup:b.itinerary.pickup,dropoff:b.itinerary.dropoff,pickupMs:b.pickupMs,durationMinutes:b.durationMinutes}:{})};
+  });
+ }
  readOperationalBoard(actor,now=Date.now()){
   if(actor?.role!=='owner'||!nonempty(actor.id)||!whole(now))return null;
   const rows=this.sql.exec("SELECT revision,record FROM booking_state WHERE COALESCE(json_extract(record,'$.kind'),'excursion')<>'standard' AND json_extract(record,'$.status') IN ('requested','awaiting_payment','confirmed','active','awaiting_balance','expired') AND (json_extract(record,'$.status')<>'expired' OR json_extract(record,'$.pickupMs')>?) ORDER BY json_extract(record,'$.pickupMs'),id LIMIT 50",now).toArray();
   // Keep the existing active inventory separate: legacy conflict readers must
   // never treat archived records as active scheduling conflicts.
   const history=this.sql.exec("SELECT revision,record FROM booking_state WHERE COALESCE(json_extract(record,'$.kind'),'excursion')<>'standard' AND json_extract(record,'$.status') IN ('completed','cancelled') ORDER BY json_extract(record,'$.pickupMs') DESC,id LIMIT 50").toArray();
-  return {serverNowMs:now,history:history.map(row=>this.excursionPresentation(JSON.parse(row.record),row.revision,now)),bookings:rows.map(row=>{const b=JSON.parse(row.record);return {...this.excursionPresentation(b,row.revision,now),...(this.renewalEligible(b,now)?{renewalAvailable:true}:{})}}),...(notificationsEnabled(this.env)?{notificationSummary:this.notices.summary(now),cancellationNotices:this.notices.recentCancellations(now),standardNotices:this.notices.recentStandardUpdates(now)}:{})};
+  return {serverNowMs:now,history:history.map(row=>{const b=JSON.parse(row.record);return {...this.excursionPresentation(b,row.revision,now),...this.readOwnerExcursionContact(actor,b.id)}}),bookings:rows.map(row=>{const b=JSON.parse(row.record);return {...this.excursionPresentation(b,row.revision,now),...this.readOwnerExcursionContact(actor,b.id),...(this.renewalEligible(b,now)?{renewalAvailable:true}:{})}}),...(notificationsEnabled(this.env)?{notificationSummary:this.notices.summary(now),cancellationNotices:this.notices.recentCancellations(now),standardNotices:this.notices.recentStandardUpdates(now)}:{})};
  }
  readOwnedExcursions(actor,now=Date.now()){
   if(actor?.role!=='rider'||!nonempty(actor.id)||!whole(now))return null;
@@ -1081,7 +1102,7 @@ export class BookingCoordinator extends ReservationLock {
   return this.storage.transactionSync(()=>this.commit({id:c.id,action:'operational_'+c.action,commandId:c.commandId,expectedRevision:c.expectedRevision,input:{operatorId:actor.id}},now));
  }
  execute(c,now){
-  if(!c||['renew','standard_reopen','standard_extend_active','standard_correct_confirmed','standard_correct_terms'].includes(c.action)||String(c.action).startsWith('operational_')||!nonempty(c.id)||!nonempty(c.commandId)||!Number.isSafeInteger(c.expectedRevision)||c.expectedRevision<0)return {ok:false,error:'invalid command'};
+  if(!c||['renew','standard_reopen','standard_extend_active','standard_correct_confirmed','standard_correct_terms','standard_correct_venue_fare'].includes(c.action)||String(c.action).startsWith('operational_')||!nonempty(c.id)||!nonempty(c.commandId)||!Number.isSafeInteger(c.expectedRevision)||c.expectedRevision<0)return {ok:false,error:'invalid command'};
   return this.storage.transactionSync(()=>{
    if(this.standardRiders.isManaged(c.id))return {ok:false,error:'dedicated standard booking transition required'};
    if(c.action==='confirm'&&(c.input?.payment?.hostedCheckoutVerified===true||this.hostedCheckout.get(c.id)||this.paymentAttempts.get(c.id)||this.paymentIntents.get(c.id,'reservation')))return {ok:false,error:'dedicated financial operation required'};
@@ -1119,7 +1140,11 @@ export class BookingCoordinator extends ReservationLock {
     }
     lock={action:'reserve',id:c.id,startMs,endMs,bufferMs};
    }else if(old?.kind==='standard'){
-    if(c.action==='standard_correct_terms'){
+    if(c.action==='standard_correct_venue_fare'){
+     const fareCents=input.fareCents;
+     if(options.ownerVenueFareCorrection!==true||!this.standardRiders.isManaged(c.id)||old.payerKind!=='venue'||!['confirmed','active','completed'].includes(old.status)||old.paidCents!==0||!whole(fareCents)||fareCents===0||!noVenueTenderEvidence(sql,c.id)||this.paymentAttempts.get(c.id))return fail('venue financial review required');
+     next={...old,fareCents};if(old.status==='completed')next.finalFare=paymentQuote({rideKind:'standard',fareCents});
+    }else if(c.action==='standard_correct_terms'){
      const fareCents=input.fareCents??old.fareCents,paymentMethod=input.paymentMethod??old.paymentMethod;
      if(options.ownerCorrection!==true||!this.standardRiders.isManaged(c.id)||old.payerKind==='venue'||old.sharedPaymentVersion||(old.paidCents??0)>0||(old.reservationRequiredCents??0)>0||old.refundStatus||!noVenueTenderEvidence(sql,c.id)||this.paymentAttempts.get(c.id)||!whole(fareCents)||!['square','cash','cash_app','venmo'].includes(paymentMethod))return fail('financial reconciliation required');
      next={...old,fareCents,paymentMethod};

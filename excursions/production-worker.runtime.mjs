@@ -65,9 +65,10 @@ test('private dispatch named service is isolated and legacy writes remain denied
  const service=await readFile(new URL('./private-dispatch-read.mjs',import.meta.url),'utf8');
  const mf=new Miniflare({workers:[
  {name:'gateway',modules:true,compatibilityDate:'2025-01-01',script:`export default {fetch(req,env){return env.READ.fetch('https://bigred-bookings.bigredtransportation.workers.dev'+new URL(req.url).pathname+new URL(req.url).search,{method:req.method})}}`,serviceBindings:{READ:{name:'candidate',entrypoint:'PrivateDispatchReads'}}},
- {name:'candidate',modules:true,compatibilityDate:'2025-01-01',script:service+`\nimport {WorkerEntrypoint} from 'cloudflare:workers';export class PrivateDispatchReads extends WorkerEntrypoint {fetch(req){return createPrivateDispatchReadHost({isReady:()=>true,list:async()=>[],read:async()=>null,excursions:async()=>({bookings:[]})})(req,{})}}export default {fetch(){return new Response('not found',{status:404})}}`}
+ {name:'candidate',modules:true,compatibilityDate:'2025-01-01',script:service+`\nimport {WorkerEntrypoint} from 'cloudflare:workers';export class PrivateDispatchReads extends WorkerEntrypoint {fetch(req){return createPrivateDispatchReadHost({isReady:()=>true,list:async()=>[],read:async()=>null,slots:async()=>[],excursions:async()=>({bookings:[]})})(req,{})}}export default {fetch(){return new Response('not found',{status:404})}}`}
  ]});t.after(()=>mf.dispose());
  const list=await mf.dispatchFetch(origin+'/api/driver/bookings?scope=active');assert.equal(list.status,200);assert.deepEqual(await list.json(),[]);
+ const protectedList=await mf.dispatchFetch(origin+'/api/driver/bookings?scope=protected');assert.equal(protectedList.status,200);assert.deepEqual(await protectedList.json(),{protectedSlots:[],pending:[],committed:[]});
  assert.equal((await mf.dispatchFetch(origin+'/api/admin/bookings/manual',{method:'POST'})).status,405);
  const candidate=await mf.getWorker('candidate');assert.equal((await candidate.fetch(origin+'/api/driver/bookings?scope=active')).status,404);
 });
@@ -76,10 +77,11 @@ test('private write binding is isolated from the public fetch and read entrypoin
  const service=await readFile(new URL('./private-dispatch-write.mjs',import.meta.url),'utf8');
  const mf=new Miniflare({workers:[
  {name:'gateway',modules:true,compatibilityDate:'2025-01-01',script:`export default {fetch(req,env){return env.WRITE.fetch('https://bigred-bookings.bigredtransportation.workers.dev'+new URL(req.url).pathname,{method:req.method,headers:{'Content-Type':'application/json'},body:req.body})}}`,serviceBindings:{WRITE:{name:'candidate',entrypoint:'PrivateDispatchWrites'}}},
- {name:'candidate',modules:true,compatibilityDate:'2025-01-01',script:service+`\nimport {WorkerEntrypoint} from 'cloudflare:workers';export class PrivateDispatchWrites extends WorkerEntrypoint {fetch(req){const h=async r=>Response.json(await r.json());return createPrivateDispatchWriteHost({origin:'https://trusted.example',isReady:()=>true,manual:h,transition:h,edit:h})(req,{})}}export class PrivateDispatchReads extends WorkerEntrypoint {fetch(){return new Response('read only',{status:405})}}export default {fetch(){return new Response('not found',{status:404})}}`}
+ {name:'candidate',modules:true,compatibilityDate:'2025-01-01',script:service+`\nimport {WorkerEntrypoint} from 'cloudflare:workers';export class PrivateDispatchWrites extends WorkerEntrypoint {fetch(req){const h=async r=>Response.json(await r.json());return createPrivateDispatchWriteHost({origin:'https://trusted.example',isReady:()=>true,manual:h,transition:h,edit:h,paymentReview:h})(req,{})}}export class PrivateDispatchReads extends WorkerEntrypoint {fetch(){return new Response('read only',{status:405})}}export default {fetch(){return new Response('not found',{status:404})}}`}
  ]});t.after(()=>mf.dispose());
  const cmd={action:'transition',expectedRevision:3,commandId:'test-retry',status:'ACCEPTED'};
  const r=await mf.dispatchFetch(origin+'/api/driver/bookings/ride-1',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(cmd)});assert.equal(r.status,200);assert.deepEqual(await r.json(),{expectedRevision:3,commandId:'test-retry',status:'ACCEPTED'});
+ const payment=await mf.dispatchFetch(origin+'/api/driver/bookings/ride-1',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'paymentReview',payment:{action:'read'}})});assert.equal(payment.status,200);assert.deepEqual(await payment.json(),{action:'read',bookingId:'ride-1'});
  const candidate=await mf.getWorker('candidate');assert.equal((await candidate.fetch(origin+'/api/driver/bookings/ride-1',{method:'PUT',body:JSON.stringify(cmd)})).status,404);
 });
 

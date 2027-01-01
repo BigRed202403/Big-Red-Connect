@@ -37,3 +37,10 @@ test('owner-assisted immediate ride reserves positioning and passenger time from
  assert.deepEqual(await resolve({booking:{...booking,type:'ASAP',source:'MANUAL',scheduledFor:null},now}),{startMs:now,endMs:now+35*m,bufferMs:5*m});
  await assert.rejects(resolve({booking:{...booking,type:'ASAP',source:'RIDE_REQUEST'},now}));
 });
+
+test('sponsored fare correction requires exact sponsor and does not create a new reservation window',async()=>{
+ const {run,calls}=fixture(),cmd={status:'ACCEPTED',expectedRevision:1,commandId:'correct-fare',correctFare:true,sponsor:{accountId:'venue-a',manualRequesterPhone:'+14055550100',requesterVerified:true,sponsorshipConfirmed:true,reviewedFareCents:2200}};
+ assert.equal((await run('?id='+booking.id,{body:{...cmd,sponsor:undefined}})).status,400);
+ assert.equal((await run('?id='+booking.id,{body:cmd})).status,200);
+ assert.equal(calls.at(-1)[2].correctFare,true);assert.equal(calls.at(-1)[2].window,undefined);
+});

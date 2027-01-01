@@ -2,7 +2,7 @@
 const path='/secure-admin/excursions/review';
 const validId=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,200}$/.test(v);
 const whole=n=>Number.isSafeInteger(n)&&n>=0;
-export function validExcursionPatch(p){return p&&typeof p==='object'&&!Array.isArray(p)&&Object.keys(p).length>0&&Object.entries(p).every(([k,v])=>k==='status'?['requested','confirmed'].includes(v):k==='pickupMs'?whole(v)&&v>0:k==='durationMinutes'?whole(v)&&v>=60&&v<=1440&&v%15===0:k==='passengers'?whole(v)&&v>=1&&v<=4:['pickup','dropoff','description'].includes(k)&&typeof v==='string'&&v.trim()===v&&v.length>=1&&v.length<=300);}
+export function validExcursionPatch(p){return p&&typeof p==='object'&&!Array.isArray(p)&&Object.keys(p).length>0&&Object.entries(p).every(([k,v])=>k==='customerName'?typeof v==='string'&&v.trim()===v&&v.length<=120:k==='contactPhone'?typeof v==='string'&&/^\+1\d{10}$/.test(v):k==='status'?['requested','confirmed'].includes(v):k==='pickupMs'?whole(v)&&v>0:k==='durationMinutes'?whole(v)&&v>=60&&v<=1440&&v%15===0:k==='passengers'?whole(v)&&v>=1&&v<=4:['pickup','dropoff','description'].includes(k)&&typeof v==='string'&&v.trim()===v&&v.length>=1&&v.length<=300);}
 const json=(b,status)=>Response.json(b,{status,headers:{'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff'}});
 async function bounded(req){
  if(req.headers.get('Content-Type')?.split(';')[0].trim()!=='application/json'||!req.body)throw Error();

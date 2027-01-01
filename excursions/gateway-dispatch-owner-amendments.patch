@@ -1,37 +1,100 @@
 --- a/dispatch-automation.js
 +++ b/dispatch-automation.js
-@@ -1217,7 +1217,8 @@
-   return body.action==='create'&&dispatchKeys(body,['action','draft','requestId','estimateCents'])&&object(body.draft)&&dispatchCommandId(body.requestId)&&dispatchWhole(body.estimateCents);
-  }
-  if(method!=='PUT'||!dispatchCommandId(body.commandId)||!dispatchWhole(body.expectedRevision)||body.expectedRevision<1)return false;
+@@ -734,4 +734 @@
+-  if (!env.DISPATCH_BOOKINGS) {
+-    throw new Error('Dispatch bookings binding unavailable');
+-  }
+-
++  if (!env.DISPATCH_BOOKINGS) throw new Error('Dispatch bookings binding unavailable');
+@@ -739,8 +736,2 @@
+-    SERVICES.bookings + '/api/driver/bookings?scope=active' + (excludeRequestedBookingId ? '&excludeRequestedBookingId='+encodeURIComponent(excludeRequestedBookingId) : ''),
+-    {
+-      method: 'GET',
+-      headers: {
+-        'Accept': 'application/json',
+-        'X-Admin-Secret': env.LEGACY_GATEWAY_SECRET
+-      }
+-    }
++    SERVICES.bookings + '/api/driver/bookings?scope=protected',
++    {method:'GET',headers:{'Accept':'application/json','X-Admin-Secret':env.LEGACY_GATEWAY_SECRET}}
+@@ -748,8 +739,8 @@
+-
+-  if (!response.ok) {
+-    await response.body?.cancel();
+-    throw new Error('Dispatch bookings unavailable');
+-  }
+-
+-  const data = await response.json();
+-  return Array.isArray(data) ? data : [];
++  if(!response.ok){await response.body?.cancel();throw new Error('Dispatch protections unavailable')}
++  const data=await response.json();
++  if(!Array.isArray(data?.protectedSlots)||!Array.isArray(data?.pending)||!Array.isArray(data?.committed)||data.committed.length>=200||data.protectedSlots.length>200||data.pending.length>=200)throw Error('Incomplete dispatch protections');
++  const excursions=data.protectedSlots.filter(s=>s.kind==='excursion'&&['hold','confirmed'].includes(s.state)).map(s=>{
++    if(!Number.isSafeInteger(s.pickupMs)||!Number.isSafeInteger(s.durationMinutes)||s.durationMinutes<=0||!cleanString(s.pickup,500)||!cleanString(s.dropoff,500))throw Error('Unverified excursion itinerary');
++    return {id:s.id,type:'EXCURSION',status:'ACCEPTED',scheduledFor:new Date(s.pickupMs).toISOString(),pickup:{address:s.pickup},dropoff:{address:s.dropoff},metrics:{minutes:s.durationMinutes}};
++  });
++  return {slots:data.protectedSlots,pending:[...data.pending,...data.committed,...excursions].filter(b=>!excludeRequestedBookingId||b.id!==excludeRequestedBookingId)};
+@@ -883 +874,3 @@
+-  const candidateMinutes = Number(candidateRoute.minutes);
++  const routeMinutes=Number(candidateRoute.minutes);
++  if(!Number.isFinite(routeMinutes)||routeMinutes<=0)throw Error('Unverified candidate route');
++  const candidateMinutes = input.excursionDurationMinutes===undefined?routeMinutes:Math.max(routeMinutes,input.excursionDurationMinutes);
+@@ -887 +880,2 @@
+-  const bookings = await readActiveBookingsForConflict(env, input.excludeRequestedBookingId);
++  const inventory = await readActiveBookingsForConflict(env, input.excludeRequestedBookingId);
++  const bookings=inventory.pending;
+@@ -909,0 +904,11 @@
++  // Exact protected interval includes coordination/buffer. Never assume an
++  // overdue in-flight booking has ended or substitute route time for hourly use.
++  for(const slot of inventory.slots){
++   if(!ID.test(String(slot?.id||''))||!Number.isSafeInteger(slot.startMs)||!Number.isSafeInteger(slot.endMs)||slot.endMs<=slot.startMs||!['hold','confirmed','active','buffer'].includes(slot.state))throw Error('Invalid dispatch interval');
++   if(slot.id===input.bookingId)continue;
++   const candidateProtectedEnd=candidateEndMs+input.bufferMinutes*60000;
++   const overlaps=slot.startMs<candidateProtectedEnd&&slot.endMs>dispatchStartMs;
++   const overdue=slot.state==='active';
++   if(overlaps||overdue){checks.push({bookingId:slot.id,assessment:overlaps?'CONFLICT':'REVIEW',reason:overlaps?'Protected reservation interval overlaps candidate':'Another ride is in flight; manual review required'});if(overlaps)hasConflict=true;else hasReview=true;}
++  }
++  for(const b of bookings){if(b.id===input.bookingId)continue;if(b.conflictReviewRequired){checks.push({bookingId:b.id,assessment:'REVIEW',reason:'Pending ride timing is not verified'});hasReview=true;}}
+@@ -1218,0 +1224 @@
++ if(method==='PUT'&&body.action==='paymentReview')return workflow&&dispatchKeys(body,['action','payment'])&&object(body.payment)&&!Object.hasOwn(body.payment,'bookingId')&&['read','manual','manual_refund','square_inspect','square_refund_verify','alternate_no_transfer','alternate_approve'].includes(body.payment.action);
+@@ -1220 +1226,2 @@
 - if(body.action==='edit')return dispatchKeys(body,['action','draft','commandId','expectedRevision','estimateCents'])&&object(body.draft)&&(body.estimateCents===null||dispatchWhole(body.estimateCents));
-+ if(body.action==='amendExcursion')return dispatchKeys(body,['action','patch','commandId','expectedRevision','estimateCents','reviewed'])&&object(body.patch)&&Object.keys(body.patch).length>0&&Object.keys(body.patch).every(k=>['pickupMs','durationMinutes','passengers','pickup','dropoff','description','status'].includes(k))&&body.reviewed===true&&(body.estimateCents===null||dispatchWhole(body.estimateCents));
-+ if(body.action==='edit')return (dispatchKeys(body,['action','draft','commandId','expectedRevision','estimateCents'])&&object(body.draft)||dispatchKeys(body,['action','patch','commandId','expectedRevision','estimateCents'])&&object(body.patch)&&Object.keys(body.patch).length>0&&Object.keys(body.patch).every(k=>['name','phone','pickup','dropoff','stops','scheduledFor','passengers','luggageCount','notes','manualTimeText','tracking','fareCents','paymentMethod'].includes(k)))&&(body.estimateCents===null||dispatchWhole(body.estimateCents));
-  if(body.action!=='transition'||!RIDE_STATUSES.has(body.status))return false;
-  const hasSponsor=Object.hasOwn(body,'sponsor'),reconcile=Object.hasOwn(body,'reconcileServiceDate');
-  if(reconcile&&(!workflow||body.status!=='COMPLETED'||!hasSponsor||typeof body.reconcileServiceDate!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(body.reconcileServiceDate)||Object.hasOwn(body,'paymentMethod')||Object.hasOwn(body,'bufferOverride')))return false;
-@@ -1683,10 +1684,23 @@
-   if(data.action==='transition'&&data.status!=='ACCEPTED')return null;
-   const existing=await readBookingForWriteGuard(env,p.bookingId);
-   if(existing.revision!==data.expectedRevision)return {error:'Booking revision changed; reload before retrying'};
++ if(body.action==='amendExcursion')return dispatchKeys(body,['action','patch','commandId','expectedRevision','estimateCents','reviewed'])&&object(body.patch)&&Object.keys(body.patch).length>0&&Object.keys(body.patch).every(k=>['pickupMs','durationMinutes','passengers','pickup','dropoff','description','status','customerName','contactPhone'].includes(k))&&body.reviewed===true&&(body.estimateCents===null||dispatchWhole(body.estimateCents));
++ if(body.action==='edit')return (dispatchKeys(body,['action','draft','commandId','expectedRevision','estimateCents'])&&object(body.draft)||dispatchKeys(body,['action','patch','commandId','expectedRevision','estimateCents'])&&object(body.patch)&&Object.keys(body.patch).length>0&&Object.keys(body.patch).every(k=>['name','phone','pickup','dropoff','stops','scheduledFor','passengers','luggageCount','notes','manualTimeText','tracking','fareCents','paymentMethod','passengerPhone'].includes(k)))&&(body.estimateCents===null||dispatchWhole(body.estimateCents));
+@@ -1222 +1229,2 @@
+- const hasSponsor=Object.hasOwn(body,'sponsor'),reconcile=Object.hasOwn(body,'reconcileServiceDate');
++ const hasSponsor=Object.hasOwn(body,'sponsor'),reconcile=Object.hasOwn(body,'reconcileServiceDate'),correctFare=Object.hasOwn(body,'correctFare');
++ if(correctFare&&(!workflow||body.correctFare!==true||!hasSponsor||reconcile||Object.hasOwn(body,'paymentMethod')||Object.hasOwn(body,'bufferOverride')||!['ACCEPTED','ENROUTE','ARRIVED','PICKED_UP','COMPLETED'].includes(body.status)))return false;
+@@ -1225,2 +1233,2 @@
+- if(hasSponsor&&(!workflow||!(['ACCEPTED','REQUESTED'].includes(body.status)||(body.status==='COMPLETED'&&reconcile))||Object.hasOwn(body,'paymentMethod')||!validManualSponsor(body.sponsor)))return false;
+- const keys=['action','commandId','expectedRevision','status',...(Object.hasOwn(body,'paymentMethod')?['paymentMethod']:[]),...(Object.hasOwn(body,'bufferOverride')?['bufferOverride']:[]),...(hasSponsor?['sponsor']:[]),...(reconcile?['reconcileServiceDate']:[])];
++ if(hasSponsor&&(!workflow||!(['ACCEPTED','REQUESTED'].includes(body.status)||(body.status==='COMPLETED'&&reconcile)||correctFare)||Object.hasOwn(body,'paymentMethod')||!validManualSponsor(body.sponsor)))return false;
++ const keys=['action','commandId','expectedRevision','status',...(Object.hasOwn(body,'paymentMethod')?['paymentMethod']:[]),...(Object.hasOwn(body,'bufferOverride')?['bufferOverride']:[]),...(hasSponsor?['sponsor']:[]),...(reconcile?['reconcileServiceDate']:[]),...(correctFare?['correctFare']:[])];
+@@ -1683 +1691,2 @@
+-  if(data.action==='transition'&&data.status!=='ACCEPTED')return null;
++  if(data.action==='paymentReview')return null;
++  if(data.action==='transition'&&(data.status!=='ACCEPTED'||data.correctFare===true))return null;
+@@ -1685,0 +1695,16 @@
 +  if(data.action==='amendExcursion'){
 +   if(existing.type!=='EXCURSION')return {error:'Excursion amendment requires an excursion booking'};
 +   const d=data.patch;
 +   if(['pickupMs','durationMinutes','pickup'].some(k=>Object.hasOwn(d,k))&&!['completed','cancelled','expired','awaiting_balance'].includes(existing.status)){
-+    if(existing.status==='active')return {error:'Active excursion extension requires secure Command Center review'};
-+    const scheduledFor=new Date(d.pickupMs??existing.pickupMs).toISOString();
-+    return normalizeConflictBody({scheduledFor,pickup:d.pickup??existing.itinerary?.pickup,dropoff:d.dropoff??existing.itinerary?.dropoff,stops:[],bookingId:p.bookingId,bufferMinutes:15})||{error:'Excursion schedule requires Conflict Guard review'};
++    const duration=d.durationMinutes??existing.durationMinutes,pickupMs=d.pickupMs??existing.pickupMs;
++    if(!Number.isSafeInteger(duration)||duration<60||duration>1440||duration%15||!Number.isSafeInteger(pickupMs)||pickupMs<=0)return {error:'Invalid excursion schedule'};
++    if(existing.status==='active'&&(Object.hasOwn(d,'pickupMs')||Object.hasOwn(d,'pickup')||duration<existing.durationMinutes))return {error:'Active excursion may only extend its protected duration'};
++    const scheduledFor=new Date(pickupMs).toISOString();
++    const candidate=normalizeConflictBody({scheduledFor,pickup:d.pickup??existing.itinerary?.pickup,dropoff:d.dropoff??existing.itinerary?.dropoff,stops:[],bookingId:p.bookingId,bufferMinutes:15});
++    if(!candidate)return {error:'Excursion schedule requires Conflict Guard review'};
++    const position=existing.status==='active'?0:Math.ceil(Number((await googleDirections(env,HQ,candidate.pickup)).minutes));
++    if(!Number.isSafeInteger(position)||position<0||position>180)return {error:'Unverified excursion positioning'};
++    return {...candidate,excursionDurationMinutes:duration,immediateDispatchStartMs:existing.status==='active'?Date.now():pickupMs-position*60000};
 +   }
 +   return null;
 +  }
-   if(data.action==='edit'){
+@@ -1687 +1712 @@
 -   const d=data.draft;
 +   const d=data.draft??{pickup:existing.pickup?.address,dropoff:existing.dropoff?.address,stops:stopAddresses(existing.stops),scheduledFor:existing.scheduledFor,...data.patch};
-    const change=JSON.stringify([d.pickup,d.dropoff,stopAddresses(d.stops),d.scheduledFor])!==JSON.stringify([existing.pickup?.address,existing.dropoff?.address,stopAddresses(existing.stops),existing.scheduledFor]);
-    if(!change)return null;
+@@ -1689,0 +1715,3 @@
 +   if(['COMPLETED','CANCELLED','DECLINED'].includes(existing.status)){if(d.scheduledFor!==existing.scheduledFor)return {error:'Historical schedule correction requires separate review'};return null;}
 +   if(['ENROUTE','ARRIVED','PICKED_UP'].includes(existing.status)){if(d.scheduledFor!==existing.scheduledFor)return {error:'Active schedule cannot be implicitly changed'};return immediateConflictInput(env,d,p.bookingId);}
 +   if(d.scheduledFor===null)return immediateConflictInput(env,d,p.bookingId);
-    if(existing.metadata?.planBy==='dropoff')return {error:'Drop-off timed itinerary changes require secure Command Center review'};
-    if(typeof d.scheduledFor!=='string'||!Number.isFinite(Date.parse(d.scheduledFor)))return {error:'Unscheduled itinerary changes require secure Command Center review'};
-    return normalizeConflictBody({scheduledFor:d.scheduledFor,pickup:d.pickup,dropoff:d.dropoff,stops:stopAddresses(d.stops),bookingId:p.bookingId,bufferMinutes:15})||{error:'Ride details incomplete for Conflict Guard'};

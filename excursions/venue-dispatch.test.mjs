@@ -118,3 +118,22 @@ test('pending sponsored fare correction requires a fresh sponsor review; pre-pic
  assert.equal((await transition('ACCEPTED',6,now+5*minute)).status,'conflict');
  assert.equal(db.prepare('SELECT count(*) n FROM venue_receivables').get().n,0);
 });
+
+test('approved venue fare correction preserves original evidence, verifies same payer, and refuses frozen invoice',async t=>{
+ const {c,db,id,transition,window}=fixture(t);
+ assert.equal((await transition('ACCEPTED',1,now,{window,sponsor})).status,'updated');
+ const amend=(revision,status,amount,commandId,extra={})=>c.transitionDriverStandard(actor,{id,expectedRevision:revision,commandId,status,correctFare:true,sponsor:{...sponsor,reviewedFareCents:amount,...extra}},now+40*minute);
+ assert.equal((await amend(2,'ACCEPTED',2200,'wrong-payer',{accountId:'other'})).status,'conflict');
+ const first=await amend(2,'ACCEPTED',2200,'fare-a');assert.equal(first.status,'updated');
+ assert.deepEqual(await amend(2,'ACCEPTED',2200,'fare-a'),first);
+ assert.equal(JSON.parse(db.prepare('SELECT previous_canonical FROM venue_fare_amendments').get().previous_canonical).fareCents,2050);
+ assert.equal((await transition('PICKED_UP',3,now+10*minute)).status,'updated');
+ assert.equal((await transition('COMPLETED',4,now+30*minute)).status,'updated');
+ const corrected=await amend(5,'COMPLETED',2400,'fare-b');assert.equal(corrected.status,'updated');
+ assert.equal(JSON.parse(db.prepare('SELECT record FROM venue_receivables').get().record).fareCents,2400);
+ assert.equal(JSON.parse(db.prepare('SELECT previous_receivable FROM venue_fare_amendments WHERE prior_revision=5').get().previous_receivable).fareCents,2200);
+ assert.equal(readDriverPayment(c.sql,id).recordedOutstandingCents,2400);
+ db.prepare("UPDATE venue_receivables SET state='frozen' WHERE booking_id=?").run(id);
+ assert.equal((await amend(6,'COMPLETED',2500,'fare-c')).status,'conflict');
+ assert.equal(JSON.parse(db.prepare('SELECT record FROM venue_receivables').get().record).fareCents,2400);
+});
