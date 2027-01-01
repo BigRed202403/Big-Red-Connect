@@ -1,4 +1,4 @@
-import {centralServiceDate} from './venue-billing.mjs';
+import {centralServiceDate,venueWeek} from './venue-billing.mjs';
 import {excursionView} from './booking-view.mjs';
 import {createVenueAccountManager,venueManagerPath,venueManagerEnabled} from './venue-account-manager.mjs';
 import {createVenueAccountManagerHost} from './venue-account-manager-host.mjs';
@@ -26,7 +26,7 @@ import {standardSettlementEnabled,readStandardSettlement,settleStandardReceived,
 // The public entrypoint is a strict router; private SQLite namespaces are never
 // forwarded directly. All configuration values come from Worker bindings.
 import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
-import {createPrivateDispatchReadHost} from './private-dispatch-read.mjs';
+import {createPrivateDispatchReadHost,normalizeDispatchLookup,lookupCanonicalBookings,normalizeVenueStatusQuery,venueBalancePreview} from './private-dispatch-read.mjs';
 import {createPrivateDispatchWriteHost} from './private-dispatch-write.mjs';
 import {BookingCoordinator} from './booking-coordinator.mjs';
 import {RiderProfileStore} from './rider-profile-store.mjs';
@@ -114,7 +114,7 @@ export class ProductionBookingCoordinator extends DurableObject{
   // One server-side claim per booking prevents repeated paid routing calls across devices.
   const claimed=await this.impl.storage.transaction(async txn=>{const prior=await txn.get(key);if(prior&&(Number.isSafeInteger(prior.minutes)||prior.version===2))return {prior};await txn.put(key,{version:2,pending:true});return {created:true}});
   if(claimed.prior)return {minutes:Number.isSafeInteger(claimed.prior.minutes)?claimed.prior.minutes:null,pending:claimed.prior.pending===true};
-  try{const estimate=await resolveProductionPickup({pickupAddress:view.itinerary.pickup,actor,hq:{lat:35.31810,lng:-97.49453},routeTransport:createPrivateRouteTransport(this.bindings.PRIVATE_ROUTING),reserveBudget:({owner,calls})=>this.impl.reserveStandardRouteBudget(owner,calls)});const minutes=estimate.pickupTravelMinutes??null;await this.impl.storage.put(key,{version:2,minutes});return {minutes}}catch{await this.impl.storage.put(key,{version:2,minutes:null});return {minutes:null}}
+  try{const estimate=await resolveProductionPickup({pickupAddress:view.itinerary.pickup,actor,hq:{lat:35.31810,lng:-97.49453},routeTransport:createPrivateRouteTransport(this.bindings.PRIVATE_ROUTING),reserveBudget:({owner,calls})=>owner==='rider-admin-manual'?this.impl.standardRouteBudget.reserveManualOwner(calls):false});const minutes=estimate.pickupTravelMinutes??null;await this.impl.storage.put(key,{version:2,minutes});return {minutes}}catch{await this.impl.storage.put(key,{version:2,minutes:null});return {minutes:null}}
  }
  #check(){if(!standardReady(this.bindings))throw Error('Standard bookings unavailable')}
  // The clock is read within the production object, not from HTTP bodies.
@@ -153,6 +153,21 @@ export class ProductionBookingCoordinator extends DurableObject{
  readOwnedStandard(...args){this.#check();return this.impl.readOwnedStandard(...args)}
  listOwnedStandard(...args){this.#check();return this.impl.listOwnedStandard(...args)}
  async cancelOwnedStandard(owner,id){this.#check();await this.impl.scheduleNotices();return this.impl.cancelOwnedStandard(owner,id)}
+ async lookupPrivateDispatch(actor,query){
+  if(!standardReady(this.bindings)||!ownerMatches(actor,this.bindings)||this.bindings.EXCURSION_PRIVATE_DISPATCH_READ_ENABLED!=='true')return null;
+  const q=normalizeDispatchLookup(query);if(!q)return null;
+  let linked=null;
+  if(q.phone){try{const r=await this.bindings.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).resolveManualRider(actor,q.phone);if(r?.phone===q.phone&&typeof r.riderId==='string'&&/^rider-[A-Za-z0-9_-]{1,122}$/.test(r.riderId))linked=r.riderId}catch{/* Standard exact phone search remains available without identity resolution. */}}
+  return lookupCanonicalBookings(this.impl.sql,query,linked);
+ }
+ async readPrivateVenueStatus(actor,query){
+  if(!standardReady(this.bindings)||!ownerMatches(actor,this.bindings)||this.bindings.EXCURSION_PRIVATE_DISPATCH_READ_ENABLED!=='true'||!venueManagerEnabled(this.bindings))return null;
+  const q=normalizeVenueStatusQuery(query);if(!q)return null;
+  const list=await (await this.#manager()).command(actor,{action:'list'});if(list?.status!=='ok'||!Array.isArray(list.accounts))return null;
+  const period=q.periodStart??venueWeek(centralServiceDate(Date.now())).start;
+  const accounts=list.accounts.filter(a=>typeof a.id==='string'&&typeof a.name==='string'&&(a.id.toLowerCase()===q.query||a.name.toLowerCase().includes(q.query))).map(a=>({accountId:a.id,name:a.name,status:a.status,requestersConfirmed:a.requestersConfirmed===true,termsConfirmed:a.termsConfirmed===true,representatives:Array.isArray(a.representatives)?a.representatives.map(r=>({name:r.name,phone:r.phone})):[],billingEmail:a.billingEmail??null,fareApprovalThresholdCents:a.fareApprovalThresholdCents??null,customerConfigured:!!a.customerId,globalVenueBillingEnabled:venueProviderEnabled(this.bindings),balance:venueBalancePreview(this.impl.sql,a,period)}));
+  return {status:'ok',accounts};
+ }
  readPrivateDispatchSlots(actor){this.#check();if(!ownerMatches(actor,this.bindings))return null;return this.impl.readPrivateDispatchSlots(actor)}
  readPrivateExcursion(actor,id){if(!ownerReviewReady(this.bindings)||!ownerMatches(actor,this.bindings))return null;const row=this.impl.readOwnerExcursionAmendment(actor,id);return row?{...excursionView(row.booking,row.revision,Date.now()),...this.impl.readOwnerExcursionContact(actor,id)}:null}
  readDriverStandard(actor,id){this.#check();if(!ownerMatches(actor,this.bindings))return null;return this.impl.readDriverStandard(actor,id)}
@@ -233,7 +248,7 @@ export class ProductionBookingCoordinator extends DurableObject{
    let pricing=null;
    const old=row?.booking,patch=command.patch;
    if(row?.revision===command.expectedRevision&&old&&patch&&!['active','completed','cancelled','expired','awaiting_balance'].includes(old.status)&&(patch.pickupMs!==undefined&&patch.pickupMs!==old.pickupMs||patch.durationMinutes!==undefined&&patch.durationMinutes!==old.durationMinutes||patch.pickup!==undefined&&patch.pickup!==old.itinerary.pickup)){
-    const env=this.bindings,resolvePricing=createProductionExcursionPricing({venues:reviewedExcursionVenues(env.EXCURSION_REVIEWED_VENUES),routeTransport:createPrivateRouteTransport(env.PRIVATE_ROUTING),hq:{lat:35.31810,lng:-97.49453},reserveBudget:({owner,calls})=>this.impl.reserveStandardRouteBudget(owner,calls)});
+    const env=this.bindings,resolvePricing=createProductionExcursionPricing({venues:reviewedExcursionVenues(env.EXCURSION_REVIEWED_VENUES),routeTransport:createPrivateRouteTransport(env.PRIVATE_ROUTING),hq:{lat:35.31810,lng:-97.49453},reserveBudget:({owner,calls})=>owner==='rider-admin-manual'?this.impl.standardRouteBudget.reserveManualOwner(calls):false});
     const result=await resolvePricing({draft:{pickupMs:patch.pickupMs??old.pickupMs,durationMinutes:patch.durationMinutes??old.durationMinutes,passengers:patch.passengers??old.passengers,itinerary:{...old.itinerary,pickup:patch.pickup??old.itinerary.pickup,venueId:old.itinerary.venueId??'custom'}},actor,env,now:Date.now()});
     pricing={...result,minimumMinutes:result.highDemand?120:60};
    }
@@ -381,7 +396,7 @@ export class PrivateDispatchReads extends WorkerEntrypoint {
   const env=normalizeProductionEnv(this.env);
   if(!standardReady(env)||env.EXCURSION_PRIVATE_DISPATCH_READ_ENABLED!=='true'||!ownerEmail(env))return hidden();
   const coordinator=standardBookingCoordinatorBinding(env),actor={id:ownerEmail(env),role:'owner'};
-  return createPrivateDispatchReadHost({list:()=>coordinator.listDriverStandard(actor),read:id=>coordinator.readDriverStandard(actor,id),readExcursion:id=>coordinator.readPrivateExcursion(actor,id),slots:()=>coordinator.readPrivateDispatchSlots(actor),excursions:()=>coordinator.readOperationalBoard(actor),isReady:()=>true})(req,env);
+  return createPrivateDispatchReadHost({list:()=>coordinator.listDriverStandard(actor),read:id=>coordinator.readDriverStandard(actor,id),readExcursion:id=>coordinator.readPrivateExcursion(actor,id),slots:()=>coordinator.readPrivateDispatchSlots(actor),excursions:()=>coordinator.readOperationalBoard(actor),lookup:q=>coordinator.lookupPrivateDispatch(actor,q),venueStatus:q=>coordinator.readPrivateVenueStatus(actor,q),isReady:()=>true})(req,env);
  }
 }
 
@@ -398,6 +413,13 @@ export class PrivateDispatchWrites extends WorkerEntrypoint {
    const resolveWindow=createVerifiedStandardWindowResolver({bufferMinutes:intConfig(env.EXCURSION_STANDARD_BUFFER_MINUTES)});
    function routeResolver(){return createGoogleStandardRouteResolver({routeTransport:createPrivateRouteTransport(env.PRIVATE_ROUTING),hq:{lat:35.31810,lng:-97.49453},eventPlaceIds:parseIds(env.EXCURSION_EVENT_PLACE_IDS),airportPlaceIds:parseIds(env.EXCURSION_AIRPORT_PLACE_IDS||'[]'),reserveBudget:({owner,calls})=>owner==='rider-admin-manual'?coordinator.reserveOwnerManualRouteBudget(actor,calls):false,resolvePositionOrigin:createTrustedManualPosition({locationService:env.DRIVER_LOCATION})})}
    return createPrivateDispatchWriteHost({origin,isReady:privateWritesReady,
+    manualExcursion:(r,e)=>{
+     if(!ownerManualExcursionReady(e))return hidden();
+     const venues=reviewedExcursionVenues(env.EXCURSION_REVIEWED_VENUES),resolvePricing=createProductionExcursionPricing({venues,routeTransport:createPrivateRouteTransport(env.PRIVATE_ROUTING),hq:{lat:35.31810,lng:-97.49453},reserveBudget:({owner,calls})=>owner==='rider-admin-manual'?coordinator.reserveOwnerManualRouteBudget(actor,calls):false});
+     return createManualExcursionHost({origin,authenticate,isReady:ownerManualExcursionReady,service:createManualExcursionService({coordinator,resolvePricing,resolveReviewedRider:(a,phone)=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).resolveManualRider(a,phone)})})(r,e);
+    },
+    timingExcursion:createOperationalAdminHost({origin,authenticateOwner:authenticate}),
+    cancellationExcursion:createExcursionCancellationHost({origin,role:'owner',authenticate,isReady:paymentReady,dispatch:(a,command)=>coordinator.executeExcursionCancellation(a,command)}),
     manual:(r,e)=>createManualStandardBookingHost({origin,authenticate,isReady:privateWritesReady,service:createManualStandardBookingService({coordinator,resolveRoute:routeResolver(),resolveReviewedRider:(a,phone)=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).resolveManualRider(a,phone)})})(r,e),
     edit:(r,e)=>createSecureStandardEditHost({origin,authenticate,isReady:privateWritesReady,service:createSecureStandardEditService({coordinator,resolveRoute:routeResolver(),resolveWindow,reviewedContactAvailable:true})})(r,e),
     paymentReview:createProductionSharedPaymentHost({origin,authenticate,dispatch:(a,b)=>coordinator.runSharedPayment(a,b)}),
@@ -458,7 +480,7 @@ export default {
    if(u.pathname==='/secure-admin/excursions/manual'){
     if(!ownerManualExcursionReady(env))return hidden();
     const coordinator=standardBookingCoordinatorBinding(env),venues=reviewedExcursionVenues(env.EXCURSION_REVIEWED_VENUES);
-    const resolvePricing=createProductionExcursionPricing({venues,routeTransport:createPrivateRouteTransport(env.PRIVATE_ROUTING),hq:{lat:35.31810,lng:-97.49453},reserveBudget:({owner,calls})=>coordinator.reserveStandardRouteBudget(owner,calls)});
+    const resolvePricing=createProductionExcursionPricing({venues,routeTransport:createPrivateRouteTransport(env.PRIVATE_ROUTING),hq:{lat:35.31810,lng:-97.49453},reserveBudget:({owner,calls})=>owner==='rider-admin-manual'?coordinator.reserveOwnerManualRouteBudget({id:ownerEmail(env),role:'owner'},calls):false});
     const service=createManualExcursionService({coordinator,resolvePricing,resolveReviewedRider:(actor,phone)=>env.RIDER_AUTH_PRIVATE.getByName(PRODUCTION_RIDER_AUTH_OBJECT).resolveManualRider(actor,phone)});
     return createManualExcursionHost({origin,authenticate,service,isReady:ownerManualExcursionReady})(req,env);
    }
