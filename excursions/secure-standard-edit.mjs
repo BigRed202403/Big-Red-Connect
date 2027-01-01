@@ -48,7 +48,7 @@ export function createSecureStandardEditService({coordinator,resolveRoute,resolv
    if(!Array.isArray(points?.stops)||points.stops.length!==d.stops.length)throw Error('Invalid itinerary');
    Object.assign(changes,{type,scheduledFor:d.scheduledFor,pickup:{...verified(points.pickup,d.pickup),gate:before.pickup?.gate||''},dropoff:verified(points.dropoff,d.dropoff),stops:points.stops.map((p,i)=>verified(p,d.stops[i])),metrics:{miles:q.miles,minutes:Math.max(1,q.minutes)},pricing:{...before.pricing,estimate:q.estimateCents/100,travelFee:q.travelFeeCents/100}});
    Object.assign(changes.metadata,{estimateFare:q.estimateCents/100,estimateMiles:q.miles,estimateMinutes:q.minutes,estimateTravelFee:q.travelFeeCents/100,estimateStopFee:(q.stopFeeCents??0)/100,estimateBase:q.baseCents===undefined?null:q.baseCents/100,estimateIsExtended:q.extendedTrip,estimateAvailabilityConfirmationRequired:q.extendedTrip,verifiedPositioningMinutes:q.positioningMinutes,extendedTrip:q.extendedTrip,availabilityConfirmationRequired:q.extendedTrip,planBy:manual?'pickup':before.metadata?.planBy||'pickup',...(q.origin?{pricingOrigin:q.origin}:{})});
-   if(before.status==='ACCEPTED')window=await resolveWindow({booking:{...before,...changes},actor,now});
+   if(before.status==='ACCEPTED'||active)window=await resolveWindow({booking:{...before,...changes},actor,now});
   }
   return coordinator.editDriverStandard(actor,{id:input.id,expectedRevision:input.expectedRevision,commandId:input.commandId,changes,...(window?{window}:{})});
  };
