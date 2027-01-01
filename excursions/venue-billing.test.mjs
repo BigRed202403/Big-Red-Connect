@@ -117,3 +117,34 @@ test('independent payment reconciliation refuses mismatch and flags refund for r
  m.payment('payment01',2050);m.mutateInvoice(v=>{v.status='PAID';v.payment_requests[0].total_completed_amount_money.amount=2050;});assert.equal((await s.reconcile(args)).status,'paid');
  m.payment('payment01',2050,10);assert.equal((await s.reconcile(args)).status,'review');
 });
+
+test('explicit read-only provider inspection verifies exact existing customer, order lines and absence/presence of draft without writes',async()=>{
+ const m=mock(),p=plan(input(),input('ride02',500)),s=createSquareVenueInvoices(config(m)),o=await s.createOrder({plan:p,customerId,authorization});
+ const {venueEmailHash}=await import('./venue-billing.mjs');const email='billing@example.test',emailHash=await venueEmailHash(email);
+ let search=[],mode='normal',readCalls=[];
+ const read=async(url,options)=>{const path=new URL(url).pathname.slice(3),method=options.method,body=options.body?JSON.parse(options.body):null;readCalls.push({path,method,body});
+  assert.ok(method==='GET'||method==='POST'&&path==='/invoices/search','only provider reads allowed');
+  if(path==='/customers/'+customerId)return Response.json({customer:{id:customerId,company_name:'Fixture Bar',given_name:'Fixture',family_name:'Representative',email_address:email,phone_number:'private phone'}});
+  if(path==='/invoices/search'){
+   assert.deepEqual(body.query.filter,{location_ids:[locationId],customer_ids:[customerId]});
+   if(mode==='paged')return Response.json({invoices:[],cursor:body.cursor?'cursor-two':'cursor-one'});
+   return Response.json({invoices:search});
+  }
+  return await m.fetcher(url,options);
+ };
+ const inspection=createSquareVenueInvoices({...config(m),environment:'production',liveEnabled:false,fetcher:read});
+ const args={owner:actor,accountId:account.id,periodStart,customerId,batch:{accountId:account.id,periodStart,customerId,orderId:o.id,syncedPlan:p},recipientEmailHash:emailHash};
+ let result=await inspection.inspectVenueWeek(args);
+ assert.equal(result.status,'provider_verified');assert.deepEqual(result.customer,{companyName:'Fixture Bar',contactName:'Fixture Representative',customerMappingVerified:true,billingEmailConfigured:true,billingEmailMatches:true});
+ assert.deepEqual(result.order,{state:'OPEN',totalCents:2550,lineCount:2,matchesSyncedPlan:true});assert.deepEqual(result.invoice,{exists:false,status:'no_matching_invoice'});assert.equal(result.invoiceSearchComplete,true);
+ assert.ok(!JSON.stringify(result).includes(email));assert.ok(!JSON.stringify(result).includes(customerId));assert.ok(!JSON.stringify(result).includes(o.id));assert.ok(!JSON.stringify(result).includes('private phone'));
+ await assert.rejects(inspection.inspectVenueWeek({...args,owner:{role:'rider',id:'forged'}}));
+ let d=await s.createDraft({plan:p,customerId,orderId:o.id,dueDate:terms.dueDate,authorization:terms});search=[d];
+ result=await inspection.inspectVenueWeek({...args,batch:{...args.batch,invoiceId:d.id,terms}});
+ assert.equal(result.status,'provider_verified');assert.equal(result.invoice.exists,true);assert.equal(result.invoice.status,'DRAFT');assert.equal(result.invoice.amountCents,2550);assert.equal(result.invoice.paidCents,0);
+ result=await inspection.inspectVenueWeek(args);assert.equal(result.status,'review_required');assert.ok(result.issues.includes('unmapped_provider_invoice'));
+ search=[d,{...d,id:'duplicate'}];result=await inspection.inspectVenueWeek(args);assert.ok(result.issues.includes('multiple_weekly_invoice_matches'));
+ mode='paged';result=await inspection.inspectVenueWeek(args);assert.equal(result.invoiceSearchComplete,false);assert.equal(result.invoice,null);assert.ok(result.issues.includes('invoice_search_incomplete'));
+ mode='normal';search=[];m.mutateOrder(x=>x.total_money.amount++);result=await inspection.inspectVenueWeek(args);assert.equal(result.status,'review_required');assert.equal(result.order,null);assert.ok(result.issues.includes('order_not_verified'));
+ assert.ok(readCalls.every(x=>x.method==='GET'||x.path==='/invoices/search'));
+});
