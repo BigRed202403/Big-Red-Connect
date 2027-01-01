@@ -176,7 +176,7 @@ export class StandardRiderBookingStore{
    command.input={...command.input,fareCents,paymentMethod};
   }else if(fareCents!==undefined||paymentMethod!==undefined)return {status:'conflict'};
   let applied;
-  if(command){if(bufferOverride){if(!ownerCanOverrideCompletedStandardBuffer||command.action!=='standard_reserve')return {status:'conflict'};command.input.bufferOverride=true;}const result=this.commitDispatch(command,now,{ownerCanOverrideCompletedStandardBuffer,ownerVenueApproved:!!venueApproval});applied=result;if(result?.ok!==true)return {status:result?.error==='completed standard buffer approval required'?'buffer_override_required':'conflict'};}
+  if(command){if(bufferOverride){if(!ownerCanOverrideCompletedStandardBuffer||command.action!=='standard_reserve')return {status:'conflict'};command.input.bufferOverride=true;}const result=this.commitDispatch(command,now,{ownerCanOverrideCompletedStandardBuffer,ownerVenueApproved:!!venueApproval,ownerCorrection:reopenCorrection});applied=result;if(result?.ok!==true)return {status:result?.error==='completed standard buffer approval required'?'buffer_override_required':'conflict'};}
   const revision=row.revision+1;
   if(venueApproval)this.venueStore.recordApproval(venueApproval,sponsor.inquiryId);
   if(existingVenue&&nextStatus==='PICKED_UP')this.venueStore.markPickup(row.id,now);
