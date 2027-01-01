@@ -40,7 +40,11 @@ export function standardDispatchTransition({before,after,window,revision,command
   if(closed.has(b))return command('standard_cancel');
  }
  if(active.has(a)){
-  if(active.has(b))return null;
+  if(active.has(b)){
+   if(!window)return null;
+   if(a!==b||!validWindow(window,now))throw Error('Invalid active amendment window');
+   return command('standard_extend_active',{endMs:window.endMs});
+  }
   if(b==='COMPLETED')return command('standard_finish');
   if(closed.has(b))return command('standard_abort');
  }
