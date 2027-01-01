@@ -1,0 +1,15 @@
+--- a/dispatch-automation.js
++++ b/dispatch-automation.js
+@@ -2320,9 +2320,9 @@
+     // Owner-account Workflow only. The public HTTP dispatcher never exposes
+     // these scoped private read queries or the venue registry.
+     if (['findRides','venueStatus'].includes(p?.operation)) {
+-      const keys=p.operation==='findRides'?['name','phone','date','status','limit']:['query','periodStart'];
+-      if(!dispatchKeys(p,['operation','query'])||!object(p.query)||Object.keys(p.query).some(k=>!keys.includes(k))||Object.entries(p.query).some(([k,v])=>k==='limit'?!Number.isSafeInteger(v)||v<1||v>20:typeof v!=='string'||v.length>100))return {ok:false,status:400,error:'Invalid scoped owner lookup'};
+-      return step.do('private scoped owner lookup',{retries:{limit:0,delay:'1 second'},timeout:'30 seconds'},async()=>{
++      const keys=p.operation==='findRides'?['name','phone','date','status','limit']:['query','periodStart','provider'];
++      if(!dispatchKeys(p,['operation','query'])||!object(p.query)||(p.operation==='venueStatus'&&p.query.provider!==undefined&&p.query.provider!=='verify')||Object.keys(p.query).some(k=>!keys.includes(k))||Object.entries(p.query).some(([k,v])=>k==='limit'?!Number.isSafeInteger(v)||v<1||v>20:typeof v!=='string'||v.length>100))return {ok:false,status:400,error:'Invalid scoped owner lookup'};
++      return step.do('private scoped owner lookup',{retries:{limit:0,delay:'1 second'},timeout:p.query.provider==='verify'?'60 seconds':'30 seconds'},async()=>{
+         if(!this.env.DISPATCH_BOOKINGS)return {ok:false,status:503,error:'Private lookup unavailable'};
+         const query=new URLSearchParams({scope:p.operation==='findRides'?'lookup':'venueStatus',...p.query});
+         const response=await this.env.DISPATCH_BOOKINGS.fetch(SERVICES.bookings+'/api/driver/bookings?'+query.toString(),{method:'GET',headers:{'Accept':'application/json'}});
