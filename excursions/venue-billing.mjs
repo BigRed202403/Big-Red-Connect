@@ -23,6 +23,18 @@ export function venueWeek(date){
  const ms=dateMs(date),start=ms-((new Date(ms).getUTCDay()+6)%7)*day;
  return Object.freeze({start:dateAt(start),end:dateAt(start+6*day),close:dateAt(start+7*day)});
 }
+// The authorized recipient address remains in the encrypted registry. Persist only
+// its normalized digest in weekly invoice terms and compare provider snapshots.
+export async function venueEmailHash(value){
+ if(typeof value!=='string'||value.length>254||value.trim()!==value||!/^\S+@[^\s@]+\.[^\s@]+$/.test(value))return null;
+ const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value.toLowerCase()));
+ return Array.from(new Uint8Array(bytes),v=>v.toString(16).padStart(2,'0')).join('');
+}
+export const validVenueEmailHash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+export function autoVenueSendWindow(periodStart,now){
+ const week=venueWeek(periodStart);
+ return week.start===periodStart&&centralServiceDate(now)===week.close&&Number(new Intl.DateTimeFormat('en-US',{timeZone:'America/Chicago',hour:'numeric',hourCycle:'h23'}).format(new Date(now)))>=9;
+}
 // The caller supplies only private account configuration after owner-authorized
 // requester review, rather than sourcing payer identity from phone or text.
 export function approveVenuePayer({actor,booking,revision,account,requesterVerified,sponsorshipConfirmed,reviewedFareCents,now}={}){

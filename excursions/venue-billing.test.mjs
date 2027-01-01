@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {centralServiceDate,venueWeek,approveVenuePayer,venueReceivable,VenueReceivableStore,venueBatch,venueIdempotencyKey} from './venue-billing.mjs';
+import {centralServiceDate,venueWeek,venueEmailHash,autoVenueSendWindow,approveVenuePayer,venueReceivable,VenueReceivableStore,venueBatch,venueIdempotencyKey} from './venue-billing.mjs';
 import {createSquareVenueInvoices} from './square-venue-invoices.mjs';
 const actor={role:'owner',id:'fixture-owner'},account={id:'test-venue',active:true},customerId='synthetic-customer',locationId='synthetic-location',merchantId='synthetic-merchant';
 const start=Date.parse('2026-12-28T06:01:00Z'),complete=start+3600000;
@@ -56,25 +56,25 @@ test('stable scoped keys and duplicate lines rejected',async()=>{
  const a=await venueIdempotencyKey('line','ride01');assert.equal(a.length,45);assert.equal(a,await venueIdempotencyKey('line','ride01'));assert.notEqual(a,await venueIdempotencyKey('order','ride01'));
 });
 function mock(){
- let order,invoice,payments={},calls=[],dropCreate=false;
+ let order,invoice,payments={},calls=[],dropCreate=false,email='billing@example.test';
  const response=x=>Response.json(x);
  const fetcher=async(url,options)=>{
   const p=new URL(url).pathname.slice(3),method=options.method,b=options.body?JSON.parse(options.body):null;calls.push({p,method,b});
   if(p==='/locations/'+locationId)return response({location:{id:locationId,currency:'USD',status:'ACTIVE',merchant_id:merchantId}});
-  if(p==='/customers/'+customerId)return response({customer:{id:customerId}});
+  if(p==='/customers/'+customerId)return response({customer:{id:customerId,email_address:email}});
   if(p==='/orders/search')return response({orders:[]});
   if(p==='/invoices'&&method==='GET')return response({invoices:[]});
   const setOrder=lines=>{const line_items=lines.map(l=>({...l,total_money:l.base_price_money}));return {...order,line_items,total_money:{amount:line_items.reduce((n,l)=>n+l.base_price_money.amount,0),currency:'USD'}};};
   if(p==='/orders'&&method==='POST'){if(!order){order={...b.order,id:'order01',version:1};order=setOrder(order.line_items);}if(dropCreate){dropCreate=false;throw Error('lost response')}return response({order});}
   if(p==='/orders/order01'&&method==='PUT'){assert.equal(b.order.version,order.version);order=setOrder([...order.line_items,...b.order.line_items]);order.version++;return response({order});}
   if(p==='/orders/order01')return response({order});
-  if(p==='/invoices'&&method==='POST'){if(!invoice){invoice={...b.invoice,id:'inv:fixture',status:'DRAFT',version:0,payment_requests:b.invoice.payment_requests.map(r=>({...r,computed_amount_money:order.total_money,total_completed_amount_money:{amount:0,currency:'USD'}}))};}return response({invoice});}
+  if(p==='/invoices'&&method==='POST'){if(!invoice){invoice={...b.invoice,primary_recipient:{...b.invoice.primary_recipient,email_address:email},id:'inv:fixture',status:'DRAFT',version:0,payment_requests:b.invoice.payment_requests.map(r=>({...r,computed_amount_money:order.total_money,total_completed_amount_money:{amount:0,currency:'USD'}}))};}return response({invoice});}
   if(p==='/invoices/inv%3Afixture/publish'){assert.equal(b.version,invoice.version);invoice={...invoice,status:'UNPAID',version:invoice.version+1};return response({invoice});}
   if(p==='/invoices/inv%3Afixture')return response({invoice});
   if(p.startsWith('/payments/'))return response({payment:payments[p.split('/').at(-1)]});
   throw Error('Unexpected path '+p);
  };
- return {fetcher,calls,order:()=>order,invoice:()=>invoice,mutateOrder:f=>f(order),mutateInvoice:f=>f(invoice),dropCreate:()=>dropCreate=true,payment:(id,n,refund=0)=>payments[id]={id,order_id:'order01',location_id:locationId,status:'COMPLETED',amount_money:{amount:n,currency:'USD'},total_money:{amount:n,currency:'USD'},refunded_money:{amount:refund,currency:'USD'}}};
+ return {fetcher,calls,setEmail:v=>email=v,order:()=>order,invoice:()=>invoice,mutateOrder:f=>f(order),mutateInvoice:f=>f(invoice),dropCreate:()=>dropCreate=true,payment:(id,n,refund=0)=>payments[id]={id,order_id:'order01',location_id:locationId,status:'COMPLETED',amount_money:{amount:n,currency:'USD'},total_money:{amount:n,currency:'USD'},refunded_money:{amount:refund,currency:'USD'}}};
 }
 const authorization={verified:true,accountId:account.id,customerId};
 const acceptedPaymentMethods={card:true,square_gift_card:false,bank_account:false,buy_now_pay_later:false,cash_app_pay:true};
@@ -128,4 +128,27 @@ test('manual sponsorship reference is unique, atomic and linked to completed ven
  assert.equal(ledger.approval('ride02'),null);assert.equal(ledger.approval('ride03'),null);
  s.transactionSync(()=>{ledger.markPickup(v.approval.bookingId,start);ledger.journal(v)});
  assert.equal(ledger.freeze({actor,accountId:account.id,periodStart,now:close}).totalCents,2050);
+});
+
+
+test('automatic email is restricted to exact Central Monday after 9 AM including DST',()=>{
+ assert.equal(autoVenueSendWindow('2026-12-28',Date.parse('2027-01-04T14:59:59Z')),false);
+ assert.equal(autoVenueSendWindow('2026-12-28',Date.parse('2027-01-04T15:00:00Z')),true);
+ assert.equal(autoVenueSendWindow('2026-12-28',Date.parse('2027-01-05T06:00:00Z')),false);
+ assert.equal(autoVenueSendWindow('2026-03-02',Date.parse('2026-03-09T14:00:00Z')),true);
+});
+test('Square email draft and auto publish verify customer and snapshot, never charge and never resend',async()=>{
+ const m=mock(),s=createSquareVenueInvoices({...config(m),autoEmailAccount:account.id}),p=plan(input()),o=await s.createOrder({plan:p,customerId,authorization});
+ const hash=await venueEmailHash('Billing@example.test'),emailTerms={...terms,deliveryMethod:'EMAIL',recipientEmailHash:hash};
+ m.setEmail('wrong@example.test');await assert.rejects(s.createDraft({plan:p,customerId,orderId:o.id,dueDate:terms.dueDate,authorization:emailTerms}));
+ assert.equal(m.calls.filter(x=>x.p==='/invoices'&&x.method==='POST').length,0);
+ m.setEmail('billing@example.test');const d=await s.createDraft({plan:p,customerId,orderId:o.id,dueDate:terms.dueDate,authorization:emailTerms});
+ assert.equal(d.delivery_method,'EMAIL');assert.equal(d.payment_requests[0].automatic_payment_source,'NONE');assert.equal(d.store_payment_method_enabled,false);
+ const args={plan:p,customerId,orderId:o.id,invoiceId:d.id,dueDate:terms.dueDate,expectedVersion:d.version,approval:{...emailTerms,actor,automaticWeeklyEmail:true,invoiceId:d.id,invoiceVersion:d.version,totalCents:p.totalCents,periodStart}};
+ m.mutateInvoice(v=>v.primary_recipient.email_address='wrong@example.test');await assert.rejects(s.publishReviewed(args));m.mutateInvoice(v=>v.primary_recipient.email_address='billing@example.test');
+ m.setEmail('wrong@example.test');await assert.rejects(s.publishReviewed(args));m.setEmail('billing@example.test');
+ assert.equal((await s.publishReviewed(args)).status,'published');assert.equal((await s.publishReviewed(args)).status,'already_published');
+ assert.equal(m.calls.filter(x=>x.p.endsWith('/publish')).length,1);
+ assert.ok(!m.calls.some(x=>x.method==='POST'&&x.p.startsWith('/payments')));
+ const r=await s.reconcile({plan:p,customerId,orderId:o.id,invoiceId:d.id,dueDate:terms.dueDate,paymentIds:[],merchantId,eventMerchantId:merchantId,deliveryMethod:'EMAIL',recipientEmailHash:hash});assert.equal(r.status,'outstanding');
 });
