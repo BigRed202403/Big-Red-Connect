@@ -152,7 +152,8 @@ export class StandardRiderBookingStore{
  #transition(row,nextStatus,{commandId,window,now,fareCents,paymentMethod,ownerCanOverrideCompletedStandardBuffer=false,bufferOverride=false,actor,sponsor,trustedVenue}){
   const before=JSON.parse(row.record);
   const activeCorrection=actor?.role==='owner'&&['ENROUTE','ARRIVED','PICKED_UP'].includes(before.status)&&['ACCEPTED','ENROUTE','ARRIVED'].includes(nextStatus)&&before.status!==nextStatus&&((before.status!=='PICKED_UP'&&nextStatus!=='ACCEPTED')||!this.venueStore?.approval(row.id));
-  if(!states.has(nextStatus)||(!allowed[before.status]?.includes(nextStatus)&&!activeCorrection))return {status:'conflict'};
+  const closedLabelCorrection=actor?.role==='owner'&&['CANCELLED','DECLINED'].includes(before.status)&&['CANCELLED','DECLINED'].includes(nextStatus)&&before.status!==nextStatus&&!this.venueStore?.approval(row.id);
+  if(!states.has(nextStatus)||(!allowed[before.status]?.includes(nextStatus)&&!activeCorrection&&!closedLabelCorrection))return {status:'conflict'};
   const lockRevision=this.sql.exec('SELECT revision FROM booking_state WHERE id=?',row.id).toArray()[0]?.revision||0;
   const after={...before,status:nextStatus,updatedAt:new Date(now).toISOString()};
   let venueApproval;
@@ -163,7 +164,7 @@ export class StandardRiderBookingStore{
   }
   if(existingVenue&&nextStatus==='COMPLETED'&&(actor?.role!=='owner'||before.status!=='PICKED_UP'||existingVenue.serviceStartMs===null||!noVenueTenderEvidence(this.sql,row.id)))return {status:'conflict'};
   let command;
-  try{command=standardDispatchTransition({before,after,window,revision:lockRevision,commandId,now})}catch{return {status:'conflict'}}
+  try{command=closedLabelCorrection?null:standardDispatchTransition({before,after,window,revision:lockRevision,commandId,now})}catch{return {status:'conflict'}}
   if(venueApproval){
    if(command?.action!=='standard_reserve')return {status:'conflict'};
    command.input={...command.input,fareCents:venueApproval.fareCents,payerKind:'venue'};
