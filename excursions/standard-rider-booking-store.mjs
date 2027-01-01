@@ -151,7 +151,8 @@ export class StandardRiderBookingStore{
  }
  #transition(row,nextStatus,{commandId,window,now,fareCents,paymentMethod,ownerCanOverrideCompletedStandardBuffer=false,bufferOverride=false,actor,sponsor,trustedVenue}){
   const before=JSON.parse(row.record);
-  if(!states.has(nextStatus)||!allowed[before.status]?.includes(nextStatus))return {status:'conflict'};
+  const activeCorrection=actor?.role==='owner'&&['ENROUTE','ARRIVED'].includes(before.status)&&['ENROUTE','ARRIVED'].includes(nextStatus)&&before.status!==nextStatus;
+  if(!states.has(nextStatus)||(!allowed[before.status]?.includes(nextStatus)&&!activeCorrection))return {status:'conflict'};
   const lockRevision=this.sql.exec('SELECT revision FROM booking_state WHERE id=?',row.id).toArray()[0]?.revision||0;
   const after={...before,status:nextStatus,updatedAt:new Date(now).toISOString()};
   let venueApproval;
