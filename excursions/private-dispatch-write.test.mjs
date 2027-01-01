@@ -61,3 +61,14 @@ test('assistant payment reconciliation is delegated to the existing authenticate
  for(const action of ['square_begin','square_refund_submit','forged'])assert.equal((await host(req({action}),{})).status,400);
  assert.equal((await host(req({action:'read',bookingId:'other'}),{})).status,400);
 });
+test('actual completed venue import keeps reviewed source and discards caller identity headers',async()=>{
+ const x=setup(),p='/api/admin/bookings/manual';
+ const body={action:'historicalVenueImport',draft:{venueSponsorshipRequired:true,scheduledFor:null,tracking:false},sourceReference:'ACfixture-history',serviceDate:'2027-01-01',confirmedCompleted:true,sponsor:{accountId:'fixture-venue',manualRequesterPhone:'+14055550123',requesterVerified:true,sponsorshipConfirmed:true,reviewedFareCents:2250}};
+ assert.equal((await x.request(p,'POST',{...body,confirmedCompleted:false})).status,400);
+ assert.equal((await x.request(p,'POST',{...body,sourceReference:'bad'})).status,400);
+ assert.equal((await x.request(p,'POST',{...body,riderId:'forged'})).status,400);
+ assert.equal(x.calls.length,0);
+ assert.equal((await x.request(p,'POST',body,{'Cf-Access-Jwt-Assertion':'forged'})).status,200);
+ assert.deepEqual(x.calls[0].body,body);
+ assert.equal(x.calls[0].headers['cf-access-jwt-assertion'],undefined);
+});
