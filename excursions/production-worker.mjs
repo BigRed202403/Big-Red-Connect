@@ -1,3 +1,4 @@
+import {centralServiceDate} from './venue-billing.mjs';
 import {excursionView} from './booking-view.mjs';
 import {createVenueAccountManager,venueManagerPath,venueManagerEnabled} from './venue-account-manager.mjs';
 import {createVenueAccountManagerHost} from './venue-account-manager-host.mjs';
@@ -124,6 +125,21 @@ export class ProductionBookingCoordinator extends DurableObject{
  findManualExcursion(actor,bookingId,requestHash){if(!ownerManualExcursionReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Manual excursion unavailable');return this.impl.findManualExcursion(actor,bookingId,requestHash)}
  async createManualExcursion(actor,riderId,requestHash,command,consent){if(!ownerManualExcursionReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Manual excursion unavailable');await this.impl.scheduleProjection();const result=this.impl.createManualExcursion(actor,riderId,requestHash,this.withoutPickupEstimate(command),consent);if(result.status==='requested'){await this.savePickupEstimate(command);try{await this.impl.flushProjection()}catch{}}return result}
  findManualStandard(actor,bookingId,draftHash){if(!manualReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Manual dispatch unavailable');return this.impl.findManualStandard(actor,bookingId,draftHash)}
+ findHistoricalVenue(actor,bookingId,draftHash,sourceReference){if(!manualReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Historical import unavailable');return this.impl.standardRiders.findHistoricalVenue(actor,bookingId,draftHash,sourceReference)}
+ async importHistoricalVenue(actor,command){
+  if(!manualReady(this.bindings)||!ownerMatches(actor,this.bindings)||!venueProviderEnabled(this.bindings))return {status:'conflict'};
+  return this.#withVenueLock(async()=>{
+   const s=command?.sponsor;
+   if(!s||typeof command.sourceReference!=='string'||!/^AC[A-Za-z0-9_-]{1,126}$/.test(command.sourceReference)||Object.hasOwn(s,'inquiryId'))return {status:'conflict'};
+   const manager=await this.#manager(),requester=await manager.manualRequester(actor,s.accountId,s.manualRequesterPhone),managed=await manager.sponsorship(s.accountId,s.reviewedFareCents,s.aboveThresholdApproved===true);
+   if(!requester||!managed||requester.activatedAt!==managed.activatedAt||command.serviceDate!==centralServiceDate(Date.now()))return {status:'conflict'};
+   const {manualRequesterPhone,...approval}=s;
+   await this.impl.scheduleNotices();await this.impl.scheduleProjection();
+   const result=this.impl.standardRiders.importHistoricalVenue(actor,{...command,sponsor:{...approval,inquiryId:command.sourceReference}},Date.now(),managed);
+   if(result?.status==='completed')try{await this.impl.flushProjection()}catch{}
+   return result;
+  });
+ }
  createManualStandard(actor,owner,draftHash,booking){if(!manualReady(this.bindings)||!ownerMatches(actor,this.bindings))throw Error('Manual dispatch unavailable');return this.impl.createManualStandard(actor,owner,draftHash,booking)}
  findStandardRequest(...args){this.#check();return this.impl.findStandardRequest(...args)}
  beginStandardQuote(owner,key){this.#check();return this.impl.beginStandardQuote(owner,key)}
