@@ -37,3 +37,12 @@ test('owner-assisted immediate ride reserves positioning and passenger time from
  assert.deepEqual(await resolve({booking:{...booking,type:'ASAP',source:'MANUAL',scheduledFor:null},now}),{startMs:now,endMs:now+35*m,bufferMs:5*m});
  await assert.rejects(resolve({booking:{...booking,type:'ASAP',source:'RIDE_REQUEST'},now}));
 });
+test('pending assignment requires verified owner sponsor and does not resolve a window',async()=>{
+ const {calls,run}=fixture(),p='?id='+booking.id;
+ const sponsor={accountId:'test-venue',manualRequesterPhone:'+14055550100',requesterVerified:true,sponsorshipConfirmed:true,reviewedFareCents:2000};
+ const body={status:'REQUESTED',commandId:'assign-1',expectedRevision:1,sponsor};
+ assert.equal((await run(p,{body,auth:false})).status,401);
+ for(const patch of [{sponsor:null},{sponsor:{...sponsor,requesterVerified:false}},{paymentMethod:'cash'},{bufferOverride:true}])assert.equal((await run(p,{body:{...body,...patch}})).status,400);
+ assert.equal((await run(p,{body})).status,200);
+ const c=calls.find(x=>x[0]==='transition')[2];assert.equal(c.status,'REQUESTED');assert.equal(c.window,undefined);assert.deepEqual(c.sponsor,sponsor);
+});

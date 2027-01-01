@@ -42,3 +42,9 @@ test('only exact requested owner ASAP can be excluded; other active unsafe rides
  assert.equal((await setup({rows:[asap],board:{bookings:[{}]}}).request(query)).status,409);
  assert.equal((await s.request(query+'&view=owner')).status,400);
 });
+test('pending payer is exposed only in direct owner read, never conflict inventory',async()=>{
+ const venuePending={accountId:'test-venue',approvedFareCents:2000,status:'pending_acceptance'};
+ const s=setup({rows:[{...row,booking:{...row.booking,venuePending}}]});
+ const direct=await (await s.request('/api/bookings/'+row.booking.id)).json();assert.deepEqual(direct.booking.venuePending,venuePending);
+ const conflict=await (await s.request('/api/driver/bookings?scope=active')).json();assert.equal(conflict[0].venuePending,undefined);
+});
