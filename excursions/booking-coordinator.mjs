@@ -1052,9 +1052,11 @@ export class BookingCoordinator extends ReservationLock {
    }else if(old?.kind==='standard'){
     if(c.action==='standard_extend_active'){
      const {endMs}=input;
-     if(old.status!=='active'||old.payerKind==='venue'||!whole(endMs)||endMs<=Math.max(old.window.endMs,now))return fail('invalid active standard extension');
-     next={...old,window:{...old.window,endMs}};
-     lock={action:'extend',id:c.id,endMs};
+     if(old.status!=='active'||old.payerKind==='venue'||!whole(endMs)||endMs<=now)return fail('invalid active standard amendment');
+     // Retain the existing protected window when the revised itinerary fits.
+     const protectedEndMs=Math.max(old.window.endMs,endMs);
+     next={...old,window:{...old.window,endMs:protectedEndMs}};
+     if(protectedEndMs>old.window.endMs)lock={action:'extend',id:c.id,endMs:protectedEndMs};
     }else if(c.action==='standard_reschedule'){
      const {startMs,endMs,bufferMs}=input;
      if(old.payerKind==='venue'||old.status!=='confirmed'||![startMs,endMs,bufferMs].every(whole))return fail('invalid standard reschedule');
