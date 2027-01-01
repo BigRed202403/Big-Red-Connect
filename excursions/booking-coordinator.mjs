@@ -1,4 +1,4 @@
-import {VenueReceivableStore,configuredVenueAccount} from './venue-billing.mjs';
+import {VenueReceivableStore,configuredVenueAccount,centralServiceDate} from './venue-billing.mjs';
 import {createLiveRefundAdapter} from './production-refunds.mjs';
 import {sharedPaymentView,readAlternatePaymentApproval,alternatePaymentProjection} from './shared-payment-view.mjs';
 import {SharedSquareCheckout} from './shared-square-checkout.mjs';
@@ -1035,7 +1035,10 @@ export class BookingCoordinator extends ReservationLock {
   let next,lock;
   const input=c.input||{};
   try{
-   if(c.action==='standard_reserve'){
+   if(c.action==='standard_reconcile_venue'){
+    if(old||c.expectedRevision!==0||options.ownerVenueReconciliation!==true||!this.standardRiders.isManaged(c.id)||!whole(input.fareCents)||input.fareCents===0||input.serviceDate!==centralServiceDate(now)||!nonempty(input.verifiedBy)||Object.keys(input).sort().join(',')!=='fareCents,serviceDate,verifiedBy'||sql.exec('SELECT id FROM reservations WHERE id=?',c.id).toArray().length)return fail('invalid historical venue completion');
+    next={id:c.id,kind:'standard',status:'completed',payerKind:'venue',fareCents:input.fareCents,paidCents:0,paymentStatus:'venue_balance_due',finalFare:paymentQuote({rideKind:'standard',fareCents:input.fareCents}),historicalCompletion:{serviceDate:input.serviceDate,reconciledAt:now,verifiedBy:input.verifiedBy}};
+   }else if(c.action==='standard_reserve'){
     if(old)return fail('booking exists');
     const {startMs,endMs,bufferMs}=input;
     if(![startMs,endMs,bufferMs].every(whole))return fail('invalid standard window');

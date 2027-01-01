@@ -136,3 +136,28 @@ test('pending sponsorship cannot attach to ordinary rides and is invalidated by 
  assert.equal(db.prepare('SELECT count(*) n FROM standard_pending_venue').get().n,0);
  assert.equal(db.prepare('SELECT count(*) n FROM venue_receivables').get().n,0);
 });
+test('historical owner-confirmed venue completion is atomic, no slot, no passenger tender, one receivable',async t=>{
+ const {c,db,id,window}=fixture(t,true,true);
+ const other={id:'reserved-ride',type:'ASAP',source:'MANUAL',status:'REQUESTED',createdAt:new Date(now).toISOString(),updatedAt:new Date(now).toISOString(),rider:{riderId:null,name:'Other',phone:'4055550101'},pricing:{estimate:20},metrics:{minutes:20},metadata:{verifiedPositioningMinutes:10}};
+ assert.equal(c.createManualStandard(actor,null,'b'.repeat(64),other).status,'requested');
+ assert.equal((await c.transitionDriverStandard(actor,{id:other.id,status:'ACCEPTED',expectedRevision:1,commandId:'reserve-other',window,paymentMethod:'cash'},now)).status,'updated');
+ const assign={id,status:'REQUESTED',expectedRevision:1,commandId:'pending-assign',sponsor};
+ assert.equal((await c.transitionDriverStandard(actor,assign,now)).status,'updated');
+ const cmd={id,status:'COMPLETED',expectedRevision:2,commandId:'historical-close',sponsor,reconcileServiceDate:'2026-12-28'};
+ for(const bad of [{...cmd,reconcileServiceDate:'2026-12-27'},{...cmd,expectedRevision:1},{...cmd,paymentMethod:'cash'},{...cmd,bufferOverride:true},{...cmd,sponsor:{...sponsor,reviewedFareCents:1}}])assert.equal((await c.transitionDriverStandard(actor,bad,now+30*minute)).status,'conflict');
+ assert.equal((await c.transitionDriverStandard({role:'driver',id:'driver'},cmd,now+30*minute)).status,'conflict');
+ const slots=()=>db.prepare('SELECT * FROM reservations ORDER BY id').all();const before=slots();
+ db.exec("CREATE TRIGGER fail_venue BEFORE INSERT ON venue_receivables BEGIN SELECT RAISE(ABORT,'injected'); END");
+ await assert.rejects(c.transitionDriverStandard(actor,cmd,now+30*minute));
+ assert.equal(c.readDriverStandard(actor,id).booking.status,'REQUESTED');assert.deepEqual(slots(),before);assert.equal(db.prepare('SELECT count(*) n FROM booking_state WHERE id=?').get(id).n,0);
+ db.exec('DROP TRIGGER fail_venue');
+ const done=await c.transitionDriverStandard(actor,cmd,now+30*minute);assert.deepEqual(done,{status:'updated',revision:3});
+ assert.deepEqual(await c.transitionDriverStandard(actor,cmd,now+31*minute),done);
+ assert.deepEqual(slots(),before);
+ const r=c.readDriverStandard(actor,id).booking;assert.equal(r.status,'COMPLETED');assert.equal(r.venueBilling.status,'unbilled');assert.equal(r.venueBilling.approvedFareCents,2050);
+ assert.equal(db.prepare('SELECT count(*) n FROM venue_receivables').get().n,1);
+ assert.equal(db.prepare('SELECT service_start_ms FROM venue_payer_approvals WHERE booking_id=?').get(id).service_start_ms,null);
+ assert.equal(readCoordinatorPaymentHistory(c.sql,id,now+30*minute).collectibleCents,0);
+ assert.equal(readDriverPayment(c.sql,id).status,'venue_balance_due');assert.equal(readRiderPayment(c.sql,id).balanceDueCents,0);
+ assert.equal(c.readDriverStandard(actor,other.id).booking.status,'ACCEPTED');
+});

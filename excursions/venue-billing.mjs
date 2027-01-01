@@ -85,7 +85,15 @@ export class VenueReceivableStore{
   this.sql.exec('UPDATE venue_payer_approvals SET service_start_ms=? WHERE booking_id=?',ms,bookingId);
  }
  journal(input){
-  const r=venueReceivable(input),record=JSON.stringify(r);
+  return this.#insertReceivable(venueReceivable(input));
+ }
+ journalReconciled({actor,approval,before,after,completionRevision,serviceDate,reconciledAt,financialEvidenceClear}){
+  const b=after?.canonical;
+  if(!owner(actor)||!approval||!id(approval.accountId)||approval.bookingId!==before?.id||before.id!==after?.id||before.status!=='REQUESTED'||before.source!=='MANUAL'||before.type!=='ASAP'||before.metadata?.venueSponsorshipRequired!==true||after.status!=='COMPLETED'||!positive(approval.fareCents)||!positive(approval.approvedRevision)||!positive(completionRevision)||completionRevision<=approval.approvedRevision||!timestamp(reconciledAt)||serviceDate!==centralServiceDate(reconciledAt)||serviceDate!==centralServiceDate(Date.parse(before.createdAt))||financialEvidenceClear!==true||b?.kind!=='standard'||b.id!==after.id||b.status!=='completed'||b.payerKind!=='venue'||b.paymentMethod!==undefined||b.paymentStatus!=='venue_balance_due'||b.paidCents!==0||b.finalFare?.totalCents!==approval.fareCents||b.fareCents!==approval.fareCents||b.finalFare?.surchargeCents!==0||b.historicalCompletion?.serviceDate!==serviceDate||b.historicalCompletion?.reconciledAt!==reconciledAt||b.historicalCompletion?.verifiedBy!==actor.id)return fail();
+  return this.#insertReceivable({bookingId:after.id,accountId:approval.accountId,serviceDate,periodStart:venueWeek(serviceDate).start,fareCents:approval.fareCents,completionRevision,reconciledAt,verifiedBy:actor.id,historicalCompletion:true});
+ }
+ #insertReceivable(r){
+  const record=JSON.stringify(r);
   const existing=rows(this.sql,'SELECT record,state FROM venue_receivables WHERE booking_id=?',r.bookingId)[0];
   if(existing){if(existing.record!==record)return fail();return {status:existing.state,replayed:true};}
   const frozen=rows(this.sql,'SELECT account_id FROM venue_billing_batches WHERE account_id=? AND period_start=?',r.accountId,r.periodStart)[0];

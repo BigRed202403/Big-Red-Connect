@@ -52,3 +52,10 @@ test('pending sponsor is workflow only and has no reservation conflict guard or 
  await dispatchWorkflowCommand(operationRequest({...op,data}),env,()=>{throw Error('public fallback')});
  assert.deepEqual(written,data);
 });
+test('historical completion is trusted workflow only and never books a new window',async()=>{
+ const data={...body,status:'COMPLETED',reconcileServiceDate:'2027-01-01'};
+ assert.equal(validBookingBody(data,'PUT',true),true);
+ assert.equal(validBookingBody(data,'PUT',false),false);
+ for(const bad of [{...data,bufferOverride:true},{...data,paymentMethod:'cash'},{...data,reconcileServiceDate:'bad'},{...data,status:'ACCEPTED'}])assert.equal(validBookingBody(bad,'PUT',true),false);
+ assert.equal(await writeConflictInput({}, {...op,data}),null);
+});

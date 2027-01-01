@@ -1,15 +1,19 @@
 --- dispatch-automation.js
 +++ dispatch-automation.js
-@@ -1218,9 +1218,10 @@
+@@ -1218,10 +1218,12 @@
   }
   if(method!=='PUT'||!dispatchCommandId(body.commandId)||!dispatchWhole(body.expectedRevision)||body.expectedRevision<1)return false;
   if(body.action==='edit')return dispatchKeys(body,['action','draft','commandId','expectedRevision','estimateCents'])&&object(body.draft)&&(body.estimateCents===null||dispatchWhole(body.estimateCents));
 - if(body.action!=='transition'||!RIDE_STATUSES.has(body.status)||body.status==='REQUESTED')return false;
-+ if(body.action!=='transition'||!RIDE_STATUSES.has(body.status))return false;
-  const hasSponsor=Object.hasOwn(body,'sponsor');
+- const hasSponsor=Object.hasOwn(body,'sponsor');
 - if(hasSponsor&&(!workflow||body.status!=='ACCEPTED'||Object.hasOwn(body,'paymentMethod')||!validManualSponsor(body.sponsor)))return false;
+- const keys=['action','commandId','expectedRevision','status',...(Object.hasOwn(body,'paymentMethod')?['paymentMethod']:[]),...(Object.hasOwn(body,'bufferOverride')?['bufferOverride']:[]),...(hasSponsor?['sponsor']:[])];
++ if(body.action!=='transition'||!RIDE_STATUSES.has(body.status))return false;
++ const hasSponsor=Object.hasOwn(body,'sponsor'),reconcile=Object.hasOwn(body,'reconcileServiceDate');
++ if(reconcile&&(!workflow||body.status!=='COMPLETED'||!hasSponsor||typeof body.reconcileServiceDate!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(body.reconcileServiceDate)||Object.hasOwn(body,'paymentMethod')||Object.hasOwn(body,'bufferOverride')))return false;
 + if(body.status==='REQUESTED'&&!hasSponsor)return false;
-+ if(hasSponsor&&(!workflow||!['ACCEPTED','REQUESTED'].includes(body.status)||Object.hasOwn(body,'paymentMethod')||!validManualSponsor(body.sponsor)))return false;
-  const keys=['action','commandId','expectedRevision','status',...(Object.hasOwn(body,'paymentMethod')?['paymentMethod']:[]),...(Object.hasOwn(body,'bufferOverride')?['bufferOverride']:[]),...(hasSponsor?['sponsor']:[])];
++ if(hasSponsor&&(!workflow||!(['ACCEPTED','REQUESTED'].includes(body.status)||(body.status==='COMPLETED'&&reconcile))||Object.hasOwn(body,'paymentMethod')||!validManualSponsor(body.sponsor)))return false;
++ const keys=['action','commandId','expectedRevision','status',...(Object.hasOwn(body,'paymentMethod')?['paymentMethod']:[]),...(Object.hasOwn(body,'bufferOverride')?['bufferOverride']:[]),...(hasSponsor?['sponsor']:[]),...(reconcile?['reconcileServiceDate']:[])];
   return dispatchKeys(body,keys)&&(!Object.hasOwn(body,'bufferOverride')||(body.status==='ACCEPTED'&&body.bufferOverride===true))&&(!Object.hasOwn(body,'paymentMethod')||(body.status==='ACCEPTED'&&['square','cash','cash_app','venmo'].includes(body.paymentMethod)));
  }
+ async function dispatchWriteAuthorized(request,env){
