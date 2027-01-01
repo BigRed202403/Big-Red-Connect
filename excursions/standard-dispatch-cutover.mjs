@@ -27,7 +27,7 @@ export function standardDispatchTransition({before,after,window,revision,command
  const a=status(before),b=status(after);
  if(!validId(after?.id)||before?.id!==after.id||!statuses.has(a)||!statuses.has(b)||!Number.isSafeInteger(revision)||revision<0||!validId(commandId))throw Error('Invalid standard transition');
  const command=(action,input={})=>({id:after.id,action,expectedRevision:revision,commandId,input});
- if(closed.has(a)){if(a===b)return null;throw Error('Closed standard booking cannot be reopened automatically')}
+ if(closed.has(a)){if(a===b)return null;if(b==='ACCEPTED'&&validWindow(window,now))return command('standard_reopen',{startMs:window.startMs,endMs:window.endMs,bufferMs:window.bufferMs});throw Error('Closed standard booking requires verified reopening schedule')}
  if(a==='REQUESTED'){
   if(b==='REQUESTED'||closed.has(b))return null;
   if(b!=='ACCEPTED'||!validWindow(window,now))throw Error('Standard acceptance requires verified schedule');
