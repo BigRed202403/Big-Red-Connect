@@ -12,7 +12,7 @@ async function bounded(req){
  try{while(true){const {done,value}=await reader.read();if(done)break;n+=value.byteLength;if(n>4096){await reader.cancel();throw Error()}s+=decode.decode(value,{stream:true})}s+=decode.decode()}finally{reader.releaseLock()}
  return JSON.parse(s);
 }
-export function createPrivateDispatchWriteHost({origin,isReady,manual,transition,edit,amendExcursion,paymentReview}={}){
+export function createPrivateDispatchWriteHost({origin,isReady,manual,transition,edit,amendExcursion,paymentReview,manualExcursion,timingExcursion,cancellationExcursion}={}){
  if(typeof origin!=='string'||!origin.startsWith('https://')||new URL(origin).origin!==origin||[isReady,manual,transition,edit].some(f=>typeof f!=='function'))throw Error('Trusted dispatch services required');
  return async(req,env)=>{
   const u=new URL(req.url);
@@ -23,12 +23,27 @@ export function createPrivateDispatchWriteHost({origin,isReady,manual,transition
   let b,path,handler,payload;
   try{
    b=await bounded(req);
-   if(creating){
+   if(creating&&b?.action==='excursionManual'){
+    if(typeof manualExcursion!=='function'||!keys(b,['action','command'])||!b.command||!['quote','create','recover'].includes(b.command.action))throw Error();
+    const fields=b.command.action==='quote'?['action','draft']:b.command.action==='recover'?['action','requestId']:['action','draft','requestId','estimate','consent'];
+    if(!keys(b.command,fields))throw Error();
+    path='/secure-admin/excursions/manual';handler=manualExcursion;payload=b.command;
+   }else if(creating){
     if(b?.action==='quote'&&keys(b,['action','draft'])){}else if(b?.action==='historicalVenueImport'&&keys(b,['action','draft','sourceReference','serviceDate','confirmedCompleted','sponsor'])&&typeof b.sourceReference==='string'&&/^AC[A-Za-z0-9_-]{1,126}$/.test(b.sourceReference)&&b.confirmedCompleted===true){}else if(b?.action==='create'&&keys(b,['action','draft','requestId','estimateCents'])&&id(b.requestId)&&whole(b.estimateCents)){}else throw Error();
     path='/secure-admin/standard-bookings/manual';handler=manual;payload=b;
    }else if(b?.action==='paymentReview'){
     if(typeof paymentReview!=='function'||!keys(b,['action','payment'])||!b.payment||typeof b.payment!=='object'||Array.isArray(b.payment)||Object.hasOwn(b.payment,'bookingId')||!['read','manual','manual_refund','square_inspect','square_refund_verify','alternate_no_transfer','alternate_approve'].includes(b.payment.action))throw Error();
     path='/secure-admin/driver/shared-payment';handler=paymentReview;payload={...b.payment,bookingId};
+   }else if(b?.action==='reviewExcursion'){
+    const approve=b.reviewAction==='approve',fields=['action','expectedRevision','commandId','reviewAction',...(approve?['reviewed','repositionMinutes']:[])];
+    if(typeof amendExcursion!=='function'||!keys(b,fields)||!['approve','decline','renew'].includes(b.reviewAction)||!id(b.commandId)||!whole(b.expectedRevision)||b.expectedRevision<1||(approve&&(b.reviewed!==true||!whole(b.repositionMinutes)||b.repositionMinutes>180)))throw Error();
+    path='/secure-admin/excursions/review';handler=amendExcursion;payload={id:bookingId,commandId:b.commandId,expectedRevision:b.expectedRevision,action:b.reviewAction,...(approve?{reviewed:true,repositionMinutes:b.repositionMinutes}:{})};
+   }else if(b?.action==='timeExcursion'){
+    if(typeof timingExcursion!=='function'||!keys(b,['action','timingAction','expectedRevision','commandId'])||!['arrive','start','finish','no_show'].includes(b.timingAction)||!id(b.commandId)||!whole(b.expectedRevision)||b.expectedRevision<1)throw Error();
+    path='/secure-admin/excursions/timing';handler=timingExcursion;payload={id:bookingId,commandId:b.commandId,expectedRevision:b.expectedRevision,action:b.timingAction};
+   }else if(b?.action==='cancelExcursion'){
+    if(typeof cancellationExcursion!=='function'||!keys(b,['action','expectedRevision','commandId'])||!id(b.commandId)||!whole(b.expectedRevision)||b.expectedRevision<1)throw Error();
+    path='/secure-admin/excursions/cancel';handler=cancellationExcursion;payload={id:bookingId,commandId:b.commandId,expectedRevision:b.expectedRevision};
    }else if(b?.action==='amendExcursion'){
     if(typeof amendExcursion!=='function'||!keys(b,['action','expectedRevision','commandId','patch','estimateCents','reviewed'])||!id(b.commandId)||!whole(b.expectedRevision)||b.expectedRevision<1||b.reviewed!==true||!(b.estimateCents===null||whole(b.estimateCents)))throw Error();
     path='/secure-admin/excursions/review';handler=amendExcursion;payload={...b,action:'amend',id:bookingId};
