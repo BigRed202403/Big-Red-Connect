@@ -1,3 +1,4 @@
+import {venuePaymentReview} from './venue-billing.mjs';
 import {runSharedRefund} from './production-refunds.mjs';
 import {readCoordinatorPaymentHistory} from './coordinator-payment-history.mjs';
 import {safeHostedCheckoutLink} from './square-hosted-checkout.mjs';
@@ -50,6 +51,14 @@ export function createProductionSharedPaymentHost({origin,authenticate,dispatch}
 export async function runProductionSharedPayment({env,coordinator:c,actor,b,clock=Date.now}){
  if(env?.EXCURSION_ENVIRONMENT!=='production'||!sharedLedgerOwnerAuthorized(env,actor)||!validSharedPaymentCommand(b))throw Error('Unavailable');
  const bookingId=b.bookingId;
+ // Sponsor records are never rider-collectible. Route their read-only
+ // review through the actual venue journal and block all passenger actions
+ // before any notice, projection or provider request is scheduled.
+ const venue=c.storage.transactionSync(()=>venuePaymentReview(c.sql,bookingId));
+ if(venue){
+  if(b.action!=='read')throw Error('Venue-sponsored payment requires venue reconciliation');
+  return {payment:venue,refundAttempt:null,lateReceipt:null,legacyRecoveryRequired:false,checkout:null};
+ }
  const view=()=>{
   const payment=c.storage.transactionSync(()=>sharedPaymentView(c.sql,bookingId,clock(),{owner:true,force:true,alternateEnabled:alternateApprovalEnabled(env),alternateDestinations:alternatePaymentDestinations(env)??{}}));
   if(!payment)throw Error('Booking unavailable');
