@@ -42,8 +42,10 @@ test('actual pinned Command Center and Rider Hub receive only protected unified 
  const loader=async path=>new Response(releasePages[path],{headers:{'Content-Type':'text/html'}});
  const driver=createDriverPageRelease({origin,authenticate:async()=>({role:'owner',id:'owner'}),loadPage:loader});
  const cc=await(await driver(new Request(origin+'/secure-admin/command-center'),env)).text();
+ assert.match(cc,/refreshCommandCenterBookings/);assert.match(cc,/loadBookings\(\{background:true\}\)/);assert.match(cc,/liveMapReadEpoch/);assert.match(cc,/tickerReadEpoch/);
  assert.match(cc,/__brcUnifiedDispatchRelease = true/);assert.match(cc,/let rides=state.bookings;/);assert.match(cc,/\.list\('all'\)/);assert.match(cc,/data-brc-standard-status/);assert.match(cc,/data-ride-edit/);assert.match(cc,/ownerPatchRide/);assert.match(cc,/__brcRefreshExcursions/);
  for(const m of cc.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi))if(m[1].includes('function renderDispatch'))assert.doesNotThrow(()=>new Script(m[1]));
+ const withSona=await(await driver(new Request(origin+'/secure-admin/command-center'),{...env,PRIVATE_ROUTING:{sonaUiFlags:async()=>({enabled:true,reservations:true})}})).text();assert.match(withSona,/id="sonaMode"/);assert.match(withSona,/refreshCommandCenterBookings/);for(const m of withSona.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi))if(m[1].includes('function renderDispatch'))assert.doesNotThrow(()=>new Script(m[1]));
  const {createRiderPageRelease}=await import('./production-rider-page-release.mjs');
  const rider=createRiderPageRelease({origin,loadPage:loader});const html=await(await rider(new Request(origin+'/rider/myride.html'),{...env,EXCURSION_RIDER_PAGES_READY:'true'})).text();
  assert.match(html,/__brcHideClearedExcursions\?\.\(set\)/);assert.match(html,/clearHistory\(\[\]\)/);assert.match(html,/loadRides\(\);window\.__brcRefreshRiderExcursions/);
