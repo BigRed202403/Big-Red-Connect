@@ -1,0 +1,51 @@
+--- a/dispatch-automation.js
++++ b/dispatch-automation.js
+@@ -2298,7 +2298,8 @@
+   }
+   const sync = ['updated','unchanged','dry-run','retry-pending','stale','unavailable'].includes(result?.status)
+     ? result.status : 'unavailable';
+-  return { ok: ['updated','unchanged'].includes(sync) && result?.effectiveStatus === status,
++  const explicitModeVerified=mode===undefined||(result?.operatingMode===mode&&Number.isSafeInteger(result?.shiftExpiresAt)&&result.shiftExpiresAt>eventAt);
++  return { ok: ['updated','unchanged'].includes(sync) && result?.effectiveStatus === status && explicitModeVerified,
+     sync, effectiveStatus: DRIVER_STATUSES.has(result?.effectiveStatus) ? result.effectiveStatus : null,
+     operatingMode: ['driving','non-driving'].includes(result?.operatingMode) ? result.operatingMode : null,
+     shiftExpiresAt: Number.isFinite(result?.shiftExpiresAt) ? result.shiftExpiresAt : null };
+@@ -2392,7 +2393,7 @@
+             };
+           }
+ 
+-          if (previousStatus === 'online') {
++          if (previousStatus === 'online' && p.mode === undefined) {
+             return {
+               ok: true,
+               status: {
+@@ -2480,6 +2481,12 @@
+             };
+           }
+ 
++          const statusReceipt={ok:true,changed:previousStatus!=='online',previousStatus,currentStatus:'online',verified:true,
++            updateHttpStatus:updateResponse.status,verifyHttpStatus:verifyResponse.status,sonaSync:synced.sync,
++            sonaOperatingMode:synced.operatingMode??null,sonaShiftExpiresAt:synced.shiftExpiresAt??null};
++          // Acknowledge an explicit shift-mode change even when already Online,
++          // but never issue another LIVE notification for the same Online state.
++          if(previousStatus==='online')return {ok:true,status:statusReceipt,notification:{ok:true,sent:false,skipped:true,reason:'already_online'}};
+           const pushResponse = await this.call(
+             BASE + '/push',
+             'POST',
+@@ -2494,15 +2501,7 @@
+ 
+           return {
+             ok: pushResponse.ok,
+-            status: {
+-              ok: true,
+-              changed: true,
+-              previousStatus,
+-              currentStatus: 'online',
+-              verified: true,
+-              updateHttpStatus: updateResponse.status,
+-              verifyHttpStatus: verifyResponse.status
+-            },
++            status: statusReceipt,
+             notification: {
+               ok: pushResponse.ok,
+               sent: pushResponse.ok,
