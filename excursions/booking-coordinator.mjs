@@ -1055,7 +1055,10 @@ export class BookingCoordinator extends ReservationLock {
      if(old.status!=='active'||old.payerKind==='venue'||!whole(endMs)||endMs<=now)return fail('invalid active standard amendment');
      // Retain the existing protected window when the revised itinerary fits.
      const protectedEndMs=Math.max(old.window.endMs,endMs);
-     next={...old,window:{...old.window,endMs:protectedEndMs}};
+     if(input.fareCents!==undefined&&input.fareCents!==old.fareCents){
+      if(!whole(input.fareCents)||!whole(old.fareCents)||old.reservationRequiredCents>0||old.sharedPaymentVersion||(old.paidCents??0)>0||this.paymentIntents.get(c.id,'balance')||this.paymentIntents.get(c.id,'reservation')||this.hostedBalance.get(c.id)||this.hostedCheckout.get(c.id)||this.sql.exec('SELECT attempt_id FROM shared_square_checkouts WHERE booking_id=? LIMIT 1',c.id).toArray().length)return fail('active fare change requires reconciliation');
+     }
+     next={...old,window:{...old.window,endMs:protectedEndMs},...(input.fareCents!==undefined?{fareCents:input.fareCents}:{})};
      if(protectedEndMs>old.window.endMs)lock={action:'extend',id:c.id,endMs:protectedEndMs};
     }else if(c.action==='standard_reschedule'){
      const {startMs,endMs,bufferMs}=input;
