@@ -55,9 +55,10 @@ export function lookupCanonicalBookings(sql,query,verifiedRiderId=null){
  return {status:'ok',matches:exact.slice(0,q.limit).map(({ms,...v})=>({...v,serviceDate:centralServiceDate(ms)})),more:ss.length===101||ee.length===101||exact.length>q.limit,nameOnlyExcursionsLimited:!!q.name&&!q.phone,phoneIdentityVerified:!!verifiedRiderId};
 }
 export function normalizeVenueStatusQuery(q){
- if(!q||typeof q!=='object'||Array.isArray(q)||Object.keys(q).some(k=>!['query','periodStart'].includes(k))||typeof q.query!=='string'||q.query.trim()!==q.query||q.query.length<2||q.query.length>100)return null;
+ if(!q||typeof q!=='object'||Array.isArray(q)||Object.keys(q).some(k=>!['query','periodStart','provider'].includes(k))||typeof q.query!=='string'||q.query.trim()!==q.query||q.query.length<2||q.query.length>100)return null;
  if(q.periodStart!==undefined&&(!dayStamp(q.periodStart)||venueWeek(q.periodStart).start!==q.periodStart))return null;
- return {query:q.query.toLowerCase(),periodStart:q.periodStart??null};
+ if(q.provider!==undefined&&q.provider!=='verify')return null;
+ return {query:q.query.toLowerCase(),periodStart:q.periodStart??null,...(q.provider?{provider:q.provider}:{})};
 }
 export function venueBalancePreview(sql,a,periodStart){
  const totals=rows(sql,"SELECT state,COUNT(*) AS rideCount,COALESCE(SUM(json_extract(record,'$.fareCents')),0) AS totalCents FROM venue_receivables WHERE account_id=? AND period_start=? GROUP BY state",a.id,periodStart);
@@ -65,6 +66,13 @@ export function venueBalancePreview(sql,a,periodStart){
  const out=exists?rows(sql,"SELECT state,record FROM venue_invoice_outbox WHERE account_id=? AND period_start=?",a.id,periodStart)[0]:null;
  const batch=out?JSON.parse(out.record):null;
  return {periodStart,totals:totals.map(({state,rideCount,totalCents})=>({state,rideCount,totalCents})),providerSync:out?{state:out.state,syncedTotalCents:batch.syncedPlan?.totalCents??null,syncedRideCount:batch.syncedPlan?.lines?.length??null,orderExists:!!batch.orderId,invoiceExists:!!batch.invoiceId,pending:!!batch.pending,customerMatches:batch.customerId===a.customerId}:null};
+}
+// Internal only: exact account/week provider reference, never serialized by the read host.
+export function readVenueProviderBatch(sql,account,periodStart){
+ if(!account?.id||!account.customerId||venueWeek(periodStart).start!==periodStart)throw Error('Invalid venue identity');
+ if(!rows(sql,"SELECT name FROM sqlite_master WHERE type='table' AND name='venue_invoice_outbox'").length)return null;
+ const row=rows(sql,'SELECT record FROM venue_invoice_outbox WHERE account_id=? AND period_start=?',account.id,periodStart)[0];
+ return row?JSON.parse(row.record):null;
 }
 export function createPrivateDispatchReadHost({list,read,readExcursion,slots,excursions,isReady,lookup,venueStatus}={}){
  if([list,read,excursions,isReady].some(f=>typeof f!=='function'))throw Error('Trusted dispatch read services required');
@@ -81,7 +89,7 @@ export function createPrivateDispatchReadHost({list,read,readExcursion,slots,exc
      const result=await lookup(q);return result?.status==='ok'?json(result):json({error:'lookup unavailable'},503);
     }
     if(u.searchParams.get('scope')==='venueStatus'){
-     if(typeof venueStatus!=='function'||[...u.searchParams.keys()].some(k=>!['scope','query','periodStart'].includes(k)||u.searchParams.getAll(k).length!==1))return json({error:'invalid venue lookup'},400);
+     if(typeof venueStatus!=='function'||[...u.searchParams.keys()].some(k=>!['scope','query','periodStart','provider'].includes(k)||u.searchParams.getAll(k).length!==1))return json({error:'invalid venue lookup'},400);
      const q=Object.fromEntries([...u.searchParams].filter(([k])=>k!=='scope'));
      if(!normalizeVenueStatusQuery(q))return json({error:'invalid venue lookup'},400);
      const result=await venueStatus(q);return result?.status==='ok'?json(result):json({error:'venue lookup unavailable'},503);
