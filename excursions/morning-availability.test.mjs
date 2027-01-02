@@ -58,3 +58,23 @@ test('status projection permits only exact verified non-driving morning, never o
  for(const invalid of [{status:'online',morning:true,effectiveAt:m.effectiveAt},{status:'away'},{...m,effectiveAt:Date.now()+10000}])assert.equal((await projectPublicStatus(r,env(invalid))).status,'offline');
  assert.equal((await projectPublicStatus({...r,activeRideId:'active'},env(m))).status,'offline');
 });
+
+test('verified driving shift retains public Online and SMS duty across local midnight until 04:00 cutoff',async()=>{
+ for (const [start,before,after,end] of [
+ ['2027-01-02T04:50:30.874Z','2027-01-02T05:41:08Z','2027-01-02T06:20:20Z','2027-01-02T10:00:00Z'],
+ ['2027-03-14T04:30:00Z','2027-03-14T05:59:00Z','2027-03-14T07:01:00Z','2027-03-14T09:00:00Z'],
+ ['2027-11-07T03:30:00Z','2027-11-07T04:59:00Z','2027-11-07T07:01:00Z','2027-11-07T10:00:00Z'],
+ ['2027-07-04T03:00:00Z','2027-07-04T04:59:00Z','2027-07-04T05:01:00Z','2027-07-04T09:00:00Z']
+ ]){
+ const f=fixture(start);await f.setStatus('online','driving');const receipt=f.receipt('online');const first=await f.c.inspect();assert.equal(first.shiftExpiresAt,ms(end));assert.equal(f.alarm,ms(end));
+ f.set(before);assert.deepEqual(await f.c.publicStatus(receipt),{status:'online'});
+ f.set(after);assert.deepEqual(await f.c.publicStatus(receipt),{status:'online'});assert.equal((await f.c.smsDuty()).verified,true);assert.equal((await f.c.inspect()).shiftExpiresAt,ms(end));assert.equal(f.syncs,1);
+ assert.deepEqual(await f.c.publicStatus({...receipt,lastUpdated:new Date(f.now()).toISOString()}),{status:'offline'});
+ f.set(end);assert.deepEqual(await f.c.publicStatus(receipt),{status:'offline'});await f.c.alarm();assert.equal((await f.c.inspect()).routing,'off-duty');assert.equal(f.alarm,null);
+ }
+});
+test('manual after-midnight Offline and fresh driving shift preserve actual cutoff',async()=>{
+ const f=fixture('2027-01-02T04:12:13Z');await f.setStatus('online','driving');
+ f.set('2027-01-02T06:31:00Z');await f.setStatus('offline');assert.deepEqual(await f.c.publicStatus(f.receipt('offline')),{status:'offline'});
+ f.set('2027-01-02T06:32:00Z');await f.setStatus('online','driving');let receipt=f.receipt('online');assert.equal((await f.c.inspect()).shiftExpiresAt,ms('2027-01-02T10:00:00Z'));assert.deepEqual(await f.c.publicStatus(receipt),{status:'online'});
+});

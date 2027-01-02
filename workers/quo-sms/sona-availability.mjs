@@ -55,13 +55,18 @@ export function planAvailability({status,mode,shiftStartedAt,reservationOverride
   const schedule=closed();
   if(!effective(start,end,now))return {reason:'off-duty',expiresAt:null,shiftExpiresAt,businessHours:{enabled:true,timezone:TZ,schedule}};
   const today=local(now),a=local(start),b=local(end);
-  // Do not expose a past weekday or a window after the approved expiration.
+  // Anchor the verified overnight schedule to the approved absolute window.
+  // Keep yesterday's elapsed portion until the <=26h window ends; it cannot
+  // recur before the cutoff cleanup. This avoids changing the verified plan
+  // solely because the clock passed midnight.
+  const scheduleDay=a.day===today.day-86400000&&b.day===today.day?a.day:today.day;
+  // Do not expose weekdays outside this approved window or after its expiration.
   // Midnight boundary is conservatively closed for the final minute until Quo overnight semantics are live-tested.
-  const first=a.day===today.day?a.minute:0;
-  if(b.day===today.day){
-    if(first<b.minute)schedule[name(today.day)]={start:hhmm(first),end:hhmm(b.minute)};
-  }else if(b.day===today.day+86400000){
-    if(first<1439)schedule[name(today.day)]={start:hhmm(first),end:'2359'};
+  const first=a.day===scheduleDay?a.minute:0;
+  if(b.day===scheduleDay){
+    if(first<b.minute)schedule[name(scheduleDay)]={start:hhmm(first),end:hhmm(b.minute)};
+  }else if(b.day===scheduleDay+86400000){
+    if(first<1439)schedule[name(scheduleDay)]={start:hhmm(first),end:'2359'};
     if(b.minute>0)schedule[name(b.day)]={start:'0000',end:hhmm(b.minute)};
   }else return {reason:'off-duty',expiresAt:null,shiftExpiresAt,businessHours:{enabled:true,timezone:TZ,schedule}};
   return {reason,expiresAt:end,shiftExpiresAt,businessHours:{enabled:true,timezone:TZ,schedule}};
