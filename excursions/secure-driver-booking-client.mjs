@@ -5,6 +5,20 @@ const path='/secure-admin/standard-bookings';
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,200}$/.test(v);
 const statuses=new Set(['REQUESTED','ACCEPTED','ENROUTE','ARRIVED','PICKED_UP','COMPLETED','CANCELLED','DECLINED']);
 const closed=new Set(['COMPLETED','CANCELLED','DECLINED']);
+const manualQuoteMessages=Object.freeze({
+ QUOTE_ROUTE_BUDGET:'Daily routing allowance reached. Try after the next reset (6 PM CST / 7 PM CDT).',
+ QUOTE_PENDING:'This quote is still being processed. Wait briefly, then estimate again.',
+ QUOTE_ROUTE_VERIFICATION:'Route could not be verified. Check the exact pickup, stop and destination addresses.',
+ PASSENGER_CAPACITY_EXCEEDED:'Maximum four passengers per ride.',
+ QUOTE_CACHE_READ_UNAVAILABLE:'Fare estimate service is temporarily unavailable. Try again shortly.',
+ QUOTE_CACHE_WRITE_UNAVAILABLE:'Fare estimate service is temporarily unavailable. Try again shortly.',
+ QUOTE_ROUTE_RESPONSE:'Route calculation is temporarily unavailable. Try again shortly.',
+ QUOTE_ROUTE_UNAVAILABLE:'Route calculation is temporarily unavailable. Try again shortly.',
+ QUOTE_PRICING_UNAVAILABLE:'Fare calculation is temporarily unavailable. Try again shortly.',
+ QUOTE_LEASE_EXPIRED:'The estimate expired. Tap Estimate Fare again.'
+});
+const quoteFailureMessage=e=>typeof e?.code==='string'&&Object.hasOwn(manualQuoteMessages,e.code)?manualQuoteMessages[e.code]:'Estimate unavailable. Check trip details and retry.';
+
 export function createSecureDriverBookingClient({fetcher=fetch,randomId=()=>crypto.randomUUID(),confirmBufferOverride=globalThis.confirm}={}){
  const revisions=new Map(),commands=new Map();let refreshSequence=0;
  async function json(url,options={}){
@@ -32,10 +46,15 @@ export function createSecureDriverBookingClient({fetcher=fetch,randomId=()=>cryp
    if(!r.ok||b?.status!=='updated'||!Number.isSafeInteger(b.revision))throw Error('Edit unconfirmed');
    refreshSequence++;revisions.set(bookingId,b.revision);commands.delete(key);return b;
   },
+  quoteFailureMessage,
   async manual(input){
    const r=await fetcher(path+'/manual',{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify(input)});
    const result=await r.json();if(r.status===409&&result?.status==='quote_changed')return result;
-   if(!r.ok||!['quote','requested'].includes(result?.status))throw Error('Manual dispatch unavailable');
+   if(!r.ok||!['quote','requested'].includes(result?.status)){
+    const e=Error('Manual dispatch unavailable');
+    if(input?.action==='quote'&&typeof result?.code==='string'&&Object.hasOwn(manualQuoteMessages,result.code)&&((r.status===400&&result.code==='PASSENGER_CAPACITY_EXCEEDED')||(r.status===503&&result.code!=='PASSENGER_CAPACITY_EXCEEDED')))e.code=result.code;
+    throw e;
+   }
    return result;
   },
   async payment(bookingId){
